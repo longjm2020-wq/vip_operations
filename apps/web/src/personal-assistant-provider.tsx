@@ -221,6 +221,7 @@ import {
   isDesktopClient,
   pickDesktopLocalFolder,
   subscribeDesktopCopilotVoiceTrigger,
+  subscribeSkydiveHudEvent,
 } from "./desktop-client";
 import {
   AssistantDesktopTaskCard,
@@ -1247,7 +1248,34 @@ export function PersonalAssistantProvider({
   const [executing, setExecuting] = useState<string | null>(null);
   const [memorySuggestion, setMemorySuggestion] =
     useState<AssistantMemoryEntry | null>(null);
-  const voice = useAssistantVoice(setText);
+  const pendingHudVoiceTaskRef = useRef<string>("");
+  const desktopRefetchRef = useRef<() => Promise<unknown>>(async () => undefined);
+  const handleVoiceTranscript = useCallback(
+    (nextText: string) => {
+      const targetTaskId = pendingHudVoiceTaskRef.current;
+      if (targetTaskId) {
+        const cleaned = nextText.trim();
+        if (!cleaned) return;
+        pendingHudVoiceTaskRef.current = "";
+        void api(
+          `/my-workspace/assistant/desktop/tasks/${targetTaskId}/control`,
+          "POST",
+          { action: "steer", note: cleaned, source: "voice" },
+        )
+          .then(() => {
+            message.success(`已实时语音纠偏：${cleaned.slice(0, 24)}`);
+            return desktopRefetchRef.current();
+          })
+          .catch((err: Error) => {
+            message.error(`语音纠偏失败：${err.message}`);
+          });
+        return;
+      }
+      setText(nextText);
+    },
+    [message],
+  );
+  const voice = useAssistantVoice(handleVoiceTranscript);
   useEffect(() => {
     voice.stopListening();
   }, [location.pathname, voice.stopListening]);
@@ -1797,7 +1825,12 @@ export function PersonalAssistantProvider({
     setSection,
     setOpen,
     setComposerFocused,
+    activeDesktopTask,
+    localDesktopId,
+    desktopExecutionMode,
+    refetchDesktop: () => desktop.refetch(),
   });
+  desktopRefetchRef.current = () => desktop.refetch();
   voiceCopilotRef.current = {
     text,
     voice,
@@ -1805,16 +1838,104 @@ export function PersonalAssistantProvider({
     setSection,
     setOpen,
     setComposerFocused,
+    activeDesktopTask,
+    localDesktopId,
+    desktopExecutionMode,
+    refetchDesktop: () => desktop.refetch(),
   };
+  useEffect(() => {
+    if (!allowed || !nativeDesktop) return;
+    return subscribeSkydiveHudEvent((ev) => {
+      const latest = voiceCopilotRef.current;
+      if (ev.kind === "speak") {
+        const speakText = (ev.text || "").trim();
+        if (
+          !speakText ||
+          typeof window === "undefined" ||
+          !("speechSynthesis" in window) ||
+          !("SpeechSynthesisUtterance" in window)
+        ) {
+          return;
+        }
+        try {
+          window.speechSynthesis.cancel();
+          const utterance = new SpeechSynthesisUtterance(speakText.slice(0, 120));
+          utterance.lang = "zh-CN";
+          utterance.rate = 1.08;
+          const voices = window.speechSynthesis
+            .getVoices()
+            .filter((v) => /^zh/i.test(v.lang));
+          utterance.voice = voices.find((v) => v.localService) || voices[0] || null;
+          window.speechSynthesis.speak(utterance);
+        } catch {
+          /* 播报失败静默忽略 */
+        }
+        return;
+      }
+      if (ev.kind === "voice") {
+        latest.speech.stop();
+        const activeTask = latest.activeDesktopTask;
+        if (activeTask) {
+          if (latest.voice.listening) {
+            latest.voice.start("", 600);
+          } else {
+            pendingHudVoiceTaskRef.current = activeTask.id;
+            latest.voice.start("", 600);
+            message.info("正在收音，说完再点「语音」或按 Ctrl+Shift+Space 即可实时纠偏");
+          }
+          return;
+        }
+        pendingHudVoiceTaskRef.current = "";
+        latest.setOpen(true);
+        latest.setSection("chat");
+        latest.voice.start(latest.text, 4000);
+        return;
+      }
+      if (ev.kind === "new-task") {
+        const instruction = (ev.text || "").trim();
+        const deviceId = latest.localDesktopId;
+        if (!instruction || !deviceId) {
+          message.warning("请先在「我的电脑」连接并授权本机设备");
+          return;
+        }
+        void api("/my-workspace/assistant/desktop/tasks", "POST", {
+          deviceId,
+          requestId: crypto.randomUUID(),
+          instruction,
+          executionMode: latest.desktopExecutionMode,
+        })
+          .then(() => {
+            message.success("已从实况悬浮条派发本机任务");
+            return latest.refetchDesktop();
+          })
+          .catch((err: Error) => {
+            message.error(`派发任务失败：${err.message}`);
+          });
+      }
+    });
+  }, [allowed, nativeDesktop, message]);
   useEffect(() => {
     if (!allowed || !nativeDesktop) return;
     return subscribeDesktopCopilotVoiceTrigger((payload) => {
       const latest = voiceCopilotRef.current;
+      latest.speech.stop();
+      const wasListening = latest.voice.listening;
+      // 有活跃任务且从 HUD 热键唤起时，不抢切主窗口，静默收音直达实时纠偏
+      if (payload.inHud && latest.activeDesktopTask) {
+        if (wasListening) {
+          latest.voice.start("", 600);
+          message.info("已结束语音纠偏收音，正在转向…");
+        } else {
+          pendingHudVoiceTaskRef.current = latest.activeDesktopTask.id;
+          latest.voice.start("", 600);
+          message.info("实况悬浮条已开启语音纠偏收音（再按一次 Ctrl+Shift+Space 发送）");
+        }
+        return;
+      }
+      pendingHudVoiceTaskRef.current = "";
       latest.setOpen(true);
       latest.setSection("chat");
       latest.setComposerFocused(true);
-      latest.speech.stop();
-      const wasListening = latest.voice.listening;
       latest.voice.start(latest.text, 4000);
       window.setTimeout(() => {
         const el = document.querySelector<HTMLTextAreaElement>(

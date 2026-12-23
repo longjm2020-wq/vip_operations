@@ -54,6 +54,7 @@ declare global {
       localFolderPicker?: true;
       competitorCollector?: true;
       desktopCopilot?: true;
+      skydiveHud?: true;
       guideOverlay?: true;
       voiceHotkey?: true;
       mcpBridge?: true;
@@ -1218,6 +1219,75 @@ export function canUseDesktopCopilot() {
   return isDesktopClient() && window.xutiDesktop?.desktopCopilot === true;
 }
 
+export function canUseSkydiveHud() {
+  return isDesktopClient() && window.xutiDesktop?.skydiveHud === true;
+}
+
+/** 唤出并聚焦小序自研实况副驾置顶悬浮胶囊。 */
+export function showSkydiveHud() {
+  const bridge = window.chrome?.webview;
+  if (!canUseSkydiveHud() || !bridge) {
+    throw new Error("请更新至小序 Windows 桌面端 v1.21.0+ 后使用实况悬浮胶囊");
+  }
+  return requestDesktopBridge<{ shown?: boolean }>(
+    bridge,
+    { action: "copilot-hud-show" },
+    {
+      timeout: 5000,
+      timeoutMessage: "打开实况悬浮胶囊超时",
+      failureMessage: "打开实况悬浮胶囊失败",
+      valid: (v): v is { shown?: boolean } => typeof v === "object" && v !== null,
+    },
+  );
+}
+
+/** 隐藏小序自研实况副驾悬浮胶囊。 */
+export function hideSkydiveHud() {
+  const bridge = window.chrome?.webview;
+  if (!canUseSkydiveHud() || !bridge) return Promise.resolve({ hidden: true });
+  return requestDesktopBridge<{ hidden?: boolean }>(
+    bridge,
+    { action: "copilot-hud-hide" },
+    {
+      timeout: 5000,
+      timeoutMessage: "隐藏实况悬浮胶囊超时",
+      failureMessage: "隐藏实况悬浮胶囊失败",
+      valid: (v): v is { hidden?: boolean } => typeof v === "object" && v !== null,
+    },
+  );
+}
+
+export type SkydiveHudEvent = {
+  kind: "voice" | "speak" | "new-task";
+  text?: string;
+};
+
+/** 监听来自桌面端实况悬浮胶囊的语音唤醒、播报与派单事件。 */
+export function subscribeSkydiveHudEvent(handler: (ev: SkydiveHudEvent) => void) {
+  const bridge =
+    typeof window !== "undefined" ? window.chrome?.webview : undefined;
+  if (!bridge) return () => {};
+  const listener = (event: MessageEvent) => {
+    const raw = event.data as
+      | {
+          channel?: string;
+          eventType?: string;
+          kind?: string;
+          text?: string;
+        }
+      | undefined;
+    if (
+      raw?.channel === "xuti-desktop" &&
+      raw.eventType === "copilot-hud-event" &&
+      (raw.kind === "voice" || raw.kind === "speak" || raw.kind === "new-task")
+    ) {
+      handler({ kind: raw.kind, text: raw.text });
+    }
+  };
+  bridge.addEventListener("message", listener);
+  return () => bridge.removeEventListener("message", listener);
+}
+
 /** 在当前屏幕弹出 3.5 秒鼠标穿透透明引导框预览（零键鼠输入）。 */
 export function previewDesktopGuideOverlay(signal?: AbortSignal) {
   const bridge = window.chrome?.webview;
@@ -1277,6 +1347,7 @@ export function captureDesktopCopilotContext(signal?: AbortSignal) {
 export function subscribeDesktopCopilotVoiceTrigger(
   handler: (payload: {
     shortcut?: string;
+    inHud?: boolean;
     screenContext?: DesktopCopilotScreenContext;
   }) => void,
 ) {
@@ -1289,6 +1360,7 @@ export function subscribeDesktopCopilotVoiceTrigger(
           channel?: string;
           eventType?: string;
           shortcut?: string;
+          inHud?: boolean;
           screenContext?: DesktopCopilotScreenContext;
         }
       | undefined;
@@ -1298,6 +1370,7 @@ export function subscribeDesktopCopilotVoiceTrigger(
     ) {
       handler({
         shortcut: raw.shortcut,
+        inHud: Boolean(raw.inHud),
         screenContext: raw.screenContext,
       });
     }

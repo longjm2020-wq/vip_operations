@@ -9,10 +9,13 @@ import {
 import { api } from "./api";
 import {
   canUseDesktopCopilot,
+  canUseSkydiveHud,
   clearDesktopGuideOverlay,
   desktopClientRequest,
+  hideSkydiveHud,
   isDesktopClient,
   previewDesktopGuideOverlay,
+  showSkydiveHud,
   type DesktopClientState,
 } from "./desktop-client";
 import { desktopReceiverProblem, macCopyExample } from "./desktop-setup";
@@ -395,8 +398,11 @@ export function AssistantDesktopPanel({
           }}
         >
           <div className="assistant-desktop-section-head" style={{ marginBottom: 8 }}>
-            <h4 style={{ margin: 0 }}>桌面副驾操控模式</h4>
+            <h4 style={{ margin: 0 }}>小序实况副驾（自研）</h4>
             <Space size={4} wrap>
+              <Tag color="blue" style={{ marginInlineEnd: 0 }}>
+                全模态视觉中立 · 帧差加速
+              </Tag>
               <Tag color="cyan" style={{ marginInlineEnd: 0 }}>
                 Esc × 2 急停
               </Tag>
@@ -429,6 +435,29 @@ export function AssistantDesktopPanel({
           </p>
           {canUseDesktopCopilot() && (
             <Space size={6} wrap style={{ marginTop: 8 }}>
+              {canUseSkydiveHud() && (
+                <>
+                  <Button
+                    size="small"
+                    type="primary"
+                    onClick={() => {
+                      try {
+                        void showSkydiveHud().catch((e: Error) => message.error(e.message));
+                      } catch (e) {
+                        message.error((e as Error).message);
+                      }
+                    }}
+                  >
+                    唤出实况悬浮条
+                  </Button>
+                  <Button
+                    size="small"
+                    onClick={() => void hideSkydiveHud()}
+                  >
+                    隐藏悬浮条
+                  </Button>
+                </>
+              )}
               <Button
                 size="small"
                 onClick={() =>

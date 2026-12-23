@@ -342,6 +342,11 @@ export type DesktopDevice = {
   somCapable?: boolean;
   guideOverlayCapable?: boolean;
 };
+export type DesktopCopilotSteerNote = {
+  at: string;
+  text: string;
+  source?: "hud" | "web" | "voice";
+};
 export type DesktopCopilotSummary = {
   injectionBlockedCount?: number;
   somElementCount?: number;
@@ -355,7 +360,28 @@ export type DesktopCopilotSummary = {
     elementId?: number;
   };
   modeNote?: string;
+  steerNotes?: DesktopCopilotSteerNote[];
+  lastSpeakText?: string;
 };
+
+/** 从实时插话纠偏语句中识别是否明确要求切换操控模式。 */
+export function parseLiveSteerModeHint(note: string): DesktopExecutionMode | undefined {
+  const text = (note || "").trim();
+  if (!text) return undefined;
+  if (/(?:只画圈|画圈引导|画框引导|切(?:换)?(?:到|为|成)?引导)/u.test(text)) {
+    return "guide";
+  }
+  if (/(?:后台无鼠标|后台模式|别动鼠标|不要动鼠标|切(?:换)?(?:到|为|成)?后台)/u.test(text)) {
+    return "background";
+  }
+  if (/(?:预演模式|只预演|先预演|切(?:换)?(?:到|为|成)?预演)/u.test(text)) {
+    return "dry_run";
+  }
+  if (/(?:全自动|自动驾驶|直接帮我点|切(?:换)?(?:到|为|成)?(?:全自动|驾驶))/u.test(text)) {
+    return "drive";
+  }
+  return undefined;
+}
 export type DesktopTask = {
   id: string;
   requestId?: string;
@@ -406,6 +432,39 @@ export type DesktopTask = {
   createdAt: string;
   updatedAt: string;
 };
+/** 实况看屏问答请求契约（零键鼠操作，模型中立视觉答疑 + 屏幕指点）。 */
+export const desktopLiveAskSchema = z
+  .object({
+    question: z.string().trim().min(1).max(600),
+    image: z
+      .string()
+      .max(2800000)
+      .regex(/^[A-Za-z0-9+/]+={0,2}$/),
+    width: z.number().int().min(100).max(1600),
+    height: z.number().int().min(100).max(1600),
+    window: z.string().max(200),
+    application: z.string().max(80),
+    controls: z.string().max(10000).optional(),
+    somElements: z.array(desktopSomElementSchema).max(120).optional(),
+  })
+  .strict();
+
+export type DesktopLiveAskHighlight = {
+  elementId?: number;
+  x: number;
+  y: number;
+  w?: number;
+  h?: number;
+  label: string;
+  stepHint?: string;
+};
+
+export type DesktopLiveAskResult = {
+  answer: string;
+  highlight?: DesktopLiveAskHighlight;
+  model?: string;
+};
+
 export type DesktopState = {
   devices: DesktopDevice[];
   tasks: DesktopTask[];

@@ -180,6 +180,12 @@ sealed class AssistantForm : Form {
     public event Action IndependentStop;
     public event Action SetupRequested;
     public event Action WorkspaceRequested;
+    public event Action SkydiveVoiceRequested;
+    public event Action<string> SkydiveSpeakRequested;
+    public event Action<string> SkydiveNewInstructionRequested;
+    public bool HasActiveDesktopTask() {
+        return taskId.Length > 0 && (state == "WAITING" || state == "RUNNING" || state == "PAUSED" || state == "NEEDS_USER");
+    }
     // A restored child credential must match the current workbench account before polling.
     string confirmedChildDevice="";
     internal void AcceptChild(string id){
@@ -318,6 +324,181 @@ sealed class AssistantForm : Form {
         };
         Shown += (s,e) => { if(!isolatedPreview) StartEngine(); };
         FormClosing += (s,e) => Shutdown();
+        SkydiveHud.SetHandlers(
+            delegate(string note) {
+                if (!closing && IsHandleCreated) BeginInvoke(new Action(async delegate() { await HandleHudSteer(note); }));
+            },
+            delegate(string question) {
+                if (!closing && IsHandleCreated) BeginInvoke(new Action(async delegate() { await HandleHudPeekAsk(question); }));
+            },
+            delegate(string mode) {
+                if (!closing && IsHandleCreated) BeginInvoke(new Action(async delegate() { await HandleHudSetMode(mode); }));
+            },
+            delegate(string cmd) {
+                if (!closing && IsHandleCreated) BeginInvoke(new Action(async delegate() { await HandleHudControl(cmd); }));
+            },
+            delegate() {
+                if (!closing && IsHandleCreated) BeginInvoke(new Action(delegate() {
+                    if (SkydiveVoiceRequested != null) SkydiveVoiceRequested();
+                }));
+            },
+            delegate(string speakText) {
+                if (!closing && IsHandleCreated) BeginInvoke(new Action(delegate() {
+                    if (SkydiveSpeakRequested != null) SkydiveSpeakRequested(speakText);
+                }));
+            }
+        );
+    }
+    int ReadSteerCount(Dictionary<string, object> t) {
+        if (t == null || !t.ContainsKey("copilotSummary")) return 0;
+        var summary = D(t["copilotSummary"]);
+        if (!summary.ContainsKey("steerNotes")) return 0;
+        var arr = summary["steerNotes"] as System.Collections.IEnumerable;
+        if (arr == null || summary["steerNotes"] is string) return 0;
+        int count = 0;
+        foreach (object item in arr) count++;
+        return count;
+    }
+    void SyncSkydiveHud(bool autoReveal) {
+        if (isolatedPreview || closing || !Visible || !IsHandleCreated) return;
+        var hudState = new SkydiveHudState {
+            TaskId = taskId ?? "",
+            Status = state ?? "",
+            ExecutionMode = (task != null && S(task, "executionMode").Length > 0) ? S(task, "executionMode") : "drive",
+            Stage = (task != null && taskId.Length > 0) ? TaskStage(task) : "",
+            Instruction = task != null ? S(task, "instruction") : "",
+            Step = (task != null && task.ContainsKey("step")) ? Convert.ToInt32(task["step"]) : 0,
+            WindowTitle = task != null ? S(task, "window") : "",
+            SteerCount = ReadSteerCount(task)
+        };
+        bool shouldReveal = autoReveal && HasActiveDesktopTask();
+        SkydiveHud.Update(hudState, shouldReveal);
+    }
+    async Task HandleHudSteer(string note) {
+        if (String.IsNullOrEmpty(note) || closing) return;
+        if (!HasActiveDesktopTask() || token.Length == 0) {
+            if (SkydiveNewInstructionRequested != null) SkydiveNewInstructionRequested(note);
+            return;
+        }
+        try {
+            string id = taskId;
+            var res = await Request("tasks/" + id + "/control", new { action = "steer", note = note, source = "hud" });
+            if (closing || id != taskId) return;
+            task = res;
+            state = S(res, "status");
+            status.Text = TaskStage(res);
+            nextStepTimer.Stop();
+            SyncSkydiveHud(false);
+            ShowTaskControls();
+            if (Changed != null) Changed();
+            if (state == "RUNNING" && armed && !working) {
+                working = true;
+                RunStep(taskId, epoch);
+            } else if (!polling) {
+                await Poll();
+            }
+        } catch (Exception ex) {
+            SkydiveHud.ShowAnswer("纠偏失败：" + FailureText(ex));
+        }
+    }
+    async Task HandleHudPeekAsk(string question) {
+        if (closing) return;
+        if (token.Length == 0) {
+            SkydiveHud.ShowAnswer("请先连接本机设备后再使用看屏问答。");
+            return;
+        }
+        try {
+            WindowChoice target = Native.ForegroundCandidate(Handle);
+            if (target == null) target = selected;
+            if (target == null) {
+                SkydiveHud.ShowAnswer("未找到可查看的目标应用窗口，请先点一下要看的应用。");
+                return;
+            }
+            var captured = await Task.Run<Shot>(delegate() {
+                return Native.Capture(target, null, false, false);
+            });
+            var payload = new Dictionary<string, object> {
+                { "question", question },
+                { "image", captured.Image },
+                { "width", captured.Width },
+                { "height", captured.Height },
+                { "window", target.Title ?? "" },
+                { "application", target.App ?? "" },
+                { "controls", captured.Controls ?? "" }
+            };
+            if (captured.SomElements != null && captured.SomElements.Count > 0) {
+                payload["somElements"] = captured.SomElements.Select(el => el.ToPayload()).ToArray();
+            }
+            var res = await Request("live-ask", payload);
+            string answer = S(res, "answer");
+            if (answer.Length == 0) answer = "已完成看屏分析。";
+            SkydiveHud.ShowAnswer(answer);
+            if (res.ContainsKey("highlight")) {
+                var hl = D(res["highlight"]);
+                if (hl.Count > 0 && hl.ContainsKey("x") && hl.ContainsKey("y")) {
+                    int hx = Convert.ToInt32(hl["x"]);
+                    int hy = Convert.ToInt32(hl["y"]);
+                    int hw = hl.ContainsKey("w") ? Math.Max(28, Convert.ToInt32(hl["w"])) : 120;
+                    int hh = hl.ContainsKey("h") ? Math.Max(24, Convert.ToInt32(hl["h"])) : 48;
+                    Rectangle ib = captured.InputBounds;
+                    Rectangle rect = new Rectangle(
+                        ib.Left + (int)Math.Round(hx * ib.Width / 1000.0),
+                        ib.Top + (int)Math.Round(hy * ib.Height / 1000.0),
+                        Math.Max(28, (int)Math.Round(hw * ib.Width / 1000.0)),
+                        Math.Max(24, (int)Math.Round(hh * ib.Height / 1000.0))
+                    );
+                    if (hl.ContainsKey("elementId") && captured.SomElements != null) {
+                        int eid = Convert.ToInt32(hl["elementId"]);
+                        var match = captured.SomElements.FirstOrDefault(el => el.Id == eid);
+                        if (match != null) rect = match.ScreenBounds;
+                    }
+                    string label = S(hl, "label");
+                    if (label.Length == 0) label = "建议操作位置";
+                    DesktopGuideOverlay.ShowHighlight(rect, "指点", label, S(hl, "stepHint"), "guide", 9000);
+                }
+            }
+        } catch (Exception ex) {
+            SkydiveHud.ShowAnswer("看屏失败：" + FailureText(ex));
+        }
+    }
+    async Task HandleHudSetMode(string mode) {
+        if (closing || !HasActiveDesktopTask() || token.Length == 0) return;
+        try {
+            string id = taskId;
+            var res = await Request("tasks/" + id + "/control", new { action = "set_mode", executionMode = mode });
+            if (closing || id != taskId) return;
+            task = res;
+            state = S(res, "status");
+            status.Text = TaskStage(res);
+            SyncSkydiveHud(false);
+            ShowTaskControls();
+            if (Changed != null) Changed();
+        } catch (Exception ex) {
+            SkydiveHud.ShowAnswer("切换模式失败：" + FailureText(ex));
+        }
+    }
+    async Task HandleHudControl(string action) {
+        if (closing) return;
+        if (action == "stop") {
+            await StopTask();
+            return;
+        }
+        if (action == "pause") {
+            LocalPause();
+            RestoreSelfAfterTask();
+            await Safe(async delegate() {
+                await Control("pause", "你已从悬浮条暂停操作");
+                status.Text = "已暂停";
+                SyncSkydiveHud(false);
+            });
+            return;
+        }
+        if (action == "resume") {
+            await Safe(async delegate() {
+                await Control("resume", "你已从悬浮条继续操作");
+                if (!polling) await Poll();
+            });
+        }
     }
     public void StartEngine() {
         if(started || closing) return;
@@ -400,6 +581,7 @@ sealed class AssistantForm : Form {
         }
         ForgetWindow();
         ReleaseProtection();
+        SkydiveHud.Shutdown();
     }
     protected override void Dispose(bool disposing) {
         if(disposing) { Shutdown(); timer.Dispose(); nextStepTimer.Dispose(); http.Dispose(); }
@@ -599,6 +781,7 @@ sealed class AssistantForm : Form {
         if(!CurrentOperation(id,connectionToken,version))return;
         state=S(result,"status");task=result;status.Text=TaskStage(result);ShowTaskControls();
         if(state!="RUNNING") RestoreSelfAfterTask();
+        SyncSkydiveHud(false);
         if(Changed!=null)Changed();
     }
     async Task Control(string action, string note) {
@@ -638,12 +821,46 @@ sealed class AssistantForm : Form {
         if(nextState.Length==0)return false;
         task=receipt;state=nextState;status.Text=TaskStage(receipt);
         if(state!="RUNNING") { LocalPause(); RestoreSelfAfterTask(); }
+        SyncSkydiveHud(false);
         return state=="RUNNING";
     }
     static int StepSettleMilliseconds(string mode) {
-        if(mode=="guide")return 2600;
-        if(mode=="dry_run")return 1800;
-        return mode=="background"?200:350;
+        if(mode=="guide")return 2400;
+        if(mode=="dry_run")return 1600;
+        return mode=="background"?180:260;
+    }
+    async Task WaitForFrameSettleAsync(WindowChoice target, string prevHash, string mode, string id, string connectionToken, long version) {
+        int maxWait = StepSettleMilliseconds(mode);
+        if (mode == "guide" || mode == "dry_run" || target == null || String.IsNullOrEmpty(prevHash)) {
+            await Task.Delay(maxWait);
+            return;
+        }
+        int elapsed = 0;
+        while (elapsed < maxWait) {
+            int slice = Math.Min(60, maxWait - elapsed);
+            await Task.Delay(slice);
+            elapsed += slice;
+            if (!CurrentOperation(id, connectionToken, version) || !armed) return;
+            if (elapsed >= 120) {
+                try {
+                    Rectangle b = Native.WindowCaptureBounds(target);
+                    if (b.Width >= 32 && b.Height >= 32) {
+                        using (var bmp = new Bitmap(9, 8))
+                        using (var full = new Bitmap(b.Width, b.Height)) {
+                            using (var gFull = Graphics.FromImage(full)) {
+                                gFull.CopyFromScreen(b.Left, b.Top, 0, 0, b.Size);
+                            }
+                            using (var gSmall = Graphics.FromImage(bmp)) {
+                                gSmall.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Bilinear;
+                                gSmall.DrawImage(full, new Rectangle(0, 0, 9, 8));
+                            }
+                            string nowHash = SomCollector.ComputeFrameHash(bmp);
+                            if (SomCollector.HasFrameChanged(prevHash, nowHash, 2)) return;
+                        }
+                    }
+                } catch { }
+            }
+        }
     }
     bool IsNonIntrusiveMode {
         get {
@@ -654,6 +871,7 @@ sealed class AssistantForm : Form {
     void ManualInput(string reason) {
         lastPhysicalInput=DateTime.UtcNow;
         if(locatingWeCom) return; // No desktop input is sent while locating. Check idle and the current claim before focusing.
+        if(SkydiveHud.ContainsScreenPoint(Cursor.Position) || SkydiveHud.IsHudWindow(Native.ForegroundWindowHandle())) return;
         if(backgroundAttemptId.Length>0 || (fileCopy!=null && fileCopy.PasteIssued && working))return;
         if((!armed && !allowing) || closing || manualPauseSent) return;
         // 预演 / 画圈引导 / 后台无鼠标模式不独占用户键鼠，普通键鼠操作不触发自动暂停（Esc×2 与停止热键仍随时急停）
@@ -943,13 +1161,14 @@ sealed class AssistantForm : Form {
                 }
             }
             task = D(result.ContainsKey("task") ? result["task"] : null);
-            if (task.Count == 0) { taskId = ""; state = ""; allow.Enabled = false; LocalPause(); RestoreSelfAfterTask(); if (!working && !HasActiveLocalScripts && !localPythonSetupRunning) status.Text = "暂无进行中的电脑任务；结果可在网站查看。"; return; }
+            if (task.Count == 0) { taskId = ""; state = ""; allow.Enabled = false; LocalPause(); RestoreSelfAfterTask(); SyncSkydiveHud(false); if (!working && !HasActiveLocalScripts && !localPythonSetupRunning) status.Text = "暂无进行中的电脑任务；结果可在网站查看。"; return; }
             string id = S(task,"id"); state = S(task,"status");
             if (taskId != id) { LocalPause(); approvedId = ""; autoAttemptedId="";startFailureNote="";nativeAttemptId="";manualPauseSent=false;manualPausePending=false; if(BrowserOnly)RefreshWindows(); }
             taskId = id; instruction.Text = S(task,"instruction"); if(!manualPausePending || !new[]{"WAITING","RUNNING"}.Contains(state))status.Text = TaskStage(task);
             allow.Enabled = !captureBlocked && !working && new[]{"WAITING","PAUSED","NEEDS_USER"}.Contains(state);
             if (state != "RUNNING" && armed) { LocalPause(); RestoreSelfAfterTask(); }
             if (state=="PAUSED" || state=="NEEDS_USER" || state=="DONE" || state=="CANCELED") RestoreSelfAfterTask();
+            SyncSkydiveHud(new[]{"WAITING","RUNNING","NEEDS_USER"}.Contains(state));
             if (state=="PAUSED" || state=="NEEDS_USER") { autoAttemptedId="";startFailureNote=""; }
             if(authorizationId.Length>0 && !manualPausePending && !working && !allowing) {
                 if(IsFolderBatch && (state=="WAITING" || state=="RUNNING")) {
@@ -1249,7 +1468,7 @@ sealed class AssistantForm : Form {
             observingForeground=CanYieldForeground && !nonIntrusiveMode;
             var receipt=await Ack(id,commandId,"ok",S(action,"description"));
             advance=ApplyStepReceipt(id,connectionToken,version,receipt);
-            if(advance) await Task.Delay(StepSettleMilliseconds(executionMode));
+            if(advance) await WaitForFrameSettleAsync(selected, shot != null ? shot.FrameHash : "", executionMode, id, connectionToken, version);
         } catch(ForegroundInUse) {
             if(CurrentOperation(id,connectionToken,version))status.Text=WaitingForForeground;
             return;
@@ -1954,6 +2173,7 @@ static partial class Native {
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern bool GetUserObjectInformation(IntPtr handle,int index,StringBuilder value,int bytes,out int needed);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    public static IntPtr ForegroundWindowHandle() { return GetForegroundWindow(); }
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h,out RECT r);
     [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr h,IntPtr dc,uint flags);
@@ -3040,7 +3260,7 @@ static partial class Native {
                 if(n>=0){
                     var info=(MouseHook)Marshal.PtrToStructure(l,typeof(MouseHook));
                     int msg=w.ToInt32();
-                    if((info.flags&3)==0 && msg==0x0200 && deadband!=null && deadband.CheckExceeded(info.point.X, info.point.Y)) {
+                    if((info.flags&3)==0 && msg==0x0200 && deadband!=null && !SkydiveHud.ContainsScreenPoint(new Point(info.point.X, info.point.Y)) && !SkydiveHud.IsHudWindow(ForegroundWindowHandle()) && deadband.CheckExceeded(info.point.X, info.point.Y)) {
                         pause("检测到你大幅移动鼠标，已交还控制权");
                     } else {
                         string reason=MouseInputReason(msg,info.flags);

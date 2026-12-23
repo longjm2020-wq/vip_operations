@@ -1,10 +1,13 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import {
   desktopActionSchema,
   desktopExecutionModes,
+  desktopLiveAskSchema,
   desktopObservationSchema,
   desktopTaskSchema,
+  parseLiveSteerModeHint,
 } from "../../packages/contracts/src/assistant-desktop.js";
 import {
   assessDesktopActionGuard,
@@ -246,5 +249,52 @@ describe("桌面副驾契约与 CLI 命令注册", () => {
     );
     expect(blocked.allowed).toBe(false);
     expect(blocked.action.kind).toBe("handoff");
+  });
+
+  test("parseLiveSteerModeHint 识别实时纠偏中的模式热切意图", () => {
+    expect(parseLiveSteerModeHint("别乱点，切到画圈引导")).toBe("guide");
+    expect(parseLiveSteerModeHint("后台无鼠标帮我点确定")).toBe("background");
+    expect(parseLiveSteerModeHint("先预演一下给我看看")).toBe("dry_run");
+    expect(parseLiveSteerModeHint("直接帮我点导出按钮")).toBe("drive");
+    expect(parseLiveSteerModeHint("往右滚动一点")).toBeUndefined();
+  });
+
+  test("desktopLiveAskSchema 校验实况看屏问答载荷边界并确认 SkydiveHud.cs 已纳入构建清单", () => {
+    expect(
+      desktopLiveAskSchema.parse({
+        question: "下一步应该点哪里？",
+        image: "AAAA",
+        width: 1280,
+        height: 720,
+        window: "剪映专业版",
+        application: "JianyingPro",
+        controls: "[#1] Button: 导出",
+      }).question,
+    ).toBe("下一步应该点哪里？");
+
+    expect(
+      desktopLiveAskSchema.safeParse({
+        question: "",
+        image: "AAAA",
+        width: 1280,
+        height: 720,
+        window: "剪映专业版",
+        application: "JianyingPro",
+      }).success,
+    ).toBe(false);
+
+    expect(
+      desktopLiveAskSchema.safeParse({
+        question: "看看屏幕",
+        image: "not base64!!!",
+        width: 1280,
+        height: 720,
+        window: "剪映",
+        application: "JianyingPro",
+      }).success,
+    ).toBe(false);
+
+    const artifactSrc = readFileSync("scripts/desktop-artifact.mjs", "utf8");
+    expect(artifactSrc).toContain('"apps/desktop/SkydiveHud.cs"');
   });
 });

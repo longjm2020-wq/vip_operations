@@ -29,6 +29,7 @@ import {
   desktopControl,
   desktopIdentity,
   desktopState,
+  liveAskDesktop,
   pairDesktop,
   permitDesktop,
   planDesktop,
@@ -352,6 +353,13 @@ export class AssistantDesktopController {
   ) {
     const d = await desktopIdentity(r.get("Authorization"), r.get("Origin"));
     return completeDesktopFolderPick(d.c, d.deviceId, input);
+  }
+  @Public() @Post("client/live-ask") async clientLiveAsk(
+    @Req() r: AuthRequest,
+    @Body() input: unknown,
+  ) {
+    const d = await desktopIdentity(r.get("Authorization"), r.get("Origin"));
+    return liveAskDesktop(d.c, d.deviceId, input);
   }
 }
 

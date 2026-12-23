@@ -966,7 +966,9 @@ static class DesktopCopilotEngine {
             string notifRes = LocalMcpBridge.HandleJsonRpc("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}");
             if (notifRes.Length != 0) throw new Exception("MCP notification must not produce output");
 
-            Console.WriteLine("Desktop copilot engine self-test: passed (SoM, overlay, Escx2, deadband, MCP stdio)");
+            if (SkydiveHud.SelfTest() != 0) throw new Exception("Skydive HUD self-test failed");
+
+            Console.WriteLine("Desktop copilot engine self-test: passed (SoM, overlay, Escx2, deadband, MCP stdio, Skydive HUD)");
             return 0;
         } catch (Exception ex) {
             Console.WriteLine(ex.Message);

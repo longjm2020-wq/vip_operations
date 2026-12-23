@@ -1,16 +1,19 @@
 import { useRef, useState } from "react";
-import { Alert, Button, Space, Tag } from "antd";
+import { Alert, Button, Input, Space, Tag } from "antd";
 import { PauseOutlined, StopOutlined } from "@ant-design/icons";
 import {
   desktopExecutionModeLabels,
+  desktopExecutionModes,
   desktopMissingAttachmentDirectory,
   desktopStatusLabels,
   type DesktopDevice,
+  type DesktopExecutionMode,
   type DesktopTask,
 } from "../../../packages/contracts/src/assistant-desktop";
 import { desktopExplorerIntent } from "../../../packages/contracts/src/assistant-execution";
 import { desktopFolderAttachmentTargetPolicy } from "../../../packages/contracts/src/desktop-folder-creation";
 import { api } from "./api";
+import { canUseSkydiveHud, showSkydiveHud } from "./desktop-client";
 import { desktopReceiverProblem } from "./desktop-setup";
 
 export const isActiveDesktopTask = (task: DesktopTask) =>
@@ -139,6 +142,7 @@ export function AssistantDesktopTaskCard({
 }) {
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
+  const [steerText, setSteerText] = useState("");
   const pending = useRef(false);
   const active = isActiveDesktopTask(task);
   const latestStep = task.recentSteps?.at(-1);
@@ -175,6 +179,46 @@ export function AssistantDesktopTaskCard({
       setBusy("");
     }
   };
+  const submitSteer = async () => {
+    const trimmed = steerText.trim();
+    if (!trimmed || pending.current) return;
+    pending.current = true;
+    setBusy("steer");
+    setError("");
+    try {
+      await api(`/my-workspace/assistant/desktop/tasks/${task.id}/control`, "POST", {
+        action: "steer",
+        note: trimmed,
+        source: "web",
+      });
+      setSteerText("");
+      await refresh();
+    } catch (cause) {
+      setError((cause as Error).message);
+    } finally {
+      pending.current = false;
+      setBusy("");
+    }
+  };
+  const switchMode = async (executionMode: DesktopExecutionMode) => {
+    if (pending.current || task.executionMode === executionMode) return;
+    pending.current = true;
+    setBusy("mode");
+    setError("");
+    try {
+      await api(`/my-workspace/assistant/desktop/tasks/${task.id}/control`, "POST", {
+        action: "set_mode",
+        executionMode,
+      });
+      await refresh();
+    } catch (cause) {
+      setError((cause as Error).message);
+    } finally {
+      pending.current = false;
+      setBusy("");
+    }
+  };
+  const recentSteers = task.copilotSummary?.steerNotes?.slice(-3) ?? [];
   return (
     <section
       className={`assistant-desktop-item assistant-desktop-task${compact ? " assistant-desktop-task-compact" : ""}`}
@@ -299,6 +343,64 @@ export function AssistantDesktopTaskCard({
             请在该电脑的「电脑任务」选择窗口并允许本次任务。
           </p>
         )}
+      {active && (
+        <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 6 }}>
+          <Space size={4} wrap>
+            {desktopExecutionModes.map((mode) => (
+              <Button
+                key={mode}
+                size="small"
+                type={(task.executionMode || "drive") === mode ? "primary" : "default"}
+                disabled={!!busy}
+                onClick={() => void switchMode(mode)}
+              >
+                {desktopExecutionModeLabels[mode]}
+              </Button>
+            ))}
+            {canUseSkydiveHud() && (
+              <Button
+                size="small"
+                type="link"
+                onClick={() => {
+                  try {
+                    void showSkydiveHud().catch((e: Error) => setError(e.message));
+                  } catch (e) {
+                    setError((e as Error).message);
+                  }
+                }}
+              >
+                唤出悬浮条
+              </Button>
+            )}
+          </Space>
+          {recentSteers.length > 0 && (
+            <Space size={4} wrap>
+              {recentSteers.map((note) => (
+                <Tag key={`${note.at}-${note.text.slice(0, 8)}`} color="blue" style={{ marginInlineEnd: 0 }}>
+                  已纠偏：{note.text.length > 18 ? `${note.text.slice(0, 18)}…` : note.text}
+                </Tag>
+              ))}
+            </Space>
+          )}
+          <Space.Compact size="small" style={{ width: "100%" }}>
+            <Input
+              placeholder="随时插话纠偏（Enter 立即转向）"
+              value={steerText}
+              disabled={!!busy}
+              onChange={(e) => setSteerText(e.target.value)}
+              onPressEnter={() => void submitSteer()}
+            />
+            <Button
+              type="primary"
+              loading={busy === "steer"}
+              disabled={!!busy || !steerText.trim()}
+              onClick={() => void submitSteer()}
+            >
+              纠偏
+            </Button>
+          </Space.Compact>
+        </div>
+      )}
       {(isRunningDesktopTask(task) || awaitingVerification || retrying) && (
         <Space wrap className="assistant-desktop-task-actions">
           {(task.status === "RUNNING" || awaitingVerification || retrying) && (
