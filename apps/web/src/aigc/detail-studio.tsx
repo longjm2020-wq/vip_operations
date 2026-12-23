@@ -235,6 +235,7 @@ export function DetailStudio({
   const [anchorModalOpen, setAnchorModalOpen] = useState(false);
   const [extractingModuleId, setExtractingModuleId] = useState("");
   const [autoSyncState, setAutoSyncState] = useState<"idle" | "saving" | "saved">("idle");
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const latestDraftRef = useRef<Item>(draft);
   latestDraftRef.current = draft;
   const autoSyncTimerRef = useRef<number | undefined>(undefined);
@@ -904,6 +905,16 @@ export function DetailStudio({
       setSelectedModuleId(modules[0].id);
     }
   }, [modules, selectedModuleId]);
+
+  // 切入第 2 步工作台时将外层滚动偏移归零，确保大面板严丝合缝吸顶固定
+  useEffect(() => {
+    if (step !== "studio") return;
+    window.scrollTo(0, 0);
+    const contentEl = rootRef.current?.closest(".content");
+    if (contentEl && contentEl.scrollTop !== 0) {
+      contentEl.scrollTop = 0;
+    }
+  }, [step]);
 
   const hasActiveJobs = useMemo(
     () =>
@@ -1703,7 +1714,10 @@ export function DetailStudio({
     );
 
   return (
-    <div className="dst-root">
+    <div
+      ref={rootRef}
+      className={`dst-root${step === "studio" ? " is-studio-locked" : ""}`}
+    >
       <div className="dst-topbar">
         <div className="dst-steps" role="tablist" aria-label="详情页制作步骤">
           {(
