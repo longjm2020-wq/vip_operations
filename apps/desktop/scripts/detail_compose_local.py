@@ -421,13 +421,46 @@ def parse_color_rgba(raw: str | None, fallback: tuple[int, int, int, int]) -> tu
 
 
 def draw_custom_elements(canvas: Image.Image, t: dict, elements: list) -> Image.Image:
-    """按用户自定义百分比坐标逐一绘制文本与角标元素（与云端 SVG 渲染 1:1 对齐）。"""
+    """按用户自定义百分比坐标绘制元素，支持原图识别元素的无痕原位擦除与原图像素保留。"""
     width, height = canvas.size
     scale = width / 1200.0
+    erase_layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    erase_draw = ImageDraw.Draw(erase_layer, "RGBA")
+    has_erase = False
+
+    # 第一层：对已改动/隐藏/删除的 origBox 元素绘制羽化背景补丁擦除原图旧像素
+    for el in elements:
+        if not isinstance(el, dict):
+            continue
+        orig_box = el.get("origBox")
+        if not isinstance(orig_box, dict):
+            continue
+        is_detected = el.get("source") == "detected"
+        is_dirty = bool(el.get("deleted") or el.get("visible") is False or el.get("modified")) if is_detected else True
+        if not is_dirty:
+            continue
+        pad_x = max(4, round(0.006 * width))
+        pad_y = max(4, round(0.005 * height))
+        ex = max(0, round((float(orig_box.get("x") or 0) / 100.0) * width) - pad_x)
+        ey = max(0, round((float(orig_box.get("y") or 0) / 100.0) * height) - pad_y)
+        ew = min(width - ex, round((float(orig_box.get("width") or 20) / 100.0) * width) + pad_x * 2)
+        eh = min(height - ey, round((float(orig_box.get("height") or 6) / 100.0) * height) + pad_y * 2)
+        if ew <= 0 or eh <= 0:
+            continue
+        fill = parse_color_rgba(el.get("eraseBg"), t["canvas_bg"])
+        erase_draw.rounded_rectangle([ex, ey, ex + ew, ey + eh], radius=max(4, round(6 * scale)), fill=fill)
+        has_erase = True
+
+    if has_erase:
+        erase_layer = erase_layer.filter(ImageFilter.GaussianBlur(radius=3))
+        canvas = Image.alpha_composite(canvas, erase_layer)
+
     overlay_layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay_layer, "RGBA")
     for el in elements:
-        if not isinstance(el, dict) or el.get("visible") is False:
+        if not isinstance(el, dict) or el.get("deleted") is True or el.get("visible") is False:
+            continue
+        if el.get("source") == "detected" and not el.get("modified"):
             continue
         kind = str(el.get("kind") or "text")
         if kind == "logo":

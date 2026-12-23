@@ -585,9 +585,6 @@ function AigcStudio() {
                       <div className="aigc-entry-copy">
                         <h2>{tool.title}</h2>
                         <p>{creating === tool.kind ? "正在创建…" : tool.description}</p>
-                        <span className="aigc-entry-kb-badge">
-                          <BookOutlined /> 知识库增强
-                        </span>
                       </div>
                       <ArrowRightOutlined className="aigc-entry-arrow" />
                     </button>

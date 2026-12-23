@@ -29,7 +29,10 @@ import {
   computeHemlineDrop,
   inferSizeChart,
 } from "../../../../../packages/aigc-engine/vendor/shared/detail-editorial-engine.mjs";
-import type { DetailOverlayElement } from "../../../../../packages/aigc-engine/vendor/shared/detail-overlay-layout.mjs";
+import {
+  isDetectedElementDirty,
+  type DetailOverlayElement,
+} from "../../../../../packages/aigc-engine/vendor/shared/detail-overlay-layout.mjs";
 import { extractJsonObject, extractMessageText } from "../../ai-chat-response.js";
 import { executeChatWithQuotaFallback } from "../../ai-quota-router.js";
 import { canUsePersonalAssistant } from "../../../../../packages/contracts/src/personal-assistant.js";
@@ -89,6 +92,7 @@ export interface DetailModuleOverlay {
   tableColumns?: string[];
   tableMatrix?: string[][];
   elements?: DetailOverlayElement[];
+  elementsSourceAssetId?: string;
 }
 
 export interface DetailModuleInput {
@@ -962,7 +966,94 @@ function normalizeGapHex(raw: unknown, fallback = "#FFFFFF"): string {
   return fallback;
 }
 
-/** 构造用户自定义可视化元素叠加 SVG（仅处理 text 与 badge；logo 由 Sharp 原图合层）。 */
+interface BgSampler {
+  data: Buffer;
+  width: number;
+  height: number;
+  channels: number;
+}
+
+/** 将底图一次性解码至轻量 RGB 缓冲，用于为多个文字框快速采样四周背景中位色。 */
+async function prepareBgSampler(baseImage: Buffer): Promise<BgSampler | undefined> {
+  try {
+    const { data, info } = await sharp(baseImage, { limitInputPixels: 64_000_000 })
+      .rotate()
+      .resize({ width: 900, withoutEnlargement: true })
+      .removeAlpha()
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    if (!data?.length || info.width < 8 || info.height < 8) return undefined;
+    return { data, width: info.width, height: info.height, channels: info.channels };
+  } catch {
+    return undefined;
+  }
+}
+
+function medianChannel(values: number[], fallback: number): number {
+  if (!values.length) return fallback;
+  values.sort((a, b) => a - b);
+  return values[Math.floor(values.length / 2)];
+}
+
+/** 沿元素四周外扩 3~8px 窄带采样 RGB 中位数，生成用于无痕擦除的底色 Hex。 */
+function sampleSurroundingBgColor(
+  sampler: BgSampler | undefined,
+  box: { x: number; y: number; width: number; height: number },
+  fallback = "#F4F1EC",
+): string {
+  if (!sampler) return fallback;
+  const { data, width, height, channels } = sampler;
+  const x0 = Math.max(0, Math.min(width - 1, Math.round((box.x / 100) * width)));
+  const y0 = Math.max(0, Math.min(height - 1, Math.round((box.y / 100) * height)));
+  const x1 = Math.max(x0 + 1, Math.min(width, Math.round(((box.x + box.width) / 100) * width)));
+  const y1 = Math.max(y0 + 1, Math.min(height, Math.round(((box.y + box.height) / 100) * height)));
+  const padOut = Math.max(4, Math.min(10, Math.round(Math.min(width, height) * 0.012)));
+  const padIn = 2;
+  const rs: number[] = [];
+  const gs: number[] = [];
+  const bs: number[] = [];
+
+  const pushPixel = (px: number, py: number) => {
+    if (px < 0 || px >= width || py < 0 || py >= height) return;
+    const idx = (py * width + px) * channels;
+    rs.push(data[idx]);
+    gs.push(data[idx + 1]);
+    bs.push(data[idx + 2]);
+  };
+
+  const stepX = Math.max(1, Math.floor((x1 - x0 + padOut * 2) / 36));
+  const stepY = Math.max(1, Math.floor((y1 - y0 + padOut * 2) / 24));
+  for (let x = Math.max(0, x0 - padOut); x < Math.min(width, x1 + padOut); x += stepX) {
+    for (let dy = padIn; dy <= padOut; dy += 2) {
+      pushPixel(x, y0 - dy);
+      pushPixel(x, y1 + dy);
+    }
+  }
+  for (let y = Math.max(0, y0 - padOut); y < Math.min(height, y1 + padOut); y += stepY) {
+    for (let dx = padIn; dx <= padOut; dx += 2) {
+      pushPixel(x0 - dx, y);
+      pushPixel(x1 + dx, y);
+    }
+  }
+  if (!rs.length) return fallback;
+  const r = medianChannel(rs, 244);
+  const g = medianChannel(gs, 241);
+  const b = medianChannel(bs, 236);
+  const toHex = (n: number) => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, "0");
+  return `#${toHex(r)}${toHex(g)}${toHex(b)}`.toUpperCase();
+}
+
+function contrastTextColorForBg(hex: string): string {
+  const m = /^#([0-9a-fA-F]{6})$/.exec(hex);
+  if (!m) return "#24211E";
+  const r = parseInt(m[1].slice(0, 2), 16);
+  const g = parseInt(m[1].slice(2, 4), 16);
+  const b = parseInt(m[1].slice(4, 6), 16);
+  const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+  return luma < 140 ? "#F8FAFC" : "#24211E";
+}
+
+/** 构造用户自定义可视化元素叠加 SVG（支持原图识别元素无痕原位擦除 + 新坐标矢量重绘）。 */
 function buildCustomElementsOverlaySvg(params: {
   width: number;
   height: number;
@@ -974,10 +1065,32 @@ function buildCustomElementsOverlaySvg(params: {
   const scale = width / 1200;
   const parts: string[] = [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
+    `<defs><filter id="dst-erase-blur" x="-15%" y="-15%" width="130%" height="130%"><feGaussianBlur stdDeviation="${Math.max(1.5, Math.round(2.5 * scale * 10) / 10)}"/></filter></defs>`,
   ];
 
+  // 第一层：对已改动、隐藏或删除的原图元素，在 origBox 绘制羽化背景色补丁擦除原图旧像素
   for (const el of elements) {
-    if (!el || el.visible === false || el.kind === "logo") continue;
+    if (!el || !el.origBox) continue;
+    const shouldErase =
+      el.source === "detected" ? isDetectedElementDirty(el) : true;
+    if (!shouldErase) continue;
+    const padX = Math.max(4, Math.round(0.006 * width));
+    const padY = Math.max(4, Math.round(0.005 * height));
+    const ex = Math.max(0, Math.round((Number(el.origBox.x || 0) / 100) * width) - padX);
+    const ey = Math.max(0, Math.round((Number(el.origBox.y || 0) / 100) * height) - padY);
+    const ew = Math.min(width - ex, Math.round((Number(el.origBox.width || 20) / 100) * width) + padX * 2);
+    const eh = Math.min(height - ey, Math.round((Number(el.origBox.height || 6) / 100) * height) + padY * 2);
+    if (ew <= 0 || eh <= 0) continue;
+    const fill = el.eraseBg || t.canvasBg;
+    parts.push(
+      `<rect x="${ex}" y="${ey}" width="${ew}" height="${eh}" rx="${Math.round(6 * scale)}" fill="${escapeXml(fill)}" filter="url(#dst-erase-blur)"/>`,
+    );
+  }
+
+  // 第二层：仅绘制新增元素或已被修改的原图识别元素（未改动 detected 保留原图 100% 原始像素）
+  for (const el of elements) {
+    if (!el || el.deleted === true || el.visible === false || el.kind === "logo") continue;
+    if (el.source === "detected" && !el.modified) continue;
     const text = String(el.text || "").trim();
     if (!text) continue;
     const pxX = Math.round((Number(el.x || 0) / 100) * width);
@@ -1095,7 +1208,8 @@ export async function composeDetailModuleImage(params: {
 
     if (readAssetBuffer) {
       for (const el of customElements) {
-        if (!el || el.visible === false || el.kind !== "logo" || !el.assetId) continue;
+        if (!el || el.deleted === true || el.visible === false || el.kind !== "logo" || !el.assetId) continue;
+        if (el.source === "detected" && !el.modified) continue;
         const logoRaw = await readAssetBuffer(el.assetId).catch(() => undefined);
         if (!logoRaw?.length) continue;
         try {
@@ -1118,6 +1232,12 @@ export async function composeDetailModuleImage(params: {
       .composite(composites)
       .png({ compressionLevel: 8 })
       .toBuffer();
+    return { buffer, width, height };
+  }
+
+  // 一体直出模式（direct）且未编辑元素时，保持原图纯净输出，不强行叠字
+  if (baseImage && project.renderMode === "direct") {
+    const buffer = await base.png({ compressionLevel: 8 }).toBuffer();
     return { buffer, width, height };
   }
 
@@ -1794,7 +1914,7 @@ export async function handleDetailCommerce(
   }
 
   const match =
-    /^\/detail-projects\/([^/]+)\/(import-product|import-library|sync-to-vault|compose|export-zip|qa|editorial-pack|apply-default-preset|vision-autofill|knowledge-enhance)$/.exec(
+    /^\/detail-projects\/([^/]+)\/(import-product|import-library|sync-to-vault|compose|export-zip|qa|editorial-pack|apply-default-preset|vision-autofill|knowledge-enhance|extract-elements)$/.exec(
       suffix,
     );
   if (!match) return false;
@@ -2848,6 +2968,210 @@ export async function handleDetailCommerce(
       triggers: compiled.triggers || [],
       stages,
       markdown,
+    });
+    return true;
+  }
+
+  if (action === "extract-elements" && req.method === "POST") {
+    const input = parse(
+      z
+        .object({
+          moduleId: z.string().min(1).max(64),
+          force: z.boolean().optional(),
+        })
+        .strict(),
+      await readJson(),
+    );
+    const mod = (project.modules || []).find((m) => m.id === input.moduleId);
+    if (!mod) fail("NOT_FOUND", "未找到对应的详情页分镜模块", 404);
+    const selectedId =
+      mod.selectedAssetId && studio.store.data.assets[mod.selectedAssetId]?.ownerId === user.id
+        ? mod.selectedAssetId
+        : undefined;
+    const latestDoneId = latestDoneAssetForModule(project, mod.id);
+    const composedId =
+      mod.composedAssetId && studio.store.data.assets[mod.composedAssetId]?.ownerId === user.id
+        ? mod.composedAssetId
+        : undefined;
+    const sourceId = selectedId || latestDoneId || composedId;
+    if (!sourceId) {
+      res.json({ project, moduleId: mod.id, elements: [], sourceAssetId: "" });
+      return true;
+    }
+    if (
+      !input.force &&
+      mod.overlay?.elementsSourceAssetId === sourceId &&
+      Array.isArray(mod.overlay?.elements)
+    ) {
+      res.json({
+        project,
+        moduleId: mod.id,
+        elements: mod.overlay.elements,
+        sourceAssetId: sourceId,
+        cached: true,
+      });
+      return true;
+    }
+    const read = await studio.store.readAsset(sourceId);
+    if (!read?.buffer?.length) {
+      res.json({ project, moduleId: mod.id, elements: [], sourceAssetId: "" });
+      return true;
+    }
+    const sampler = await prepareBgSampler(read.buffer);
+    const thumb = await sharp(read.buffer, { limitInputPixels: 64_000_000 })
+      .rotate()
+      .resize({ width: 1024, height: 1024, fit: "inside", withoutEnlargement: true })
+      .jpeg({ quality: 82 })
+      .toBuffer();
+
+    const routed = await executeChatWithQuotaFallback({
+      feature: "aigc_compile",
+      needsVision: true,
+      needsStructured: true,
+      maxTokens: 2000,
+      responseFormat: { type: "json_object" },
+      messages: [
+        {
+          role: "system",
+          content:
+            "你是精确的电商详情页 OCR 与版式分析引擎。只识别图片中真实已经存在的文字块或标签（严禁臆造图中不存在的文字），坐标一律返回相对整张图左上角的百分比数字（0 到 100）。仅输出合法 JSON。",
+        },
+        {
+          role: "user",
+          content: [
+            {
+              type: "text",
+              text: `请识别这张电商详情页图片上真实存在的独立文字区域/标题/副标题/角标/款号/面料或尺码说明（最多 16 个最关键区域，不要识别照片背景物体本身）。严格返回 JSON：
+{
+  "elements": [
+    {
+      "label": "简短中文标签(<=10字，如主标题/面料说明/角标/款号)",
+      "kind": "text 或 badge",
+      "text": "图中该区域真实完整文字（保留换行符 \\n）",
+      "x": 0到100的左上角X百分比,
+      "y": 0到100的左上角Y百分比,
+      "width": 2到96的宽度百分比,
+      "height": 1到60的高度百分比,
+      "color": "文字近似十六进制颜色如 #24211E",
+      "fontWeight": "400 | 500 | 600",
+      "align": "left | center | right"
+    }
+  ]
+}`,
+            },
+            {
+              type: "image_url",
+              image_url: { url: `data:image/jpeg;base64,${thumb.toString("base64")}` },
+            },
+          ],
+        },
+      ],
+    });
+    const rawText = extractMessageText(routed.payload?.choices?.[0]?.message) || routed.rawText || "";
+    const parsed = extractJsonObject(rawText) as { elements?: unknown[] } | null;
+    const rawItems = Array.isArray(parsed?.elements) ? parsed.elements : [];
+
+    // 若模型误返回 0..1000 归一化坐标，统一自动除以 10
+    let maxCoord = 0;
+    for (const row of rawItems) {
+      if (!row || typeof row !== "object") continue;
+      const r = row as Record<string, unknown>;
+      for (const k of ["x", "y", "width", "height"]) {
+        const n = Number(r[k]);
+        if (Number.isFinite(n) && n > maxCoord) maxCoord = n;
+      }
+    }
+    const coordDiv = maxCoord > 100.5 ? 10 : 1;
+
+    const main = isMainModule(mod);
+    const ratio = main
+      ? project.outputRatios?.main_image || "1:1"
+      : project.outputRatios?.detail_page || "3:4";
+    const { height: canvasH } = resolveCanvasSize(ratio, main);
+    const clampPct = (v: unknown, min: number, max: number, fb: number) => {
+      const n = Number(v) / coordDiv;
+      if (!Number.isFinite(n)) return fb;
+      return Math.round(Math.max(min, Math.min(max, n)) * 100) / 100;
+    };
+
+    const detectedElements: DetailOverlayElement[] = [];
+    for (const row of rawItems.slice(0, 16)) {
+      if (!row || typeof row !== "object" || Array.isArray(row)) continue;
+      const r = row as Record<string, unknown>;
+      const txt = String(r.text ?? "").trim().slice(0, 400);
+      if (!txt) continue;
+      const x = clampPct(r.x, 0, 96, 8);
+      const y = clampPct(r.y, 0, 96, 8);
+      const w = clampPct(r.width, 2, Math.max(4, 100 - x), 40);
+      const h = clampPct(r.height, 1.2, Math.max(2, 100 - y), 5);
+      if (w * h < 2) continue;
+      const origBox = { x, y, width: w, height: h };
+      const eraseBg = sampleSurroundingBgColor(sampler, origBox);
+      const lineCount = Math.max(1, txt.split(/\r?\n/).length);
+      const estFont = Math.round(
+        Math.max(16, Math.min(96, ((h / 100) * canvasH) / (lineCount * 1.45))),
+      );
+      const rawColor = String(r.color || "").trim();
+      const color = /^#[0-9a-fA-F]{6}$/.test(rawColor)
+        ? rawColor.toUpperCase()
+        : contrastTextColorForBg(eraseBg);
+      const weight =
+        String(r.fontWeight || "") === "600"
+          ? "600"
+          : String(r.fontWeight || "") === "400"
+            ? "400"
+            : "500";
+      const align =
+        r.align === "center" ? "center" : r.align === "right" ? "right" : "left";
+      detectedElements.push({
+        id: `det-${detectedElements.length + 1}`,
+        kind: r.kind === "badge" ? "badge" : "text",
+        role: "custom",
+        source: "detected",
+        label: String(r.label || txt.slice(0, 8)).trim().slice(0, 24),
+        text: txt,
+        origText: txt,
+        x,
+        y,
+        width: w,
+        height: h,
+        origBox,
+        eraseBg,
+        modified: false,
+        deleted: false,
+        fontSize: estFont,
+        fontWeight: weight,
+        color,
+        align,
+        letterSpacing: 0,
+        visible: true,
+      });
+    }
+
+    await studio.store.mutate((data: Record<string, unknown>) => {
+      const projects = data.detailProjects as Record<string, Record<string, unknown>>;
+      const saved = projects[projectId];
+      if (!saved) return;
+      saved.modules = (saved.modules as DetailModuleInput[]).map((item) => {
+        if (item.id !== mod.id) return item;
+        return {
+          ...item,
+          overlay: {
+            ...item.overlay,
+            enabled: true,
+            elements: detectedElements,
+            elementsSourceAssetId: sourceId,
+          },
+        };
+      });
+      saved.updatedAt = new Date().toISOString();
+    });
+
+    res.json({
+      project: getDetailProject(studio.store, user, projectId),
+      moduleId: mod.id,
+      elements: detectedElements,
+      sourceAssetId: sourceId,
     });
     return true;
   }

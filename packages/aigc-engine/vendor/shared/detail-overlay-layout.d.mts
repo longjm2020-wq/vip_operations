@@ -10,15 +10,30 @@ export type DetailOverlayElementRole =
   | "price"
   | "custom";
 
+export interface DetailOverlayOrigBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface DetailOverlayElement {
   id: string;
   kind: DetailOverlayElementKind;
   role?: DetailOverlayElementRole;
+  source?: "detected" | "custom";
+  label?: string;
   text?: string;
+  origText?: string;
   assetId?: string;
   x: number;
   y: number;
   width?: number;
+  height?: number;
+  origBox?: DetailOverlayOrigBox;
+  eraseBg?: string;
+  modified?: boolean;
+  deleted?: boolean;
   fontSize?: number;
   fontWeight?: string;
   color?: string;
@@ -27,6 +42,8 @@ export interface DetailOverlayElement {
   letterSpacing?: number;
   visible?: boolean;
 }
+
+export function isDetectedElementDirty(el: DetailOverlayElement | null | undefined): boolean;
 
 export const DETAIL_OVERLAY_THEME_TOKENS: Record<
   string,

@@ -50,6 +50,7 @@ import {
   EMPTY_FLATLAY,
   PURE_DATA_TYPES,
   RUNNING_STATUSES,
+  activeRawAssetForModule,
   latestJobForModule,
   normalizeFlatlay,
   type DefaultPresetSummary,
@@ -219,8 +220,24 @@ export function DetailStudio({
       ? initial.knowledgeConfig.lastHits
       : [],
   );
-  const [kbFocus, setKbFocus] = useState("");
   const [kbEnhancing, setKbEnhancing] = useState(false);
+
+  // 原图识别元素 & 即改即刷新静默同步状态
+  const [extractingModuleId, setExtractingModuleId] = useState("");
+  const [autoSyncState, setAutoSyncState] = useState<"idle" | "saving" | "saved">("idle");
+  const latestDraftRef = useRef<Item>(draft);
+  latestDraftRef.current = draft;
+  const autoSyncTimerRef = useRef<number | undefined>(undefined);
+  const syncSeqRef = useRef(0);
+  const autoExtractedRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    return () => {
+      if (autoSyncTimerRef.current !== undefined) {
+        window.clearTimeout(autoSyncTimerRef.current);
+      }
+    };
+  }, []);
 
   const loadLibraries = useCallback(
     async (query = "") => {
@@ -299,12 +316,121 @@ export function DetailStudio({
   };
 
   const patchModule = (moduleId: string, updater: (m: Item) => Item) => {
-    patch({
-      modules: (draft.modules || []).map((m: Item) =>
-        m.id === moduleId ? updater(m) : m,
-      ),
+    setDraft((prev: Item) => {
+      const next = {
+        ...prev,
+        modules: (prev.modules || []).map((m: Item) =>
+          m.id === moduleId ? updater(m) : m,
+        ),
+      };
+      latestDraftRef.current = next;
+      return next;
     });
+    onDirty(true);
   };
+
+  /** 即改即刷新：防抖静默保存项目并单屏刷新合成图，绝不覆盖用户在请求期间的新编辑。 */
+  const scheduleAutoSync = useCallback(
+    (moduleId: string) => {
+      if (autoSyncTimerRef.current !== undefined) {
+        window.clearTimeout(autoSyncTimerRef.current);
+      }
+      setAutoSyncState("saving");
+      const seq = ++syncSeqRef.current;
+      autoSyncTimerRef.current = window.setTimeout(() => {
+        autoSyncTimerRef.current = undefined;
+        const snapshot = latestDraftRef.current;
+        void (async () => {
+          try {
+            await studioApi(`/detail-projects/${snapshot.id}`, "PATCH", snapshot);
+            if (seq !== syncSeqRef.current) return;
+            const mod = (snapshot.modules || []).find((m: Item) => m.id === moduleId);
+            if (mod && mod.type !== "parse_sheet") {
+              const res = await studioApi(`/detail-projects/${snapshot.id}/compose`, "POST", {
+                moduleId,
+                theme: globalTheme,
+                autoRetouch: isModelRetouch ? autoRetouch : false,
+              });
+              const updatedAssetId = res?.composed?.[0]?.assetId;
+              if (updatedAssetId && seq === syncSeqRef.current) {
+                setDraft((prev: Item) => ({
+                  ...prev,
+                  modules: (prev.modules || []).map((m: Item) =>
+                    m.id === moduleId ? { ...m, composedAssetId: updatedAssetId } : m,
+                  ),
+                }));
+              }
+            }
+            if (seq === syncSeqRef.current) {
+              onDirty(false);
+              setAutoSyncState("saved");
+            }
+          } catch (e: unknown) {
+            if (seq === syncSeqRef.current) {
+              setAutoSyncState("idle");
+              message.error(e instanceof Error ? e.message : "自动保存刷新失败");
+            }
+          }
+        })();
+      }, 650);
+    },
+    [autoRetouch, globalTheme, isModelRetouch, message, onDirty],
+  );
+
+  const commitModuleChange = useCallback(
+    (moduleId: string, updater: (m: Item) => Item) => {
+      patchModule(moduleId, updater);
+      scheduleAutoSync(moduleId);
+    },
+    [scheduleAutoSync],
+  );
+
+  /** 调用后端视觉模型识别当前屏底图中真实已有的文字/标签元素。 */
+  const extractModuleElements = useCallback(
+    async (moduleId: string, force = false) => {
+      const targetProjId = latestDraftRef.current.id;
+      if (!targetProjId) return;
+      setExtractingModuleId(moduleId);
+      try {
+        const res = await studioApi(`/detail-projects/${targetProjId}/extract-elements`, "POST", {
+          moduleId,
+          force,
+        });
+        if (res && Array.isArray(res.elements)) {
+          setDraft((prev: Item) => ({
+            ...prev,
+            modules: (prev.modules || []).map((m: Item) =>
+              m.id === moduleId
+                ? {
+                    ...m,
+                    overlay: {
+                      ...m.overlay,
+                      enabled: true,
+                      elements: res.elements,
+                      ...(res.sourceAssetId ? { elementsSourceAssetId: res.sourceAssetId } : {}),
+                    },
+                  }
+                : m,
+            ),
+          }));
+          if (force) {
+            message.success(
+              res.elements.length
+                ? `已识别图中 ${res.elements.length} 处文字元素，点击即可编辑`
+                : "未识别到独立文字区域，可使用「框选局部改字」",
+            );
+          }
+        }
+      } catch (e: unknown) {
+        if (force) {
+          message.error(e instanceof Error ? e.message : "识别图中元素失败");
+        }
+      } finally {
+        setExtractingModuleId((cur) => (cur === moduleId ? "" : cur));
+      }
+    },
+    [message],
+  );
 
   const save = async (nextDraft = draft) => {
     const value = await studioApi(
@@ -769,6 +895,18 @@ export function DetailStudio({
     }
   }, [modules, selectedModuleId]);
 
+  // 选中已生成图片且尚未识别该底图元素时，自动静默触发一次元素识别
+  useEffect(() => {
+    if (step !== "studio" || !selectedModule || selectedModule.type === "parse_sheet") return;
+    const rawId = activeRawAssetForModule(selectedModule, outputs);
+    if (!rawId) return;
+    if (selectedModule.overlay?.elementsSourceAssetId === rawId) return;
+    const cacheKey = `${selectedModule.id}:${rawId}`;
+    if (autoExtractedRef.current.has(cacheKey)) return;
+    autoExtractedRef.current.add(cacheKey);
+    void extractModuleElements(selectedModule.id, false);
+  }, [step, selectedModule, outputs, extractModuleElements]);
+
   const imageModels: Item[] = catalog.image?.models || catalog.image || [];
   const imageModel = Array.isArray(imageModels)
     ? imageModels.find((m) => m.id === draft.imageModelId)
@@ -1128,7 +1266,7 @@ export function DetailStudio({
         {
           knowledgeEnabled: kbConfig.knowledgeEnabled,
           knowledgeNoteIds: kbConfig.knowledgeNoteIds,
-          focusInstruction: kbFocus.trim(),
+          focusInstruction: "",
           applyToProject: true,
         },
       )) as {
@@ -1323,16 +1461,11 @@ export function DetailStudio({
         )}
         <Button
           size="small"
-          loading={busy === "compose"}
           onClick={() =>
-            void runAction(
-              "compose",
-              { theme: globalTheme, autoRetouch: isModelRetouch ? autoRetouch : false },
-              "已免费刷新全部模块杂志排版",
-            )
+            void runAction("versions", { reason: "排版快照" }, "已保存版本快照")
           }
         >
-          刷新排版（免费）
+          存为版本
         </Button>
         <Dropdown
           menu={{
@@ -1420,14 +1553,6 @@ export function DetailStudio({
                         重新应用知识库策划
                       </Button>
                     }
-                  />
-                  <Input
-                    size="small"
-                    value={kbFocus}
-                    placeholder="可选：输入本次详情页策划重点（回车重新应用）"
-                    allowClear
-                    onChange={(e) => setKbFocus(e.target.value)}
-                    onPressEnter={() => void runKnowledgeEnhance()}
                   />
                 </div>
               }
@@ -1583,18 +1708,6 @@ export function DetailStudio({
               </Button>
             }
           />
-          <div className="aigc-kb-assist-panel" style={{ marginTop: 0, marginBottom: 0 }}>
-            <div className="aigc-kb-assist-row">
-              <Input
-                size="small"
-                value={kbFocus}
-                placeholder="可选：输入本次详情页策划重点（如：突出高支精梳棉透气卖点与极简杂志氛围）"
-                allowClear
-                onChange={(e) => setKbFocus(e.target.value)}
-                onPressEnter={() => void runKnowledgeEnhance()}
-              />
-            </div>
-          </div>
           <SetupStep
           draft={draft}
           patch={patch}
@@ -1672,6 +1785,10 @@ export function DetailStudio({
           selectedModule={selectedModule}
           setSelectedModuleId={setSelectedModuleId}
           patchModule={patchModule}
+          commitModuleChange={commitModuleChange}
+          extractModuleElements={extractModuleElements}
+          extractingModuleId={extractingModuleId}
+          autoSyncState={autoSyncState}
           reorderModules={reorderModules}
           previewMode={previewMode}
           setPreviewMode={setPreviewMode}

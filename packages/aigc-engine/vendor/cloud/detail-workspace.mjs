@@ -235,16 +235,38 @@ function cleanOverlayElements(rawElements, store, user) {
     const textVal = typeof item.text === "string" ? item.text.slice(0, 400) : "";
     const color = typeof item.color === "string" && SAFE_COLOR_RE.test(item.color.trim()) ? item.color.trim() : "";
     const bgColor = typeof item.bgColor === "string" && SAFE_COLOR_RE.test(item.bgColor.trim()) ? item.bgColor.trim() : "";
+    const eraseBg = typeof item.eraseBg === "string" && SAFE_COLOR_RE.test(item.eraseBg.trim()) ? item.eraseBg.trim() : "";
+    const source = item.source === "detected" ? "detected" : item.source === "custom" ? "custom" : undefined;
+    const label = typeof item.label === "string" && item.label.trim() ? item.label.trim().slice(0, 24) : "";
+    const origText = typeof item.origText === "string" ? item.origText.slice(0, 400) : undefined;
+    const height = item.height !== undefined ? clampNumber(item.height, 1, 95, 6) : undefined;
+    const origBox =
+      item.origBox && typeof item.origBox === "object" && !Array.isArray(item.origBox)
+        ? {
+            x: clampNumber(item.origBox.x, 0, 98, 0),
+            y: clampNumber(item.origBox.y, 0, 98, 0),
+            width: clampNumber(item.origBox.width, 2, 98, 20),
+            height: clampNumber(item.origBox.height, 1, 95, 6),
+          }
+        : undefined;
     seen.add(id);
     out.push({
       id,
       kind,
       role,
+      ...(source ? { source } : {}),
+      ...(label ? { label } : {}),
       ...(kind !== "logo" ? { text: textVal } : {}),
+      ...(origText !== undefined ? { origText } : {}),
       ...(assetId ? { assetId } : {}),
       x: clampNumber(item.x, 0, 96, 5.5),
       y: clampNumber(item.y, 0, 96, 5.5),
-      width: clampNumber(item.width, 4, 96, kind === "logo" ? 18 : kind === "badge" ? 28 : 80),
+      width: clampNumber(item.width, 2, 98, kind === "logo" ? 18 : kind === "badge" ? 28 : 80),
+      ...(height !== undefined ? { height } : {}),
+      ...(origBox ? { origBox } : {}),
+      ...(eraseBg ? { eraseBg } : {}),
+      ...(item.modified === true ? { modified: true } : {}),
+      ...(item.deleted === true ? { deleted: true } : {}),
       fontSize: clampNumber(item.fontSize, 12, 140, 32),
       fontWeight: ALLOWED_ELEMENT_WEIGHTS.has(String(item.fontWeight || "")) ? String(item.fontWeight) : "500",
       ...(color ? { color } : {}),
@@ -275,6 +297,10 @@ function cleanOverlay(raw, previousOverlay, store, user) {
     : Array.isArray(previousOverlay?.elements)
       ? cleanOverlayElements(previousOverlay.elements, store, user)
       : undefined;
+  const elementsSourceAssetId =
+    src.elementsSourceAssetId !== undefined
+      ? text(src.elementsSourceAssetId, 80)
+      : text(previousOverlay?.elementsSourceAssetId, 80);
   return {
     enabled: src.enabled !== false,
     theme: ALLOWED_OVERLAY_THEMES.has(src.theme) ? src.theme : "editorial_light",
@@ -285,6 +311,7 @@ function cleanOverlay(raw, previousOverlay, store, user) {
     ...(tableColumns?.length ? { tableColumns } : {}),
     ...(tableMatrix?.length ? { tableMatrix } : {}),
     ...(elements !== undefined ? { elements } : {}),
+    ...(elementsSourceAssetId ? { elementsSourceAssetId } : {}),
   };
 }
 

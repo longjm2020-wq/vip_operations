@@ -31,18 +31,17 @@ import {
   AlignCenterOutlined,
   AlignLeftOutlined,
   AlignRightOutlined,
+  BorderOutlined,
   CheckCircleFilled,
   CopyOutlined,
   DeleteOutlined,
   DownloadOutlined,
   ExpandOutlined,
-  EyeInvisibleOutlined,
-  EyeOutlined,
   HolderOutlined,
   LockOutlined,
-  PictureOutlined,
   PlusOutlined,
   ReloadOutlined,
+  ScanOutlined,
   SunOutlined,
   ThunderboltOutlined,
   UndoOutlined,
@@ -53,10 +52,7 @@ import { useClipboardPasteUpload } from "../clipboard-upload";
 import {
   DETAIL_OVERLAY_THEME_TOKENS,
   OVERLAY_ROLE_LABELS,
-  buildDefaultOverlayElements,
-  resolveModuleOverlayElements,
   type DetailOverlayElement,
-  type DetailOverlayElementRole,
 } from "../../../../../packages/aigc-engine/vendor/shared/detail-overlay-layout.mjs";
 import { InteractiveOverlayCanvas } from "./InteractiveOverlayCanvas";
 import {
@@ -81,6 +77,10 @@ export interface StudioWorkspaceStepProps {
   selectedModule?: Item;
   setSelectedModuleId: (id: string) => void;
   patchModule: (id: string, updater: (m: Item) => Item) => void;
+  commitModuleChange: (id: string, updater: (m: Item) => Item) => void;
+  extractModuleElements: (moduleId: string, force?: boolean) => Promise<void>;
+  extractingModuleId: string;
+  autoSyncState: "idle" | "saving" | "saved";
   reorderModules: (sourceId: string, targetId: string) => void;
   previewMode: "composed" | "raw";
   setPreviewMode: (m: "composed" | "raw") => void;
@@ -138,6 +138,10 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
     selectedModule,
     setSelectedModuleId,
     patchModule,
+    commitModuleChange,
+    extractModuleElements,
+    extractingModuleId,
+    autoSyncState,
     reorderModules,
     previewMode,
     setPreviewMode,
@@ -166,6 +170,7 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
   const [viewScope, setViewScope] = useState<"detail" | "main" | "parse">("detail");
   const [inspectorTab, setInspectorTab] = useState<"layout" | "prompt">("layout");
   const [selectedElementId, setSelectedElementId] = useState("");
+  const [marqueeMode, setMarqueeMode] = useState(false);
   const [anchorModalOpen, setAnchorModalOpen] = useState(false);
   const [packBusy, setPackBusy] = useState(false);
   const [draggingId, setDraggingId] = useState("");
@@ -243,6 +248,7 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
   const jumpToModule = (mod: Item) => {
     setSelectedModuleId(mod.id);
     setSelectedElementId("");
+    setMarqueeMode(false);
     const targetScope = moduleScope(mod);
     pendingScrollIdRef.current = mod.id;
     if (viewScope !== targetScope) {
@@ -301,123 +307,108 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
   const selectedIsPureData = Boolean(
     selectedModule && PURE_DATA_TYPES.has(selectedModule.type),
   );
+  const selectedHasVisualImage = Boolean(
+    selectedModule &&
+      selectedModule.type !== "parse_sheet" &&
+      (selectedRawAsset || selectedModule.composedAssetId),
+  );
   const selectedElements: DetailOverlayElement[] = useMemo(
     () =>
-      selectedModule && !selectedIsPureData && selectedModule.type !== "parse_sheet"
-        ? resolveModuleOverlayElements(selectedModule, draft, selectedModule.overlay?.theme || globalTheme)
+      selectedModule && Array.isArray(selectedModule.overlay?.elements)
+        ? (selectedModule.overlay.elements as DetailOverlayElement[])
         : [],
-    [selectedModule, selectedIsPureData, draft, globalTheme],
+    [selectedModule],
   );
   const activeElement = useMemo(
     () => selectedElements.find((el) => el.id === selectedElementId),
     [selectedElements, selectedElementId],
   );
+  const hasDirtyElements = useMemo(
+    () =>
+      selectedElements.some(
+        (el) => el.modified || el.deleted || el.visible === false || el.source !== "detected",
+      ),
+    [selectedElements],
+  );
+  const isExtractingCurrent = Boolean(
+    selectedModule && extractingModuleId === selectedModule.id,
+  );
 
-  const updateElementsForModule = (modId: string, nextElements: DetailOverlayElement[]) => {
-    patchModule(modId, (m) => ({
+  const updateElementsForModule = (
+    modId: string,
+    nextElements: DetailOverlayElement[],
+    commit = false,
+  ) => {
+    const updater = (m: Item) => ({
       ...m,
       overlay: { ...m.overlay, enabled: true, elements: nextElements },
-    }));
+    });
+    if (commit) commitModuleChange(modId, updater);
+    else patchModule(modId, updater);
   };
 
-  const updateActiveElement = (patchEl: Partial<DetailOverlayElement>) => {
+  const updateActiveElement = (
+    patchEl: Partial<DetailOverlayElement>,
+    markModified = true,
+  ) => {
     if (!selectedModule || !activeElement) return;
     const next = selectedElements.map((el) =>
-      el.id === activeElement.id ? { ...el, ...patchEl } : el,
+      el.id === activeElement.id
+        ? { ...el, ...patchEl, ...(markModified ? { modified: true } : {}) }
+        : el,
     );
-    updateElementsForModule(selectedModule.id, next);
+    updateElementsForModule(selectedModule.id, next, true);
   };
 
-  // 画布元素与右侧表单文案双向实时同步
-  const syncRoleTextToForm = (modId: string, role: string | undefined, value: string) => {
-    if (!role) return;
-    patchModule(modId, (m) => {
-      if (role === "headline") return { ...m, content: { ...m.content, headline: value } };
-      if (role === "subheadline") return { ...m, content: { ...m.content, subheadline: value } };
-      if (role === "body") return { ...m, content: { ...m.content, body: value } };
-      if (role === "badge") return { ...m, overlay: { ...m.overlay, badgeText: value } };
-      if (role === "price") return { ...m, overlay: { ...m.overlay, priceText: value } };
-      return m;
-    });
-  };
-
-  const syncFormFieldToElements = (
-    role: DetailOverlayElementRole,
-    value: string,
-    formUpdater: (m: Item) => Item,
-  ) => {
+  const restoreSingleElement = (elId: string) => {
     if (!selectedModule) return;
-    patchModule(selectedModule.id, (m) => {
-      const updated = formUpdater(m);
-      if (!Array.isArray(m.overlay?.elements)) return updated;
-      const list = [...m.overlay.elements] as DetailOverlayElement[];
-      const idx = list.findIndex((el) => el.role === role);
-      if (idx >= 0) {
-        list[idx] = { ...list[idx], text: value, visible: value.trim().length > 0 };
-      } else if (value.trim()) {
-        const fallback = buildDefaultOverlayElements(updated, draft, updated.overlay?.theme || globalTheme);
-        const generated = fallback.find((el) => el.role === role);
-        if (generated) list.push(generated);
-      }
-      return { ...updated, overlay: { ...updated.overlay, elements: list } };
-    });
-  };
-
-  const addCustomTextElement = () => {
-    if (!selectedModule) return;
-    const id = `txt-${Date.now().toString(36).slice(-5)}`;
-    const newEl: DetailOverlayElement = {
-      id,
-      kind: "text",
-      role: "custom",
-      text: "双击修改文字",
-      x: 12,
-      y: 44,
-      width: 60,
-      fontSize: 32,
-      fontWeight: "500",
-      color: themeTokens.textPrimary,
-      align: "left",
-      letterSpacing: 1,
-      visible: true,
-    };
-    updateElementsForModule(selectedModule.id, [...selectedElements, newEl]);
-    setSelectedElementId(id);
-  };
-
-  const addBrandLogoElement = () => {
-    if (!selectedModule) return;
-    const brandAssetId = draft.assets?.brand?.[0];
-    if (!brandAssetId) {
-      onError("请先在第 1 步「图A · 品牌 LOGO」上传 LOGO 原图");
-      return;
-    }
-    const id = `logo-${Date.now().toString(36).slice(-5)}`;
-    const newEl: DetailOverlayElement = {
-      id,
-      kind: "logo",
-      role: "logo",
-      assetId: brandAssetId,
-      x: 6,
-      y: 4,
-      width: 18,
-      align: "left",
-      visible: true,
-    };
-    updateElementsForModule(selectedModule.id, [...selectedElements, newEl]);
-    setSelectedElementId(id);
-  };
-
-  const resetOverlayLayout = () => {
-    if (!selectedModule) return;
-    const defaults = buildDefaultOverlayElements(
-      { ...selectedModule, overlay: { ...selectedModule.overlay, elements: undefined } },
-      draft,
-      selectedModule.overlay?.theme || globalTheme,
+    const next = selectedElements.map((el) =>
+      el.id === elId
+        ? {
+            ...el,
+            text: el.origText ?? el.text,
+            x: el.origBox ? el.origBox.x : el.x,
+            y: el.origBox ? el.origBox.y : el.y,
+            width: el.origBox ? el.origBox.width : el.width,
+            height: el.origBox ? el.origBox.height : el.height,
+            modified: false,
+            deleted: false,
+            visible: true,
+          }
+        : el,
     );
-    updateElementsForModule(selectedModule.id, defaults);
+    updateElementsForModule(selectedModule.id, next, true);
+  };
+
+  const eraseOrRemoveElement = (el: DetailOverlayElement) => {
+    if (!selectedModule) return;
+    const next = el.origBox
+      ? selectedElements.map((item) =>
+          item.id === el.id ? { ...item, deleted: true, visible: false } : item,
+        )
+      : selectedElements.filter((item) => item.id !== el.id);
+    updateElementsForModule(selectedModule.id, next, true);
     setSelectedElementId("");
-    onSuccess("已恢复当前屏默认元素位置");
+  };
+
+  const resetAllElementsToOriginal = () => {
+    if (!selectedModule) return;
+    const next = selectedElements
+      .filter((el) => el.source === "detected" && el.origBox)
+      .map((el) => ({
+        ...el,
+        text: el.origText ?? el.text,
+        x: el.origBox!.x,
+        y: el.origBox!.y,
+        width: el.origBox!.width,
+        height: el.origBox!.height,
+        modified: false,
+        deleted: false,
+        visible: true,
+      }));
+    updateElementsForModule(selectedModule.id, next, true);
+    setSelectedElementId("");
+    onSuccess("已恢复为原始底图");
   };
 
   const copyText = async (text: string, label: string) => {
@@ -818,13 +809,12 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                       : rawId || mod.composedAssetId;
                   const canInteractive =
                     previewMode === "composed" &&
-                    !isPureData &&
                     !isParse &&
                     Boolean(rawId || mod.composedAssetId);
-                  const baseUrlForCanvas = localPreviewUrl
-                    ? localPreviewUrl
-                    : rawId
-                      ? assetPreviewUrl(rawId)
+                  const baseUrlForCanvas = rawId
+                    ? assetPreviewUrl(rawId)
+                    : localPreviewUrl
+                      ? localPreviewUrl
                       : mod.composedAssetId
                         ? assetPreviewUrl(mod.composedAssetId)
                         : "";
@@ -850,19 +840,20 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                       {canInteractive && baseUrlForCanvas ? (
                         <InteractiveOverlayCanvas
                           module={mod}
-                          project={draft}
                           baseImageUrl={baseUrlForCanvas}
                           theme={modTheme}
-                          editable={!isPureData && !isParse}
+                          editable={!isParse}
                           isSelectedModule={isSel}
                           selectedElementId={selectedElementId}
+                          marqueeMode={isSel && marqueeMode}
+                          onFinishMarquee={() => setMarqueeMode(false)}
                           onSelectModule={() => setSelectedModuleId(mod.id)}
                           onSelectElement={(elId) => setSelectedElementId(elId)}
                           onChangeElements={(next) =>
-                            updateElementsForModule(mod.id, next)
+                            updateElementsForModule(mod.id, next, false)
                           }
-                          onSyncRoleText={(role, val) =>
-                            syncRoleTextToForm(mod.id, role, val)
+                          onCommitChange={(next) =>
+                            updateElementsForModule(mod.id, next, true)
                           }
                         />
                       ) : localPreviewUrl ? (
@@ -928,6 +919,12 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                 <strong title={selectedModule?.name || "检查器"}>
                   {selectedModule?.name || "选择左侧分镜"}
                 </strong>
+                {autoSyncState === "saving" && (
+                  <span className="dst-sync-pill is-saving">同步中…</span>
+                )}
+                {autoSyncState === "saved" && (
+                  <span className="dst-sync-pill is-saved">已自动刷新</span>
+                )}
                 {selectedModule && qaResult?.items[selectedModule.id] && (
                   <span
                     className={`dst-qa-badge is-${qaResult.items[selectedModule.id].grade}`}
@@ -1027,101 +1024,90 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                           </Checkbox>
                         )}
 
-                        <div className="dst-theme-grid dst-theme-grid-compact">
-                          {THEME_OPTIONS.map((t) => (
-                            <button
-                              key={t.value}
-                              type="button"
-                              className={`dst-theme-swatch${globalTheme === t.value ? " is-selected" : ""}`}
-                              onClick={() => {
-                                setGlobalTheme(t.value);
-                                patchModule(selectedModule.id, (m) => ({
-                                  ...m,
-                                  overlay: { ...m.overlay, enabled: true, theme: t.value },
-                                }));
-                              }}
-                            >
-                              <span
-                                className="dst-swatch-dot"
-                                style={{
-                                  background: `linear-gradient(135deg, ${t.bg} 55%, ${t.fg} 55%)`,
-                                }}
-                              />
-                              <span>{t.label}</span>
-                            </button>
-                          ))}
-                        </div>
-
-                        {!selectedIsPureData && selectedModule.type !== "parse_sheet" && (
+                        {selectedHasVisualImage ? (
                           <div className="dst-el-manager">
-                            <div className="dst-el-manager-head">
-                              <span>画布元素（双击改字 · 拖拽移位）</span>
-                              <Space size={2}>
-                                <Tooltip title="添加自由文字">
-                                  <Button
-                                    size="small"
-                                    type="text"
-                                    icon={<PlusOutlined />}
-                                    onClick={addCustomTextElement}
-                                  >
-                                    文字
-                                  </Button>
-                                </Tooltip>
-                                <Tooltip title="添加品牌 LOGO">
-                                  <Button
-                                    size="small"
-                                    type="text"
-                                    icon={<PictureOutlined />}
-                                    onClick={addBrandLogoElement}
-                                  >
-                                    LOGO
-                                  </Button>
-                                </Tooltip>
-                                <Tooltip title="恢复默认位置">
+                            <div className="dst-el-toolbar-row">
+                              <Button
+                                size="small"
+                                icon={<ScanOutlined />}
+                                loading={isExtractingCurrent}
+                                onClick={() =>
+                                  void extractModuleElements(selectedModule.id, true)
+                                }
+                              >
+                                识别图中元素
+                              </Button>
+                              <Button
+                                size="small"
+                                type={marqueeMode ? "primary" : "default"}
+                                icon={<BorderOutlined />}
+                                onClick={() => setMarqueeMode((v) => !v)}
+                              >
+                                {marqueeMode ? "拖拽框选中…" : "框选局部改字"}
+                              </Button>
+                              {hasDirtyElements && (
+                                <Tooltip title="撤销本屏全部局部改动，恢复原图">
                                   <Button
                                     size="small"
                                     type="text"
                                     icon={<UndoOutlined />}
-                                    onClick={resetOverlayLayout}
-                                  />
-                                </Tooltip>
-                              </Space>
-                            </div>
-                            <div className="dst-el-chips">
-                              {selectedElements.map((el) => {
-                                const label =
-                                  (el.role && OVERLAY_ROLE_LABELS[el.role]) || "元素";
-                                const active = el.id === selectedElementId;
-                                const hidden = el.visible === false;
-                                return (
-                                  <button
-                                    key={el.id}
-                                    type="button"
-                                    className={`dst-el-chip${active ? " is-active" : ""}${hidden ? " is-hidden" : ""}`}
-                                    onClick={() => setSelectedElementId(active ? "" : el.id)}
+                                    onClick={resetAllElementsToOriginal}
                                   >
-                                    {label}
-                                  </button>
-                                );
-                              })}
+                                    恢复原图
+                                  </Button>
+                                </Tooltip>
+                              )}
                             </div>
 
-                            {activeElement && (
+                            {isExtractingCurrent && (
+                              <div className="dst-el-empty-tip">
+                                <Spin size="small" />
+                                <span>正在识别图中已有文字与元素…</span>
+                              </div>
+                            )}
+
+                            {selectedElements.length > 0 && (
+                              <div className="dst-el-chips">
+                                {selectedElements.map((el) => {
+                                  const label =
+                                    el.label ||
+                                    (el.role && OVERLAY_ROLE_LABELS[el.role]) ||
+                                    (el.text ? el.text.slice(0, 8) : "元素");
+                                  const active = el.id === selectedElementId;
+                                  const deleted = el.deleted === true || el.visible === false;
+                                  const modified = Boolean(el.modified) && !deleted;
+                                  return (
+                                    <button
+                                      key={el.id}
+                                      type="button"
+                                      title={deleted ? "点击恢复此原图元素" : el.text || label}
+                                      className={`dst-el-chip${active ? " is-active" : ""}${modified ? " is-modified" : ""}${deleted ? " is-deleted" : ""}`}
+                                      onClick={() => {
+                                        if (deleted) {
+                                          restoreSingleElement(el.id);
+                                          setSelectedElementId(el.id);
+                                        } else {
+                                          setSelectedElementId(active ? "" : el.id);
+                                        }
+                                      }}
+                                    >
+                                      {label}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
+
+                            {activeElement && activeElement.deleted !== true ? (
                               <div className="dst-el-props">
                                 {activeElement.kind !== "logo" && (
                                   <Input.TextArea
-                                    rows={2}
-                                    placeholder="元素文案"
+                                    rows={3}
+                                    placeholder="修改元素文字内容（即改即刷新）"
                                     value={activeElement.text || ""}
-                                    onChange={(e) => {
-                                      const val = e.target.value;
-                                      updateActiveElement({ text: val });
-                                      syncRoleTextToForm(
-                                        selectedModule.id,
-                                        activeElement.role,
-                                        val,
-                                      );
-                                    }}
+                                    onChange={(e) =>
+                                      updateActiveElement({ text: e.target.value })
+                                    }
                                   />
                                 )}
                                 <div className="dst-el-props-row">
@@ -1138,42 +1124,7 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                                       }
                                     />
                                   )}
-                                  <InputNumber
-                                    size="small"
-                                    min={0}
-                                    max={96}
-                                    value={Math.round(activeElement.x)}
-                                    prefix="X"
-                                    style={{ width: 70 }}
-                                    onChange={(v) =>
-                                      updateActiveElement({ x: Number(v ?? 0) })
-                                    }
-                                  />
-                                  <InputNumber
-                                    size="small"
-                                    min={0}
-                                    max={96}
-                                    value={Math.round(activeElement.y)}
-                                    prefix="Y"
-                                    style={{ width: 70 }}
-                                    onChange={(v) =>
-                                      updateActiveElement({ y: Number(v ?? 0) })
-                                    }
-                                  />
-                                  <InputNumber
-                                    size="small"
-                                    min={8}
-                                    max={96}
-                                    value={Math.round(activeElement.width ?? 40)}
-                                    prefix="宽"
-                                    style={{ width: 74 }}
-                                    onChange={(v) =>
-                                      updateActiveElement({ width: Number(v ?? 40) })
-                                    }
-                                  />
-                                </div>
-                                {activeElement.kind !== "logo" && (
-                                  <div className="dst-el-props-row">
+                                  {activeElement.kind !== "logo" && (
                                     <Space.Compact size="small">
                                       <Button
                                         type={activeElement.align === "left" ? "primary" : "default"}
@@ -1191,6 +1142,11 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                                         onClick={() => updateActiveElement({ align: "right" })}
                                       />
                                     </Space.Compact>
+                                  )}
+                                </div>
+                                {activeElement.kind !== "logo" && (
+                                  <div className="dst-el-props-row">
+                                    <span className="dst-gap-label">字色</span>
                                     <div className="dst-gap-colors">
                                       {TEXT_COLOR_SWATCHES.map((hex) => (
                                         <button
@@ -1216,243 +1172,196 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                                         }
                                       />
                                     </div>
+                                    {activeElement.origBox && (
+                                      <>
+                                        <span className="dst-gap-label" style={{ marginLeft: 4 }}>
+                                          底色
+                                        </span>
+                                        <input
+                                          type="color"
+                                          aria-label="擦除补丁底色"
+                                          className="dst-gap-color-picker"
+                                          value={
+                                            /^#[0-9a-fA-F]{6}$/.test(activeElement.eraseBg || "")
+                                              ? activeElement.eraseBg
+                                              : themeTokens.canvasBg
+                                          }
+                                          onChange={(e) =>
+                                            updateActiveElement({
+                                              eraseBg: e.target.value.toUpperCase(),
+                                            })
+                                          }
+                                        />
+                                      </>
+                                    )}
                                   </div>
                                 )}
                                 <Space size={6}>
-                                  <Button
-                                    size="small"
-                                    icon={
-                                      activeElement.visible === false ? (
-                                        <EyeOutlined />
-                                      ) : (
-                                        <EyeInvisibleOutlined />
-                                      )
-                                    }
-                                    onClick={() =>
-                                      updateActiveElement({
-                                        visible: activeElement.visible === false,
-                                      })
-                                    }
-                                  >
-                                    {activeElement.visible === false ? "显示" : "隐藏"}
-                                  </Button>
+                                  {activeElement.source === "detected" &&
+                                    activeElement.modified && (
+                                      <Button
+                                        size="small"
+                                        icon={<UndoOutlined />}
+                                        onClick={() => restoreSingleElement(activeElement.id)}
+                                      >
+                                        还原
+                                      </Button>
+                                    )}
                                   <Button
                                     size="small"
                                     danger
                                     icon={<DeleteOutlined />}
-                                    onClick={() => {
-                                      updateElementsForModule(
-                                        selectedModule.id,
-                                        selectedElements.filter(
-                                          (el) => el.id !== activeElement.id,
-                                        ),
-                                      );
-                                      setSelectedElementId("");
-                                    }}
+                                    onClick={() => eraseOrRemoveElement(activeElement)}
                                   >
-                                    移除
+                                    {activeElement.origBox ? "擦除删除" : "移除"}
                                   </Button>
                                 </Space>
                               </div>
+                            ) : (
+                              !isExtractingCurrent && (
+                                <div className="dst-el-empty-tip is-guide">
+                                  <span>
+                                    {marqueeMode
+                                      ? "请在左侧图片上按住鼠标拖动，框选要修改或擦除的文字区域。"
+                                      : "点击左侧图片中已有的文字即可选中修改、改色或拖拽；双击就地改字；未识别到时可点上方「框选局部改字」。"}
+                                  </span>
+                                </div>
+                              )
                             )}
                           </div>
-                        )}
-
-                        <Form layout="vertical" size="small">
-                          <Form.Item label="标题" style={{ marginBottom: 8 }}>
-                            <Input
-                              value={selectedModule.content?.headline || ""}
-                              onChange={(e) =>
-                                syncFormFieldToElements("headline", e.target.value, (m) => ({
-                                  ...m,
-                                  content: { ...m.content, headline: e.target.value },
-                                }))
-                              }
-                            />
-                          </Form.Item>
-                          <Form.Item label="副标题" style={{ marginBottom: 8 }}>
-                            <Input
-                              value={selectedModule.content?.subheadline || ""}
-                              onChange={(e) =>
-                                syncFormFieldToElements("subheadline", e.target.value, (m) => ({
-                                  ...m,
-                                  content: { ...m.content, subheadline: e.target.value },
-                                }))
-                              }
-                            />
-                          </Form.Item>
-                          <div className="dst-form-row">
-                            <Form.Item label="角标短语" style={{ marginBottom: 8 }}>
-                              <Input
-                                value={selectedModule.overlay?.badgeText || ""}
-                                placeholder="非遗香云纱"
-                                onChange={(e) =>
-                                  syncFormFieldToElements("badge", e.target.value, (m) => ({
-                                    ...m,
-                                    overlay: { ...m.overlay, badgeText: e.target.value },
-                                  }))
-                                }
-                              />
-                            </Form.Item>
-                            <Form.Item label="价格文字" style={{ marginBottom: 8 }}>
-                              <Input
-                                value={selectedModule.overlay?.priceText || ""}
-                                placeholder="¥1,280"
-                                onChange={(e) =>
-                                  syncFormFieldToElements("price", e.target.value, (m) => ({
-                                    ...m,
-                                    overlay: { ...m.overlay, priceText: e.target.value },
-                                  }))
-                                }
-                              />
-                            </Form.Item>
-                          </div>
-                          <Form.Item label="正文补充" style={{ marginBottom: 8 }}>
-                            <Input.TextArea
-                              rows={2}
-                              value={selectedModule.content?.body || ""}
-                              onChange={(e) =>
-                                syncFormFieldToElements("body", e.target.value, (m) => ({
-                                  ...m,
-                                  content: { ...m.content, body: e.target.value },
-                                }))
-                              }
-                            />
-                          </Form.Item>
-
-                          {selectedIsPureData && (
-                            <Form.Item label="结构化参数表（零错字矢量渲染）" style={{ marginBottom: 8 }}>
-                              {Array.isArray(selectedModule.overlay?.tableColumns) &&
-                                selectedModule.overlay.tableColumns.length >= 3 &&
-                                Array.isArray(selectedModule.overlay?.tableMatrix) && (
-                                  <div className="dst-size-preview-wrap" style={{ marginBottom: 8 }}>
-                                    <table className="dst-size-table">
-                                      <thead>
-                                        <tr>
-                                          {selectedModule.overlay.tableColumns.map((col: string) => (
-                                            <th key={col}>{col}</th>
-                                          ))}
-                                        </tr>
-                                      </thead>
-                                      <tbody>
-                                        {selectedModule.overlay.tableMatrix.map(
-                                          (row: string[], ri: number) => (
-                                            <tr key={ri}>
-                                              {row.map((cell, ci) => (
-                                                <td key={ci}>{cell}</td>
-                                              ))}
-                                            </tr>
-                                          ),
-                                        )}
-                                      </tbody>
-                                    </table>
-                                  </div>
-                                )}
-                              {(selectedModule.overlay?.tableRows || []).map(
-                                (row: { label: string; value: string }, idx: number) => (
-                                  <div key={idx} className="dst-table-row">
-                                    <Input
-                                      value={row.label}
-                                      placeholder="参数名"
-                                      onChange={(e) =>
-                                        patchModule(selectedModule.id, (m) => {
-                                          const rows = [...(m.overlay?.tableRows || [])];
-                                          rows[idx] = { ...rows[idx], label: e.target.value };
-                                          return {
-                                            ...m,
-                                            overlay: { ...m.overlay, tableRows: rows },
-                                          };
-                                        })
-                                      }
-                                    />
-                                    <Input
-                                      value={row.value}
-                                      placeholder="参数值"
-                                      onChange={(e) =>
-                                        patchModule(selectedModule.id, (m) => {
-                                          const rows = [...(m.overlay?.tableRows || [])];
-                                          rows[idx] = { ...rows[idx], value: e.target.value };
-                                          return {
-                                            ...m,
-                                            overlay: { ...m.overlay, tableRows: rows },
-                                          };
-                                        })
-                                      }
-                                    />
-                                    <Button
-                                      type="text"
-                                      size="small"
-                                      icon={<DeleteOutlined />}
-                                      onClick={() =>
-                                        patchModule(selectedModule.id, (m) => ({
+                        ) : selectedIsPureData ? (
+                          <div className="dst-el-manager">
+                            <div className="dst-theme-dots-row" aria-label="数据卡配色">
+                              <span className="dst-gap-label">配色</span>
+                              <div className="dst-gap-colors">
+                                {THEME_OPTIONS.map((t) => (
+                                  <Tooltip key={t.value} title={t.label}>
+                                    <button
+                                      type="button"
+                                      aria-label={t.label}
+                                      className={`dst-gap-color-dot${globalTheme === t.value ? " is-active" : ""}`}
+                                      style={{
+                                        background: `linear-gradient(135deg, ${t.bg} 55%, ${t.fg} 55%)`,
+                                      }}
+                                      onClick={() => {
+                                        setGlobalTheme(t.value);
+                                        commitModuleChange(selectedModule.id, (m) => ({
                                           ...m,
-                                          overlay: {
-                                            ...m.overlay,
-                                            tableRows: (m.overlay?.tableRows || []).filter(
-                                              (_: unknown, i: number) => i !== idx,
-                                            ),
-                                          },
-                                        }))
-                                      }
+                                          overlay: { ...m.overlay, enabled: true, theme: t.value },
+                                        }));
+                                      }}
                                     />
-                                  </div>
-                                ),
-                              )}
-                              <Button
-                                size="small"
-                                icon={<PlusOutlined />}
-                                onClick={() =>
-                                  patchModule(selectedModule.id, (m) => ({
-                                    ...m,
-                                    overlay: {
-                                      ...m.overlay,
-                                      tableRows: [
-                                        ...(m.overlay?.tableRows || []),
-                                        { label: "", value: "" },
-                                      ],
-                                    },
-                                  }))
-                                }
-                              >
-                                添加一行
-                              </Button>
-                            </Form.Item>
-                          )}
-                        </Form>
+                                  </Tooltip>
+                                ))}
+                              </div>
+                            </div>
 
-                        <Space wrap style={{ marginTop: 6 }}>
-                          <Button
-                            size="small"
-                            type="primary"
-                            loading={busy === "compose"}
-                            disabled={selectedModule.type === "parse_sheet"}
-                            onClick={() =>
-                              void runAction(
-                                "compose",
-                                {
-                                  moduleId: selectedModule.id,
-                                  theme: globalTheme,
-                                  autoRetouch: isModelRetouch ? autoRetouch : false,
-                                },
-                                "当前屏已刷新",
-                              )
-                            }
-                          >
-                            刷新此屏（免费）
-                          </Button>
-                          <Button
-                            size="small"
-                            onClick={() =>
-                              void runAction(
-                                "versions",
-                                { reason: "排版快照" },
-                                "已保存版本快照",
-                              )
-                            }
-                          >
-                            存为版本
-                          </Button>
-                        </Space>
+                            <Form layout="vertical" size="small">
+                              <Form.Item label="结构化参数表（改完自动刷新）" style={{ marginBottom: 4 }}>
+                                {Array.isArray(selectedModule.overlay?.tableColumns) &&
+                                  selectedModule.overlay.tableColumns.length >= 3 &&
+                                  Array.isArray(selectedModule.overlay?.tableMatrix) && (
+                                    <div className="dst-size-preview-wrap" style={{ marginBottom: 8 }}>
+                                      <table className="dst-size-table">
+                                        <thead>
+                                          <tr>
+                                            {selectedModule.overlay.tableColumns.map((col: string) => (
+                                              <th key={col}>{col}</th>
+                                            ))}
+                                          </tr>
+                                        </thead>
+                                        <tbody>
+                                          {selectedModule.overlay.tableMatrix.map(
+                                            (row: string[], ri: number) => (
+                                              <tr key={ri}>
+                                                {row.map((cell, ci) => (
+                                                  <td key={ci}>{cell}</td>
+                                                ))}
+                                              </tr>
+                                            ),
+                                          )}
+                                        </tbody>
+                                      </table>
+                                    </div>
+                                  )}
+                                {(selectedModule.overlay?.tableRows || []).map(
+                                  (row: { label: string; value: string }, idx: number) => (
+                                    <div key={idx} className="dst-table-row">
+                                      <Input
+                                        value={row.label}
+                                        placeholder="参数名"
+                                        onChange={(e) =>
+                                          commitModuleChange(selectedModule.id, (m) => {
+                                            const rows = [...(m.overlay?.tableRows || [])];
+                                            rows[idx] = { ...rows[idx], label: e.target.value };
+                                            return {
+                                              ...m,
+                                              overlay: { ...m.overlay, tableRows: rows },
+                                            };
+                                          })
+                                        }
+                                      />
+                                      <Input
+                                        value={row.value}
+                                        placeholder="参数值"
+                                        onChange={(e) =>
+                                          commitModuleChange(selectedModule.id, (m) => {
+                                            const rows = [...(m.overlay?.tableRows || [])];
+                                            rows[idx] = { ...rows[idx], value: e.target.value };
+                                            return {
+                                              ...m,
+                                              overlay: { ...m.overlay, tableRows: rows },
+                                            };
+                                          })
+                                        }
+                                      />
+                                      <Button
+                                        type="text"
+                                        size="small"
+                                        icon={<DeleteOutlined />}
+                                        onClick={() =>
+                                          commitModuleChange(selectedModule.id, (m) => ({
+                                            ...m,
+                                            overlay: {
+                                              ...m.overlay,
+                                              tableRows: (m.overlay?.tableRows || []).filter(
+                                                (_: unknown, i: number) => i !== idx,
+                                              ),
+                                            },
+                                          }))
+                                        }
+                                      />
+                                    </div>
+                                  ),
+                                )}
+                                <Button
+                                  size="small"
+                                  icon={<PlusOutlined />}
+                                  onClick={() =>
+                                    commitModuleChange(selectedModule.id, (m) => ({
+                                      ...m,
+                                      overlay: {
+                                        ...m.overlay,
+                                        tableRows: [
+                                          ...(m.overlay?.tableRows || []),
+                                          { label: "", value: "" },
+                                        ],
+                                      },
+                                    }))
+                                  }
+                                >
+                                  添加一行
+                                </Button>
+                              </Form.Item>
+                            </Form>
+                          </div>
+                        ) : (
+                          <div className="dst-el-empty-tip is-guide">
+                            <span>
+                              当前分镜暂无成图，生成或点击顶部「换图」上传后即可直接在图上点选修改文字与元素。
+                            </span>
+                          </div>
+                        )}
                       </div>
                     ),
                   },

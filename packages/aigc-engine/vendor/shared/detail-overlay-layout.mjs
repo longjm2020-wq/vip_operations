@@ -273,3 +273,14 @@ export function resolveModuleOverlayElements(mod, project, themeOverride) {
   }
   return buildDefaultOverlayElements(mod, project, themeOverride);
 }
+
+/**
+ * 判断原图识别元素是否已被用户改动、隐藏或删除（决定是否绘制原位擦除补丁）。
+ */
+export function isDetectedElementDirty(el) {
+  if (!el || typeof el !== "object") return false;
+  if (el.source === "detected") {
+    return Boolean(el.deleted || el.visible === false || el.modified);
+  }
+  return Boolean(el.origBox);
+}

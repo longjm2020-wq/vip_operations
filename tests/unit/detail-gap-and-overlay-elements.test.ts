@@ -9,6 +9,7 @@ import {
 import { saveDetailProject } from "../../packages/aigc-engine/vendor/cloud/detail-workspace.mjs";
 import {
   buildDefaultOverlayElements,
+  isDetectedElementDirty,
   resolveModuleOverlayElements,
 } from "../../packages/aigc-engine/vendor/shared/detail-overlay-layout.mjs";
 
@@ -158,5 +159,177 @@ describe("详情页屏间自定义间距与可视化元素编辑", () => {
     const layers = JSON.parse(await zip.file("layers.json")!.async("string"));
     expect(layers.screenGapPx).toBe(30);
     expect(layers.screenGapColor).toBe("#FFFFFF");
+  });
+
+  it("saveDetailProject 清洗并保留原图识别元素（source/origBox/eraseBg/modified/deleted/elementsSourceAssetId）", async () => {
+    const storeData: any = { assets: {}, detailProjects: {} };
+    const store = {
+      data: storeData,
+      mutate: async (fn: (d: any) => any) => fn(storeData),
+    };
+    const user = { id: "u1", role: "operator" };
+    const saved = await saveDetailProject(store, user, {
+      name: "原图识别元素测试",
+      mode: "autonomous",
+      outputTypes: ["detail_page"],
+      assets: { brand: [], person: [], product: [], scene: [], templates: [] },
+      modules: [
+        {
+          id: "DP-03A",
+          name: "面料成分",
+          type: "material",
+          enabled: true,
+          overlay: {
+            enabled: true,
+            theme: "morandi_orient",
+            elementsSourceAssetId: "asset-raw-1",
+            elements: [
+              {
+                id: "det-1",
+                kind: "text",
+                role: "custom",
+                source: "detected",
+                label: "主标题",
+                text: "新面料说明",
+                origText: "旧面料说明",
+                x: 12,
+                y: 22,
+                width: 48,
+                height: 6,
+                origBox: { x: 10, y: 20, width: 46, height: 6 },
+                eraseBg: "#F4F1EC",
+                modified: true,
+                deleted: false,
+                fontSize: 32,
+                color: "#24211E",
+              },
+              {
+                id: "det-2",
+                kind: "text",
+                role: "custom",
+                source: "detected",
+                text: "已删除文字",
+                x: 10,
+                y: 50,
+                width: 30,
+                height: 5,
+                origBox: { x: 10, y: 50, width: 30, height: 5 },
+                eraseBg: "#FFFFFF",
+                deleted: true,
+                visible: false,
+              },
+            ],
+          },
+        },
+      ],
+    });
+
+    const ov = saved.modules[0].overlay;
+    expect(ov.elementsSourceAssetId).toBe("asset-raw-1");
+    expect(ov.elements[0]).toMatchObject({
+      id: "det-1",
+      source: "detected",
+      label: "主标题",
+      origText: "旧面料说明",
+      origBox: { x: 10, y: 20, width: 46, height: 6 },
+      eraseBg: "#F4F1EC",
+      modified: true,
+    });
+    expect(ov.elements[1]).toMatchObject({
+      id: "det-2",
+      deleted: true,
+      visible: false,
+      eraseBg: "#FFFFFF",
+    });
+    expect(isDetectedElementDirty({ id: "a", kind: "text", source: "detected", x: 0, y: 0 })).toBe(false);
+    expect(isDetectedElementDirty(ov.elements[0])).toBe(true);
+    expect(isDetectedElementDirty(ov.elements[1])).toBe(true);
+  });
+
+  it("composeDetailModuleImage 对未改动 detected 保留原图像素，对改动/删除执行原位擦除", async () => {
+    const base = await makeSolidPng(1200, 1600, "#E5E0D8");
+    const project: DetailProjectLike = {
+      id: "p-det",
+      ownerId: "u1",
+      name: "原位擦除合成测试",
+      renderMode: "direct",
+      outputRatios: { detail_page: "3:4" },
+      modules: [],
+    };
+    const untouched = await composeDetailModuleImage({
+      project,
+      baseImage: base,
+      module: {
+        id: "DP-01",
+        name: "首屏",
+        type: "hero",
+        overlay: {
+          enabled: true,
+          theme: "morandi_orient",
+          elements: [
+            {
+              id: "det-keep",
+              kind: "text",
+              source: "detected",
+              text: "未改动原字",
+              origText: "未改动原字",
+              x: 10,
+              y: 10,
+              width: 40,
+              height: 6,
+              origBox: { x: 10, y: 10, width: 40, height: 6 },
+              eraseBg: "#000000",
+              modified: false,
+              deleted: false,
+            },
+          ],
+        },
+      },
+    });
+    // 未改动元素不得触发 eraseBg(#000000) 补丁，中心区域应保持原底色 #E5E0D8
+    const keepPixel = await sharp(untouched.buffer)
+      .extract({ left: 200, top: 180, width: 1, height: 1 })
+      .raw()
+      .toBuffer();
+    expect(keepPixel[0]).toBe(0xe5);
+    expect(keepPixel[1]).toBe(0xe0);
+    expect(keepPixel[2]).toBe(0xd8);
+
+    const erased = await composeDetailModuleImage({
+      project,
+      baseImage: base,
+      module: {
+        id: "DP-01",
+        name: "首屏",
+        type: "hero",
+        overlay: {
+          enabled: true,
+          theme: "morandi_orient",
+          elements: [
+            {
+              id: "det-del",
+              kind: "text",
+              source: "detected",
+              text: "要擦除的原字",
+              x: 10,
+              y: 10,
+              width: 40,
+              height: 6,
+              origBox: { x: 10, y: 10, width: 40, height: 6 },
+              eraseBg: "#112233",
+              deleted: true,
+              visible: false,
+            },
+          ],
+        },
+      },
+    });
+    const erasePixel = await sharp(erased.buffer)
+      .extract({ left: 240, top: 200, width: 1, height: 1 })
+      .raw()
+      .toBuffer();
+    expect(Math.abs(erasePixel[0] - 0x11)).toBeLessThan(8);
+    expect(Math.abs(erasePixel[1] - 0x22)).toBeLessThan(8);
+    expect(Math.abs(erasePixel[2] - 0x33)).toBeLessThan(8);
   });
 });
