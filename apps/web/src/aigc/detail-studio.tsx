@@ -15,7 +15,6 @@ import {
   Modal,
   Popover,
   Progress,
-  Select,
   Space,
   Tooltip,
   type MenuProps,
@@ -51,6 +50,10 @@ import {
 import { studioApi, type Item } from "./api";
 import { AigcKnowledgeBar } from "./knowledge-bridge";
 import type { AigcKnowledgeHitSummary } from "../../../../packages/contracts/src/aigc-knowledge";
+import {
+  isDetectedElementDirty,
+  type DetailOverlayElement,
+} from "../../../../packages/aigc-engine/vendor/shared/detail-overlay-layout.mjs";
 import { SetupStep } from "./detail-studio/SetupStep";
 import { StudioWorkspaceStep } from "./detail-studio/StudioWorkspaceStep";
 import { LibraryModals } from "./detail-studio/LibraryModals";
@@ -233,15 +236,20 @@ export function DetailStudio({
 
   // 原图识别元素 & 即改即刷新静默同步状态
   const [anchorModalOpen, setAnchorModalOpen] = useState(false);
-  const [extractingModuleId, setExtractingModuleId] = useState("");
+  const [extractingModuleIds, setExtractingModuleIds] = useState<Record<string, boolean>>({});
   const [autoSyncState, setAutoSyncState] = useState<"idle" | "saving" | "saved">("idle");
   const rootRef = useRef<HTMLDivElement | null>(null);
   const latestDraftRef = useRef<Item>(draft);
   latestDraftRef.current = draft;
+  const outputsRef = useRef<Item[]>(outputs);
+  outputsRef.current = outputs;
   const autoSyncTimerRef = useRef<number | undefined>(undefined);
   const savedResetTimerRef = useRef<number | undefined>(undefined);
   const syncSeqRef = useRef(0);
   const autoExtractedRef = useRef<Set<string>>(new Set());
+  const inFlightExtractKeysRef = useRef<Set<string>>(new Set());
+  const extractFailCountRef = useRef<Map<string, number>>(new Map());
+  const preloadEpochRef = useRef(0);
 
   useEffect(() => {
     return () => {
@@ -407,34 +415,62 @@ export function DetailStudio({
     [scheduleAutoSync],
   );
 
-  /** 调用后端视觉模型识别当前屏底图中真实已有的文字/标签元素。 */
+  /** 调用后端视觉模型识别当前屏底图中真实已有的文字/标签元素（支持静默预加载并发去重与防覆盖）。 */
   const extractModuleElements = useCallback(
     async (moduleId: string, force = false) => {
       const targetProjId = latestDraftRef.current.id;
       if (!targetProjId) return;
-      setExtractingModuleId(moduleId);
+      const currentMod = (latestDraftRef.current.modules || []).find(
+        (m: Item) => m.id === moduleId,
+      );
+      const rawId = currentMod
+        ? activeRawAssetForModule(currentMod, outputsRef.current) || ""
+        : "";
+      const cacheKey = rawId ? `${moduleId}:${rawId}` : "";
+      if (!force && cacheKey && inFlightExtractKeysRef.current.has(cacheKey)) {
+        return;
+      }
+      if (cacheKey) inFlightExtractKeysRef.current.add(cacheKey);
+      setExtractingModuleIds((prev) => ({ ...prev, [moduleId]: true }));
       try {
         const res = await studioApi(`/detail-projects/${targetProjId}/extract-elements`, "POST", {
           moduleId,
           force,
         });
+        if (cacheKey) extractFailCountRef.current.delete(cacheKey);
         if (res && Array.isArray(res.elements)) {
-          setDraft((prev: Item) => ({
-            ...prev,
-            modules: (prev.modules || []).map((m: Item) =>
-              m.id === moduleId
-                ? {
-                    ...m,
-                    overlay: {
-                      ...m.overlay,
-                      enabled: true,
-                      elements: res.elements,
-                      ...(res.sourceAssetId ? { elementsSourceAssetId: res.sourceAssetId } : {}),
-                    },
+          setDraft((prev: Item) => {
+            if (prev.id !== targetProjId) return prev;
+            return {
+              ...prev,
+              modules: (prev.modules || []).map((m: Item) => {
+                if (m.id !== moduleId) return m;
+                // 静默预加载期间若用户已编辑过同源元素或切换了底图，则保留用户最新状态
+                if (!force) {
+                  const latestRaw = activeRawAssetForModule(m, outputsRef.current) || "";
+                  if (res.sourceAssetId && latestRaw && latestRaw !== res.sourceAssetId) {
+                    return m;
                   }
-                : m,
-            ),
-          }));
+                  if (
+                    m.overlay?.elementsSourceAssetId === res.sourceAssetId &&
+                    Array.isArray(m.overlay?.elements) &&
+                    m.overlay.elements.some((el: DetailOverlayElement) => isDetectedElementDirty(el))
+                  ) {
+                    return m;
+                  }
+                }
+                return {
+                  ...m,
+                  overlay: {
+                    ...m.overlay,
+                    enabled: true,
+                    elements: res.elements,
+                    ...(res.sourceAssetId ? { elementsSourceAssetId: res.sourceAssetId } : {}),
+                  },
+                };
+              }),
+            };
+          });
           if (force) {
             message.success(
               res.elements.length
@@ -444,11 +480,23 @@ export function DetailStudio({
           }
         }
       } catch (e: unknown) {
+        if (!force && cacheKey) {
+          const nextFails = (extractFailCountRef.current.get(cacheKey) || 0) + 1;
+          extractFailCountRef.current.set(cacheKey, nextFails);
+          // 偶发失败允许自动重试一次
+          if (nextFails < 2) autoExtractedRef.current.delete(cacheKey);
+        }
         if (force) {
           message.error(e instanceof Error ? e.message : "识别图中元素失败");
         }
       } finally {
-        setExtractingModuleId((cur) => (cur === moduleId ? "" : cur));
+        if (cacheKey) inFlightExtractKeysRef.current.delete(cacheKey);
+        setExtractingModuleIds((prev) => {
+          if (!prev[moduleId]) return prev;
+          const next = { ...prev };
+          delete next[moduleId];
+          return next;
+        });
       }
     },
     [message],
@@ -958,17 +1006,65 @@ export function DetailStudio({
     };
   }, [hasActiveJobs, initial.id]);
 
-  // 选中已生成图片且尚未识别该底图元素时，自动静默触发一次元素识别
+  // 统计当前工作台有图视觉屏的预加载就绪进度
+  const preloadStats = useMemo(() => {
+    let total = 0;
+    let ready = 0;
+    for (const mod of enabledModules) {
+      if (mod.type === "parse_sheet") continue;
+      const rawId = activeRawAssetForModule(mod, outputs);
+      if (!rawId) continue;
+      total++;
+      if (mod.overlay?.elementsSourceAssetId === rawId) ready++;
+    }
+    return { ready, total };
+  }, [enabledModules, outputs]);
+
+  // 优先级 2 并发后台预加载调度器：当前选中屏优先，其次按上下相邻距离依次静默预热其余已出图屏
   useEffect(() => {
-    if (step !== "studio" || !selectedModule || selectedModule.type === "parse_sheet") return;
-    const rawId = activeRawAssetForModule(selectedModule, outputs);
-    if (!rawId) return;
-    if (selectedModule.overlay?.elementsSourceAssetId === rawId) return;
-    const cacheKey = `${selectedModule.id}:${rawId}`;
-    if (autoExtractedRef.current.has(cacheKey)) return;
-    autoExtractedRef.current.add(cacheKey);
-    void extractModuleElements(selectedModule.id, false);
-  }, [step, selectedModule, outputs, extractModuleElements]);
+    if (step !== "studio") return;
+    const epoch = ++preloadEpochRef.current;
+    const selectedIdx = Math.max(
+      0,
+      enabledModules.findIndex((m) => m.id === selectedModule?.id),
+    );
+    const pending: Array<{ id: string; cacheKey: string; distance: number }> = [];
+    enabledModules.forEach((mod, idx) => {
+      if (mod.type === "parse_sheet") return;
+      const rawId = activeRawAssetForModule(mod, outputs);
+      if (!rawId) return;
+      if (mod.overlay?.elementsSourceAssetId === rawId) return;
+      const cacheKey = `${mod.id}:${rawId}`;
+      if (autoExtractedRef.current.has(cacheKey)) return;
+      if (inFlightExtractKeysRef.current.has(cacheKey)) return;
+      if ((extractFailCountRef.current.get(cacheKey) || 0) >= 2) return;
+      const distance = mod.id === selectedModule?.id ? 0 : Math.abs(idx - selectedIdx);
+      pending.push({ id: mod.id, cacheKey, distance });
+    });
+    if (!pending.length) return;
+    pending.sort((a, b) => a.distance - b.distance);
+
+    let cursor = 0;
+    const workerCount = Math.min(2, pending.length);
+    const runWorker = async () => {
+      while (preloadEpochRef.current === epoch && cursor < pending.length) {
+        const task = pending[cursor++];
+        if (!task) break;
+        if (autoExtractedRef.current.has(task.cacheKey)) continue;
+        if (inFlightExtractKeysRef.current.has(task.cacheKey)) continue;
+        autoExtractedRef.current.add(task.cacheKey);
+        await extractModuleElements(task.id, false);
+      }
+    };
+    for (let i = 0; i < workerCount; i++) {
+      void runWorker();
+    }
+    return () => {
+      if (preloadEpochRef.current === epoch) {
+        preloadEpochRef.current++;
+      }
+    };
+  }, [step, draft.id, enabledModules, outputs, selectedModule?.id, extractModuleElements]);
 
   const imageModels: Item[] = catalog.image?.models || catalog.image || [];
   const imageModel = Array.isArray(imageModels)
@@ -1956,7 +2052,8 @@ export function DetailStudio({
           patchModule={patchModule}
           commitModuleChange={commitModuleChange}
           extractModuleElements={extractModuleElements}
-          extractingModuleId={extractingModuleId}
+          extractingModuleIds={extractingModuleIds}
+          preloadStats={preloadStats}
           autoSyncState={autoSyncState}
           reorderModules={reorderModules}
           previewMode={previewMode}

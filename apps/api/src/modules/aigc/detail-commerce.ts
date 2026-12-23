@@ -30,7 +30,10 @@ import {
   inferSizeChart,
 } from "../../../../../packages/aigc-engine/vendor/shared/detail-editorial-engine.mjs";
 import {
+  OVERLAY_FONT_STACKS,
+  estimateDetectedFontSize,
   isDetectedElementDirty,
+  measureCjkTextUnits,
   type DetailOverlayElement,
 } from "../../../../../packages/aigc-engine/vendor/shared/detail-overlay-layout.mjs";
 import { extractJsonObject, extractMessageText } from "../../ai-chat-response.js";
@@ -973,12 +976,15 @@ interface BgSampler {
   channels: number;
 }
 
+/** 服务端并发去重表：避免预加载与手动点击重复调用视觉模型识别同一底图。 */
+const inFlightElementExtractions = new Map<string, Promise<DetailOverlayElement[]>>();
+
 /** 将底图一次性解码至轻量 RGB 缓冲，用于为多个文字框快速采样四周背景中位色。 */
 async function prepareBgSampler(baseImage: Buffer): Promise<BgSampler | undefined> {
   try {
     const { data, info } = await sharp(baseImage, { limitInputPixels: 64_000_000 })
       .rotate()
-      .resize({ width: 900, withoutEnlargement: true })
+      .resize({ width: 600, withoutEnlargement: true })
       .removeAlpha()
       .raw()
       .toBuffer({ resolveWithObject: true });
@@ -1007,7 +1013,7 @@ function sampleSurroundingBgColor(
   const y0 = Math.max(0, Math.min(height - 1, Math.round((box.y / 100) * height)));
   const x1 = Math.max(x0 + 1, Math.min(width, Math.round(((box.x + box.width) / 100) * width)));
   const y1 = Math.max(y0 + 1, Math.min(height, Math.round(((box.y + box.height) / 100) * height)));
-  const padOut = Math.max(4, Math.min(10, Math.round(Math.min(width, height) * 0.012)));
+  const padOut = Math.max(3, Math.min(7, Math.round(Math.min(width, height) * 0.008)));
   const padIn = 2;
   const rs: number[] = [];
   const gs: number[] = [];
@@ -1065,17 +1071,17 @@ function buildCustomElementsOverlaySvg(params: {
   const scale = width / 1200;
   const parts: string[] = [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
-    `<defs><filter id="dst-erase-blur" x="-15%" y="-15%" width="130%" height="130%"><feGaussianBlur stdDeviation="${Math.max(1.5, Math.round(2.5 * scale * 10) / 10)}"/></filter></defs>`,
+    `<defs><filter id="dst-erase-blur" x="-15%" y="-15%" width="130%" height="130%"><feGaussianBlur stdDeviation="${Math.max(1, Math.round(1.5 * scale * 10) / 10)}"/></filter></defs>`,
   ];
 
-  // 第一层：对已改动、隐藏或删除的原图元素，在 origBox 绘制羽化背景色补丁擦除原图旧像素
+  // 第一层：对已改动、隐藏或删除的原图元素，在 origBox 绘制紧贴文字的羽化补丁擦除旧像素（避免误伤相邻装饰线）
   for (const el of elements) {
     if (!el || !el.origBox) continue;
     const shouldErase =
       el.source === "detected" ? isDetectedElementDirty(el) : true;
     if (!shouldErase) continue;
-    const padX = Math.max(4, Math.round(0.006 * width));
-    const padY = Math.max(4, Math.round(0.005 * height));
+    const padX = Math.max(3, Math.round(0.004 * width));
+    const padY = Math.max(2, Math.round(0.0022 * height));
     const ex = Math.max(0, Math.round((Number(el.origBox.x || 0) / 100) * width) - padX);
     const ey = Math.max(0, Math.round((Number(el.origBox.y || 0) / 100) * height) - padY);
     const ew = Math.min(width - ex, Math.round((Number(el.origBox.width || 20) / 100) * width) + padX * 2);
@@ -1083,7 +1089,7 @@ function buildCustomElementsOverlaySvg(params: {
     if (ew <= 0 || eh <= 0) continue;
     const fill = el.eraseBg || t.canvasBg;
     parts.push(
-      `<rect x="${ex}" y="${ey}" width="${ew}" height="${eh}" rx="${Math.round(6 * scale)}" fill="${escapeXml(fill)}" filter="url(#dst-erase-blur)"/>`,
+      `<rect x="${ex}" y="${ey}" width="${ew}" height="${eh}" rx="${Math.round(4 * scale)}" fill="${escapeXml(fill)}" filter="url(#dst-erase-blur)"/>`,
     );
   }
 
@@ -1098,6 +1104,7 @@ function buildCustomElementsOverlaySvg(params: {
     const pxW = Math.max(40, Math.round((Number(el.width ?? (el.kind === "badge" ? 28 : 80)) / 100) * width));
     const fontSize = Math.max(12, Math.round(Number(el.fontSize || 32) * scale));
     const fontWeight = el.fontWeight || (el.role === "headline" ? "600" : "500");
+    const fontStack = el.fontFamily === "serif" ? OVERLAY_FONT_STACKS.serif : OVERLAY_FONT_STACKS.sans;
     const letterSpacing = Number.isFinite(Number(el.letterSpacing)) ? Math.round(Number(el.letterSpacing) * scale) : 0;
     const align = el.align === "center" ? "center" : el.align === "right" ? "right" : "left";
     const textAnchor = align === "center" ? "middle" : align === "right" ? "end" : "start";
@@ -1106,17 +1113,24 @@ function buildCustomElementsOverlaySvg(params: {
     if (el.kind === "badge") {
       const bg = el.bgColor || t.accent;
       const lineH = Math.round(fontSize * 1.9);
-      const estW = Math.max(Math.round(fontSize * 2.5), Math.min(pxW, Math.round(Array.from(text).reduce((s, ch) => s + (/[^\x00-\xff]/.test(ch) ? 1.05 : 0.62), 0) * fontSize + fontSize * 1.8)));
-      const boxX = align === "center" ? Math.round(pxX + (pxW - estW) / 2) : align === "right" ? pxX + pxW - estW : pxX;
+      const textUnits = measureCjkTextUnits(text);
+      const maxBadgeW = Math.max(Math.round(fontSize * 2.5), width - Math.round(24 * scale));
+      const estW = Math.max(
+        Math.round(fontSize * 2.5),
+        Math.min(maxBadgeW, Math.round(textUnits * fontSize + fontSize * 1.8)),
+      );
+      const rawBoxX = align === "center" ? Math.round(pxX + (pxW - estW) / 2) : align === "right" ? pxX + pxW - estW : pxX;
+      const boxX = Math.max(0, Math.min(width - estW, rawBoxX));
       parts.push(
         `<rect x="${boxX}" y="${pxY}" width="${estW}" height="${lineH}" rx="${Math.round(6 * scale)}" fill="${escapeXml(bg)}"/>`,
-        `<text x="${Math.round(boxX + estW / 2)}" y="${Math.round(pxY + lineH * 0.66)}" text-anchor="middle" font-family="${escapeXml(FONT_STACK)}" font-size="${fontSize}" font-weight="${escapeXml(fontWeight)}" letter-spacing="${letterSpacing}" fill="${escapeXml(color)}">${escapeXml(wrapCjkText(text, Math.max(4, Math.floor((estW - fontSize) / fontSize)), 1)[0] || text)}</text>`,
+        `<text x="${Math.round(boxX + estW / 2)}" y="${Math.round(pxY + lineH * 0.66)}" text-anchor="middle" font-family="${escapeXml(fontStack)}" font-size="${fontSize}" font-weight="${escapeXml(fontWeight)}" letter-spacing="${letterSpacing}" fill="${escapeXml(color)}">${escapeXml(text)}</text>`,
       );
       continue;
     }
 
     const lineHeight = Math.round(fontSize * 1.32);
-    const maxUnits = Math.max(2, (pxW - 12) / fontSize);
+    const effectiveCharW = Math.max(1, fontSize + Math.max(0, letterSpacing));
+    const maxUnits = Math.max(2, (pxW / effectiveCharW) * 1.04);
     const lines = wrapCjkText(text, maxUnits, 8);
     if (!lines.length) continue;
 
@@ -1129,10 +1143,14 @@ function buildCustomElementsOverlaySvg(params: {
     }
 
     const tx = align === "center" ? Math.round(pxX + pxW / 2) : align === "right" ? pxX + pxW : pxX;
+    const boxH = el.height ? Math.round((Number(el.height) / 100) * height) : 0;
+    const singleCentered = lines.length === 1 && boxH > fontSize * 1.05;
     lines.forEach((line, idx) => {
-      const ty = pxY + fontSize + idx * lineHeight;
+      const ty = singleCentered
+        ? pxY + Math.round((boxH + fontSize * 0.78) / 2)
+        : pxY + fontSize + idx * lineHeight;
       parts.push(
-        `<text x="${tx}" y="${ty}" text-anchor="${textAnchor}" font-family="${escapeXml(FONT_STACK)}" font-size="${fontSize}" font-weight="${escapeXml(fontWeight)}" letter-spacing="${letterSpacing}" fill="${escapeXml(color)}">${escapeXml(line)}</text>`,
+        `<text x="${tx}" y="${ty}" text-anchor="${textAnchor}" font-family="${escapeXml(fontStack)}" font-size="${fontSize}" font-weight="${escapeXml(fontWeight)}" letter-spacing="${letterSpacing}" fill="${escapeXml(color)}">${escapeXml(line)}</text>`,
       );
     });
   }
@@ -3012,165 +3030,210 @@ export async function handleDetailCommerce(
       });
       return true;
     }
+    const inflightKey = `${user.id}:${projectId}:${mod.id}:${sourceId}`;
+    if (!input.force && inFlightElementExtractions.has(inflightKey)) {
+      const sharedElements = await inFlightElementExtractions.get(inflightKey)!;
+      res.json({
+        project: getDetailProject(studio.store, user, projectId),
+        moduleId: mod.id,
+        elements: sharedElements,
+        sourceAssetId: sourceId,
+        deduped: true,
+      });
+      return true;
+    }
+
     const read = await studio.store.readAsset(sourceId);
     if (!read?.buffer?.length) {
       res.json({ project, moduleId: mod.id, elements: [], sourceAssetId: "" });
       return true;
     }
-    const sampler = await prepareBgSampler(read.buffer);
-    const thumb = await sharp(read.buffer, { limitInputPixels: 64_000_000 })
-      .rotate()
-      .resize({ width: 1024, height: 1024, fit: "inside", withoutEnlargement: true })
-      .jpeg({ quality: 82 })
-      .toBuffer();
 
-    const routed = await executeChatWithQuotaFallback({
-      feature: "aigc_compile",
-      needsVision: true,
-      needsStructured: true,
-      maxTokens: 2000,
-      responseFormat: { type: "json_object" },
-      messages: [
-        {
-          role: "system",
-          content:
-            "你是精确的电商详情页 OCR 与版式分析引擎。只识别图片中真实已经存在的文字块或标签（严禁臆造图中不存在的文字），坐标一律返回相对整张图左上角的百分比数字（0 到 100）。仅输出合法 JSON。",
-        },
-        {
-          role: "user",
-          content: [
-            {
-              type: "text",
-              text: `请识别这张电商详情页图片上真实存在的独立文字区域/标题/副标题/角标/款号/面料或尺码说明（最多 16 个最关键区域，不要识别照片背景物体本身）。严格返回 JSON：
-{
-  "elements": [
-    {
-      "label": "简短中文标签(<=10字，如主标题/面料说明/角标/款号)",
-      "kind": "text 或 badge",
-      "text": "图中该区域真实完整文字（保留换行符 \\n）",
-      "x": 0到100的左上角X百分比,
-      "y": 0到100的左上角Y百分比,
-      "width": 2到96的宽度百分比,
-      "height": 1到60的高度百分比,
-      "color": "文字近似十六进制颜色如 #24211E",
-      "fontWeight": "400 | 500 | 600",
-      "align": "left | center | right"
+    const extractionTask = (async (): Promise<DetailOverlayElement[]> => {
+      const [meta, sampler, thumb] = await Promise.all([
+        sharp(read.buffer, { limitInputPixels: 64_000_000 }).rotate().metadata(),
+        prepareBgSampler(read.buffer),
+        sharp(read.buffer, { limitInputPixels: 64_000_000 })
+          .rotate()
+          .resize({ width: 768, height: 768, fit: "inside", withoutEnlargement: true })
+          .jpeg({ quality: 74 })
+          .toBuffer(),
+      ]);
+
+      const routed = await executeChatWithQuotaFallback({
+        feature: "aigc_compile",
+        needsVision: true,
+        needsStructured: true,
+        preferCostEffective: true,
+        reasoningEffort: "none",
+        tier: "simple",
+        parallel: true,
+        maxTokens: 1200,
+        timeoutMs: 25000,
+        responseFormat: { type: "json_object" },
+        messages: [
+          {
+            role: "system",
+            content:
+              "你是精确的电商详情页 OCR 与版式分析引擎。只识别图中真实已有的文字块或角标（严禁臆造），坐标为相对整图左上角的百分比数字（0-100）。仅输出合法 JSON。",
+          },
+          {
+            role: "user",
+            content: [
+              {
+                type: "text",
+                text: `识别图中真实存在的独立文字区域/标题/副标题/角标/款号/面料说明（最多16个，不识别照片物体）。要求：
+1. 同属一行或一段的连续文字合并为一个完整元素，严禁拆碎或只提取末尾几个字。
+2. x/y/width/height 紧贴文字字符外接矩形，严禁把文字下方独立的装饰细线、分割线或大面积留白包进框内。
+3. 依据视觉排版准确标注 align（贴右边界排布返回 right，居中返回 center，靠左返回 left）与 fontFamily（宋体/衬线填 serif，黑体/无衬线填 sans）。
+返回严格 JSON：
+{"elements":[{"label":"<=10字标签","kind":"text|badge","text":"完整文字(换行用\\n)","x":0,"y":0,"width":20,"height":4,"color":"#24211E","fontWeight":"400|500|600","fontFamily":"serif|sans","align":"left|center|right"}]}`,
+              },
+              {
+                type: "image_url",
+                image_url: { url: `data:image/jpeg;base64,${thumb.toString("base64")}` },
+              },
+            ],
+          },
+        ],
+      });
+      const rawText = extractMessageText(routed.payload?.choices?.[0]?.message) || routed.rawText || "";
+      const parsed = extractJsonObject(rawText) as { elements?: unknown[] } | null;
+      const rawItems = Array.isArray(parsed?.elements) ? parsed.elements : [];
+
+      // 若模型误返回 0..1000 归一化坐标，统一自动除以 10
+      let maxCoord = 0;
+      for (const row of rawItems) {
+        if (!row || typeof row !== "object") continue;
+        const r = row as Record<string, unknown>;
+        for (const k of ["x", "y", "width", "height"]) {
+          const n = Number(r[k]);
+          if (Number.isFinite(n) && n > maxCoord) maxCoord = n;
+        }
+      }
+      const coordDiv = maxCoord > 100.5 ? 10 : 1;
+
+      const clampPct = (v: unknown, min: number, max: number, fb: number) => {
+        const n = Number(v) / coordDiv;
+        if (!Number.isFinite(n)) return fb;
+        return Math.round(Math.max(min, Math.min(max, n)) * 100) / 100;
+      };
+
+      const detectedElements: DetailOverlayElement[] = [];
+      for (const row of rawItems.slice(0, 16)) {
+        if (!row || typeof row !== "object" || Array.isArray(row)) continue;
+        const r = row as Record<string, unknown>;
+        const txt = String(r.text ?? "").trim().slice(0, 400);
+        if (!txt) continue;
+        const x = clampPct(r.x, 0, 96, 8);
+        const y = clampPct(r.y, 0, 96, 8);
+        const w = clampPct(r.width, 2, Math.max(4, 100 - x), 40);
+        const h = clampPct(r.height, 1.2, Math.max(2, 100 - y), 5);
+        if (w * h < 2) continue;
+        const origBox = { x, y, width: w, height: h };
+        const eraseBg = sampleSurroundingBgColor(sampler, origBox);
+        const estFont = estimateDetectedFontSize({
+          text: txt,
+          widthPct: w,
+          heightPct: h,
+          imageWidth: meta.width,
+          imageHeight: meta.height,
+        });
+        const rawColor = String(r.color || "").trim();
+        const color = /^#[0-9a-fA-F]{6}$/.test(rawColor)
+          ? rawColor.toUpperCase()
+          : contrastTextColorForBg(eraseBg);
+        const weight =
+          String(r.fontWeight || "") === "600"
+            ? "600"
+            : String(r.fontWeight || "") === "400"
+              ? "400"
+              : "500";
+        const fontFamily = r.fontFamily === "serif" ? "serif" : "sans";
+        const align =
+          r.align === "center" ? "center" : r.align === "right" ? "right" : "left";
+        detectedElements.push({
+          id: `det-${detectedElements.length + 1}`,
+          kind: r.kind === "badge" ? "badge" : "text",
+          role: "custom",
+          source: "detected",
+          label: String(r.label || txt.slice(0, 8)).trim().slice(0, 24),
+          text: txt,
+          origText: txt,
+          x,
+          y,
+          width: w,
+          height: h,
+          origBox,
+          eraseBg,
+          modified: false,
+          deleted: false,
+          fontSize: estFont,
+          fontWeight: weight,
+          fontFamily,
+          color,
+          align,
+          letterSpacing: 0,
+          visible: true,
+        });
+      }
+
+      await studio.store.mutate((data: Record<string, unknown>) => {
+        const projects = data.detailProjects as Record<string, Record<string, unknown>>;
+        const saved = projects[projectId];
+        if (!saved) return;
+        saved.modules = (saved.modules as DetailModuleInput[]).map((item) => {
+          if (item.id !== mod.id) return item;
+          // 后台预加载绝不覆盖用户已有的同源脏编辑
+          if (
+            !input.force &&
+            item.overlay?.elementsSourceAssetId === sourceId &&
+            Array.isArray(item.overlay?.elements) &&
+            item.overlay.elements.some((el) => isDetectedElementDirty(el))
+          ) {
+            return item;
+          }
+          return {
+            ...item,
+            overlay: {
+              ...item.overlay,
+              enabled: true,
+              elements: detectedElements,
+              elementsSourceAssetId: sourceId,
+            },
+          };
+        });
+        saved.updatedAt = new Date().toISOString();
+      });
+
+      return detectedElements;
+    })();
+
+    if (!input.force) {
+      inFlightElementExtractions.set(inflightKey, extractionTask);
     }
-  ]
-}`,
-            },
-            {
-              type: "image_url",
-              image_url: { url: `data:image/jpeg;base64,${thumb.toString("base64")}` },
-            },
-          ],
-        },
-      ],
-    });
-    const rawText = extractMessageText(routed.payload?.choices?.[0]?.message) || routed.rawText || "";
-    const parsed = extractJsonObject(rawText) as { elements?: unknown[] } | null;
-    const rawItems = Array.isArray(parsed?.elements) ? parsed.elements : [];
-
-    // 若模型误返回 0..1000 归一化坐标，统一自动除以 10
-    let maxCoord = 0;
-    for (const row of rawItems) {
-      if (!row || typeof row !== "object") continue;
-      const r = row as Record<string, unknown>;
-      for (const k of ["x", "y", "width", "height"]) {
-        const n = Number(r[k]);
-        if (Number.isFinite(n) && n > maxCoord) maxCoord = n;
+    let detectedElements: DetailOverlayElement[];
+    try {
+      detectedElements = await extractionTask;
+    } finally {
+      if (!input.force && inFlightElementExtractions.get(inflightKey) === extractionTask) {
+        inFlightElementExtractions.delete(inflightKey);
       }
     }
-    const coordDiv = maxCoord > 100.5 ? 10 : 1;
 
-    const main = isMainModule(mod);
-    const ratio = main
-      ? project.outputRatios?.main_image || "1:1"
-      : project.outputRatios?.detail_page || "3:4";
-    const { height: canvasH } = resolveCanvasSize(ratio, main);
-    const clampPct = (v: unknown, min: number, max: number, fb: number) => {
-      const n = Number(v) / coordDiv;
-      if (!Number.isFinite(n)) return fb;
-      return Math.round(Math.max(min, Math.min(max, n)) * 100) / 100;
-    };
-
-    const detectedElements: DetailOverlayElement[] = [];
-    for (const row of rawItems.slice(0, 16)) {
-      if (!row || typeof row !== "object" || Array.isArray(row)) continue;
-      const r = row as Record<string, unknown>;
-      const txt = String(r.text ?? "").trim().slice(0, 400);
-      if (!txt) continue;
-      const x = clampPct(r.x, 0, 96, 8);
-      const y = clampPct(r.y, 0, 96, 8);
-      const w = clampPct(r.width, 2, Math.max(4, 100 - x), 40);
-      const h = clampPct(r.height, 1.2, Math.max(2, 100 - y), 5);
-      if (w * h < 2) continue;
-      const origBox = { x, y, width: w, height: h };
-      const eraseBg = sampleSurroundingBgColor(sampler, origBox);
-      const lineCount = Math.max(1, txt.split(/\r?\n/).length);
-      const estFont = Math.round(
-        Math.max(16, Math.min(96, ((h / 100) * canvasH) / (lineCount * 1.45))),
-      );
-      const rawColor = String(r.color || "").trim();
-      const color = /^#[0-9a-fA-F]{6}$/.test(rawColor)
-        ? rawColor.toUpperCase()
-        : contrastTextColorForBg(eraseBg);
-      const weight =
-        String(r.fontWeight || "") === "600"
-          ? "600"
-          : String(r.fontWeight || "") === "400"
-            ? "400"
-            : "500";
-      const align =
-        r.align === "center" ? "center" : r.align === "right" ? "right" : "left";
-      detectedElements.push({
-        id: `det-${detectedElements.length + 1}`,
-        kind: r.kind === "badge" ? "badge" : "text",
-        role: "custom",
-        source: "detected",
-        label: String(r.label || txt.slice(0, 8)).trim().slice(0, 24),
-        text: txt,
-        origText: txt,
-        x,
-        y,
-        width: w,
-        height: h,
-        origBox,
-        eraseBg,
-        modified: false,
-        deleted: false,
-        fontSize: estFont,
-        fontWeight: weight,
-        color,
-        align,
-        letterSpacing: 0,
-        visible: true,
-      });
-    }
-
-    await studio.store.mutate((data: Record<string, unknown>) => {
-      const projects = data.detailProjects as Record<string, Record<string, unknown>>;
-      const saved = projects[projectId];
-      if (!saved) return;
-      saved.modules = (saved.modules as DetailModuleInput[]).map((item) => {
-        if (item.id !== mod.id) return item;
-        return {
-          ...item,
-          overlay: {
-            ...item.overlay,
-            enabled: true,
-            elements: detectedElements,
-            elementsSourceAssetId: sourceId,
-          },
-        };
-      });
-      saved.updatedAt = new Date().toISOString();
-    });
+    const latestProject = getDetailProject(studio.store, user, projectId);
+    const latestMod = (latestProject.modules || []).find((m: DetailModuleInput) => m.id === mod.id);
+    const returnedElements =
+      !input.force &&
+      latestMod?.overlay?.elementsSourceAssetId === sourceId &&
+      Array.isArray(latestMod?.overlay?.elements)
+        ? latestMod.overlay.elements
+        : detectedElements;
 
     res.json({
-      project: getDetailProject(studio.store, user, projectId),
+      project: latestProject,
       moduleId: mod.id,
-      elements: detectedElements,
+      elements: returnedElements,
       sourceAssetId: sourceId,
     });
     return true;

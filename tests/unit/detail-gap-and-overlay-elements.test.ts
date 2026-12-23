@@ -9,7 +9,10 @@ import {
 import { saveDetailProject } from "../../packages/aigc-engine/vendor/cloud/detail-workspace.mjs";
 import {
   buildDefaultOverlayElements,
+  estimateDetectedFontSize,
+  fitElementBoxForText,
   isDetectedElementDirty,
+  isElementEquivalentToOriginal,
   resolveModuleOverlayElements,
 } from "../../packages/aigc-engine/vendor/shared/detail-overlay-layout.mjs";
 
@@ -331,5 +334,152 @@ describe("详情页屏间自定义间距与可视化元素编辑", () => {
     expect(Math.abs(erasePixel[0] - 0x11)).toBeLessThan(8);
     expect(Math.abs(erasePixel[1] - 0x22)).toBeLessThan(8);
     expect(Math.abs(erasePixel[2] - 0x33)).toBeLessThan(8);
+  });
+
+  it("estimateDetectedFontSize 对单行长文案按宽度约束收敛字号，避免虚高折行", () => {
+    const size = estimateDetectedFontSize({
+      text: "微距见真章，细品皮毛原生质感",
+      widthPct: 56,
+      heightPct: 6,
+      imageWidth: 1200,
+      imageHeight: 1600,
+    });
+    expect(size).toBeGreaterThanOrEqual(38);
+    expect(size).toBeLessThanOrEqual(48);
+
+    const tallerBoxSize = estimateDetectedFontSize({
+      text: "微距见真章，细品皮毛原生质感",
+      widthPct: 56,
+      heightPct: 12,
+      imageWidth: 1200,
+      imageHeight: 1600,
+    });
+    // 即使模型返回的框高翻倍，单行字号仍应受字符宽度约束保持稳定
+    expect(tallerBoxSize).toBeLessThanOrEqual(48);
+  });
+
+  it("fitElementBoxForText 锁定右对齐/居中/左对齐锚点且不修改 origBox，并支持等效原图判别", () => {
+    const origBox = { x: 40, y: 12, width: 50, height: 3.5 };
+    const rightEl = {
+      id: "det-r",
+      kind: "text" as const,
+      source: "detected" as const,
+      text: "微距见真章，细品皮毛原生质感",
+      origText: "微距见真章，细品皮毛原生质感",
+      x: 40,
+      y: 12,
+      width: 50,
+      height: 3.5,
+      origBox: { ...origBox },
+      fontSize: 44,
+      align: "right" as const,
+      letterSpacing: 0,
+    };
+    const rightFitted = fitElementBoxForText(rightEl, "微距见真章，细品皮毛原生质感与高定手工缝制");
+    // 右边界严格保持 90% 不漂移，向左扩宽
+    expect(Math.abs(rightFitted.x + rightFitted.width - 90)).toBeLessThan(0.05);
+    expect(rightFitted.x).toBeLessThan(40);
+    expect(rightFitted.width).toBeGreaterThan(50);
+    expect(rightEl.origBox).toEqual(origBox);
+
+    const centerEl = { ...rightEl, x: 25, width: 50, align: "center" as const };
+    const centerFitted = fitElementBoxForText(centerEl, "微距见真章，细品皮毛原生质感与高定手工缝制");
+    expect(Math.abs(centerFitted.x + centerFitted.width / 2 - 50)).toBeLessThan(0.05);
+    expect(centerFitted.width).toBeGreaterThan(50);
+
+    const leftEl = { ...rightEl, x: 8, width: 50, align: "left" as const };
+    const leftFitted = fitElementBoxForText(leftEl, "微距见真章，细品皮毛原生质感与高定手工缝制");
+    expect(leftFitted.x).toBe(8);
+    expect(leftFitted.width).toBeGreaterThan(50);
+
+    expect(isElementEquivalentToOriginal(rightEl)).toBe(true);
+    expect(isElementEquivalentToOriginal({ ...rightEl, text: "已修改文案" })).toBe(false);
+    expect(isElementEquivalentToOriginal({ ...rightEl, x: 41 })).toBe(false);
+  });
+
+  it("saveDetailProject 对 fontFamily 执行白名单清洗", async () => {
+    const storeData: any = { assets: {}, detailProjects: {} };
+    const store = {
+      data: storeData,
+      mutate: async (fn: (d: any) => any) => fn(storeData),
+    };
+    const user = { id: "u1", role: "operator" };
+    const saved = await saveDetailProject(store, user, {
+      name: "字体白名单测试",
+      mode: "autonomous",
+      outputTypes: ["detail_page"],
+      assets: { brand: [], person: [], product: [], scene: [], templates: [] },
+      modules: [
+        {
+          id: "DP-04",
+          name: "细节",
+          type: "detail",
+          enabled: true,
+          overlay: {
+            enabled: true,
+            theme: "morandi_orient",
+            elements: [
+              { id: "e-serif", kind: "text", text: "宋体", x: 10, y: 10, width: 40, fontFamily: "serif" },
+              { id: "e-sans", kind: "text", text: "黑体", x: 10, y: 20, width: 40, fontFamily: "sans" },
+              { id: "e-bad", kind: "text", text: "非法", x: 10, y: 30, width: 40, fontFamily: "comic" },
+            ],
+          },
+        },
+      ],
+    });
+    const els = saved.modules[0].overlay.elements;
+    expect(els[0].fontFamily).toBe("serif");
+    expect(els[1].fontFamily).toBe("sans");
+    expect(els[2].fontFamily).toBeUndefined();
+  });
+
+  it("composeDetailModuleImage 支持 serif 字体与右对齐单行长文案合成", async () => {
+    const base = await makeSolidPng(1200, 1600, "#DFDBD4");
+    const project: DetailProjectLike = {
+      id: "p-serif",
+      ownerId: "u1",
+      name: "宋体右对齐合成测试",
+      renderMode: "direct",
+      outputRatios: { detail_page: "3:4" },
+      modules: [],
+    };
+    const rendered = await composeDetailModuleImage({
+      project,
+      baseImage: base,
+      module: {
+        id: "DP-04",
+        name: "工艺细节",
+        type: "detail",
+        overlay: {
+          enabled: true,
+          theme: "morandi_orient",
+          elements: [
+            {
+              id: "det-1",
+              kind: "text",
+              source: "detected",
+              text: "微距见真章，细品皮毛原生质感与高定细节",
+              origText: "微距见真章，细品皮毛原生质感",
+              x: 16,
+              y: 10,
+              width: 74,
+              height: 4,
+              origBox: { x: 38, y: 10, width: 52, height: 4 },
+              eraseBg: "#DFDBD4",
+              modified: true,
+              fontSize: 40,
+              fontWeight: "400",
+              fontFamily: "serif",
+              color: "#24211E",
+              align: "right",
+              visible: true,
+            },
+          ],
+        },
+      },
+    });
+    expect(rendered.width).toBe(1200);
+    expect(rendered.height).toBe(1600);
+    expect(rendered.buffer.byteLength).toBeGreaterThan(1000);
   });
 });

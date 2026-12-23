@@ -166,26 +166,49 @@ def resolve_safe_local_file(input_dir: Path, raw_rel: str) -> Path:
     return candidate
 
 
-def load_font(size: int, bold: bool = False) -> ImageFont.ImageFont:
-    """按优先级探测 Windows 常用中文字体与开源字体，缺失时回退默认字体。"""
+def load_font(size: int, bold: bool = False, serif: bool = False) -> ImageFont.ImageFont:
+    """按优先级探测 Windows/Linux/macOS 常用中文字体（支持无衬线黑体与衬线宋体），缺失时回退默认字体。"""
     win_dir = os.environ.get("WINDIR", r"C:\Windows")
     fonts_dir = Path(win_dir) / "Fonts"
-    candidates = (
-        [
-            fonts_dir / "msyhbd.ttc",
-            fonts_dir / "simhei.ttf",
-            fonts_dir / "msyh.ttc",
-            fonts_dir / "NotoSansCJKsc-Bold.otf",
-            fonts_dir / "simsun.ttc",
-        ]
-        if bold
-        else [
-            fonts_dir / "msyh.ttc",
-            fonts_dir / "NotoSansCJKsc-Regular.otf",
-            fonts_dir / "simsun.ttc",
-            fonts_dir / "simhei.ttf",
-        ]
-    )
+    if serif:
+        candidates = (
+            [
+                fonts_dir / "simsunb.ttf",
+                fonts_dir / "simsun.ttc",
+                fonts_dir / "STSONG.TTF",
+                fonts_dir / "NotoSerifCJKsc-Bold.otf",
+                Path("/System/Library/Fonts/Supplemental/Songti.ttc"),
+                Path("/usr/share/fonts/opentype/noto/NotoSerifCJK-Bold.ttc"),
+                fonts_dir / "msyhbd.ttc",
+                fonts_dir / "msyh.ttc",
+            ]
+            if bold
+            else [
+                fonts_dir / "simsun.ttc",
+                fonts_dir / "STSONG.TTF",
+                fonts_dir / "NotoSerifCJKsc-Regular.otf",
+                Path("/System/Library/Fonts/Supplemental/Songti.ttc"),
+                Path("/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc"),
+                fonts_dir / "msyh.ttc",
+            ]
+        )
+    else:
+        candidates = (
+            [
+                fonts_dir / "msyhbd.ttc",
+                fonts_dir / "simhei.ttf",
+                fonts_dir / "msyh.ttc",
+                fonts_dir / "NotoSansCJKsc-Bold.otf",
+                fonts_dir / "simsun.ttc",
+            ]
+            if bold
+            else [
+                fonts_dir / "msyh.ttc",
+                fonts_dir / "NotoSansCJKsc-Regular.otf",
+                fonts_dir / "simsun.ttc",
+                fonts_dir / "simhei.ttf",
+            ]
+        )
     for fp in candidates:
         if fp.is_file():
             try:
@@ -193,6 +216,21 @@ def load_font(size: int, bold: bool = False) -> ImageFont.ImageFont:
             except Exception:
                 continue
     return ImageFont.load_default()
+
+
+def _measure_cjk_units(line: str) -> float:
+    """与前端共享布局一致的等效全角字符宽度估算。"""
+    narrow = set(" \t.,:;!'|iIl")
+    cjk_punct = set("，。、；：！？（）【】《》“”‘’")
+    units = 0.0
+    for ch in str(line or ""):
+        if ord(ch) <= 0x7F:
+            units += 0.38 if ch in narrow else 0.58
+        elif ch in cjk_punct:
+            units += 0.85
+        else:
+            units += 1.0
+    return units
 
 
 def wrap_cjk_text(text: str, max_visual_units: float, max_lines: int = 4) -> list[str]:
@@ -439,8 +477,8 @@ def draw_custom_elements(canvas: Image.Image, t: dict, elements: list) -> Image.
         is_dirty = bool(el.get("deleted") or el.get("visible") is False or el.get("modified")) if is_detected else True
         if not is_dirty:
             continue
-        pad_x = max(4, round(0.006 * width))
-        pad_y = max(4, round(0.005 * height))
+        pad_x = max(3, round(0.004 * width))
+        pad_y = max(2, round(0.0022 * height))
         ex = max(0, round((float(orig_box.get("x") or 0) / 100.0) * width) - pad_x)
         ey = max(0, round((float(orig_box.get("y") or 0) / 100.0) * height) - pad_y)
         ew = min(width - ex, round((float(orig_box.get("width") or 20) / 100.0) * width) + pad_x * 2)
@@ -448,11 +486,11 @@ def draw_custom_elements(canvas: Image.Image, t: dict, elements: list) -> Image.
         if ew <= 0 or eh <= 0:
             continue
         fill = parse_color_rgba(el.get("eraseBg"), t["canvas_bg"])
-        erase_draw.rounded_rectangle([ex, ey, ex + ew, ey + eh], radius=max(4, round(6 * scale)), fill=fill)
+        erase_draw.rounded_rectangle([ex, ey, ex + ew, ey + eh], radius=max(3, round(4 * scale)), fill=fill)
         has_erase = True
 
     if has_erase:
-        erase_layer = erase_layer.filter(ImageFilter.GaussianBlur(radius=3))
+        erase_layer = erase_layer.filter(ImageFilter.GaussianBlur(radius=2))
         canvas = Image.alpha_composite(canvas, erase_layer)
 
     overlay_layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
@@ -474,21 +512,31 @@ def draw_custom_elements(canvas: Image.Image, t: dict, elements: list) -> Image.
         px_w = max(40, round((float(el.get("width") if el.get("width") is not None else default_w) / 100.0) * width))
         font_size = max(12, round(float(el.get("fontSize") or 32) * scale))
         weight = str(el.get("fontWeight") or ("600" if el.get("role") == "headline" else "500"))
-        font = load_font(font_size, bold=weight in ("600", "700"))
+        is_serif = str(el.get("fontFamily") or "") == "serif"
+        font = load_font(font_size, bold=weight in ("600", "700"), serif=is_serif)
         align = str(el.get("align") or "left")
         fg = parse_color_rgba(el.get("color"), t["accent_text"] if kind == "badge" else t["text_primary"])
 
         if kind == "badge":
             bg = parse_color_rgba(el.get("bgColor"), t["accent"])
             line_h = round(font_size * 1.9)
-            est_w = max(round(font_size * 2.5), min(px_w, round(len(text) * font_size * 1.1 + font_size * 1.6)))
-            box_x = round(px_x + (px_w - est_w) / 2) if align == "center" else (px_x + px_w - est_w if align == "right" else px_x)
+            max_badge_w = max(round(font_size * 2.5), width - round(24 * scale))
+            est_w = max(
+                round(font_size * 2.5),
+                min(max_badge_w, round(_measure_cjk_units(text) * font_size + font_size * 1.8)),
+            )
+            box_x = (
+                round(px_x + (px_w - est_w) / 2)
+                if align == "center"
+                else (px_x + px_w - est_w if align == "right" else px_x)
+            )
+            box_x = max(0, min(width - est_w, box_x))
             draw.rounded_rectangle([box_x, px_y, box_x + est_w, px_y + line_h], radius=max(4, round(6 * scale)), fill=bg)
             draw.text((box_x + est_w // 2, px_y + line_h // 2), text, font=font, fill=fg, anchor="mm")
             continue
 
         line_h = round(font_size * 1.32)
-        max_units = max(2.0, (px_w - 12) / font_size)
+        max_units = max(2.0, (px_w / font_size) * 1.04)
         lines = wrap_cjk_text(text, max_units, 8)
         if not lines:
             continue
@@ -502,6 +550,13 @@ def draw_custom_elements(canvas: Image.Image, t: dict, elements: list) -> Image.
                 fill=bg,
             )
         tx = round(px_x + px_w / 2) if align == "center" else (px_x + px_w if align == "right" else px_x)
+        raw_h = el.get("height")
+        if len(lines) == 1 and raw_h is not None:
+            box_h = round((float(raw_h) / 100.0) * height)
+            if box_h > font_size * 1.05:
+                m_anchor = "mm" if align == "center" else ("rm" if align == "right" else "lm")
+                draw.text((tx, px_y + box_h // 2), lines[0], font=font, fill=fg, anchor=m_anchor)
+                continue
         anchor = "ma" if align == "center" else ("ra" if align == "right" else "la")
         for idx, line in enumerate(lines):
             draw.text((tx, px_y + idx * line_h), line, font=font, fill=fg, anchor=anchor)

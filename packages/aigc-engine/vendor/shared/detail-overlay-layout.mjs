@@ -275,6 +275,120 @@ export function resolveModuleOverlayElements(mod, project, themeOverride) {
 }
 
 /**
+ * 前后端同源的中文字体栈（无衬线黑体 / 衬线宋体），确保预览与导出字体观感一致。
+ */
+export const OVERLAY_FONT_STACKS = {
+  sans: '"Noto Sans CJK SC", "Source Han Sans SC", "PingFang SC", "Microsoft YaHei", "WenQuanYi Micro Hei", sans-serif',
+  serif: '"Noto Serif CJK SC", "Source Han Serif SC", "Songti SC", "SimSun", "STSong", Georgia, serif',
+};
+
+const NARROW_ASCII_RE = /[\s.,:;!'|iIl]/;
+const CJK_PUNCT_RE = /[，。、；：！？（）【】《》“”‘’]/;
+
+/**
+ * 统计单行文字的等效全角宽度单位，用于精准字号估算与防折行扩框。
+ */
+export function measureCjkTextUnits(line) {
+  let units = 0;
+  for (const ch of String(line || "")) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (code <= 0x7f) {
+      units += NARROW_ASCII_RE.test(ch) ? 0.38 : 0.58;
+    } else if (CJK_PUNCT_RE.test(ch)) {
+      units += 0.85;
+    } else {
+      units += 1.0;
+    }
+  }
+  return units;
+}
+
+/**
+ * 结合原图真实宽高比、文字框宽高及字符等效宽度反推识别元素字号（1200px 基准画布）。
+ * 避免模型框高略大于实际字高时推算出虚高字号，导致稍作编辑即折行截断。
+ */
+export function estimateDetectedFontSize({ text, widthPct, heightPct, imageWidth, imageHeight }) {
+  const normH =
+    imageWidth > 0 && imageHeight > 0 ? 1200 * (imageHeight / imageWidth) : 1600;
+  const rawLines = String(text || "").split(/\r?\n/).filter((l) => l.length > 0);
+  const lines = rawLines.length ? rawLines : [String(text || "")];
+  const lineCount = Math.max(1, lines.length);
+  const maxUnits = Math.max(1, ...lines.map(measureCjkTextUnits));
+  const boxPxW = (Math.max(2, Number(widthPct) || 20) / 100) * 1200;
+  const boxPxH = (Math.max(1, Number(heightPct) || 4) / 100) * normH;
+  const byHeight = boxPxH / (lineCount * 1.38);
+  const byWidth = (boxPxW / maxUnits) * 0.96;
+  const raw =
+    lineCount === 1 && maxUnits >= 2.5
+      ? Math.min(byHeight, byWidth)
+      : Math.min(byHeight, byWidth * 1.05);
+  return Math.round(Math.max(14, Math.min(96, raw)));
+}
+
+/**
+ * 根据新文本长度按对齐方式锁定锚点并自动扩宽（绝不改动 origBox）。
+ * - right: 锁定右边界向左延展
+ * - center: 锁定水平中心向两侧延展
+ * - left: 锁定左边界向右延展
+ */
+export function fitElementBoxForText(el, nextText) {
+  const curX = Number(el?.x || 0);
+  const curW = Number(el?.width ?? (el?.kind === "badge" ? 28 : 60));
+  const round2 = (v) => Math.round(v * 100) / 100;
+  const textStr = String(nextText ?? "");
+  if (!textStr || el?.kind === "logo") {
+    return { x: round2(curX), width: round2(curW) };
+  }
+  const fontSize = Number(el?.fontSize || 32);
+  const letterSpacing = Number(el?.letterSpacing || 0);
+  const lines = textStr.split(/\r?\n/);
+  const maxUnits = Math.max(0, ...lines.map(measureCjkTextUnits));
+  if (maxUnits <= 0) {
+    return { x: round2(curX), width: round2(curW) };
+  }
+  const textPx = maxUnits * fontSize + Math.max(0, maxUnits - 1) * letterSpacing;
+  const extraPx = el?.kind === "badge" ? fontSize * 2.0 : 12;
+  const neededW = ((textPx * 1.06 + extraPx) / 1200) * 100;
+  if (neededW <= curW) {
+    return { x: round2(curX), width: round2(curW) };
+  }
+
+  let nextX = curX;
+  let nextW = curW;
+  const align = el?.align === "right" ? "right" : el?.align === "center" ? "center" : "left";
+  if (align === "right") {
+    const rightEdge = Math.min(98, curX + curW);
+    nextW = Math.min(rightEdge - 2, Math.max(curW, neededW));
+    nextX = Math.max(2, rightEdge - nextW);
+  } else if (align === "center") {
+    const center = curX + curW / 2;
+    nextW = Math.min(96, Math.max(curW, neededW));
+    nextX = Math.max(2, Math.min(98 - nextW, center - nextW / 2));
+  } else {
+    nextW = Math.min(98 - curX, Math.max(curW, neededW));
+    nextX = curX;
+  }
+  return { x: round2(nextX), width: round2(nextW) };
+}
+
+/**
+ * 判断已编辑的原图识别元素是否与原图文字和原始坐标等效（用于自动还原无损原图态）。
+ */
+export function isElementEquivalentToOriginal(el) {
+  if (!el || typeof el !== "object") return false;
+  if (el.source !== "detected") return false;
+  if (el.deleted || el.visible === false) return false;
+  if (String(el.text ?? "") !== String(el.origText ?? "")) return false;
+  if (el.origBox && typeof el.origBox === "object") {
+    const dx = Math.abs(Number(el.x || 0) - Number(el.origBox.x || 0));
+    const dy = Math.abs(Number(el.y || 0) - Number(el.origBox.y || 0));
+    const dw = Math.abs(Number(el.width ?? el.origBox.width ?? 0) - Number(el.origBox.width || 0));
+    if (dx > 0.15 || dy > 0.15 || dw > 0.15) return false;
+  }
+  return true;
+}
+
+/**
  * 判断原图识别元素是否已被用户改动、隐藏或删除（决定是否绘制原位擦除补丁）。
  */
 export function isDetectedElementDirty(el) {

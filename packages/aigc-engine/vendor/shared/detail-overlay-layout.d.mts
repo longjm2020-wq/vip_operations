@@ -1,4 +1,5 @@
 export type DetailOverlayElementKind = "text" | "badge" | "logo";
+export type DetailOverlayFontFamily = "sans" | "serif";
 export type DetailOverlayElementRole =
   | "logo"
   | "brand"
@@ -36,12 +37,34 @@ export interface DetailOverlayElement {
   deleted?: boolean;
   fontSize?: number;
   fontWeight?: string;
+  fontFamily?: DetailOverlayFontFamily;
   color?: string;
   bgColor?: string;
   align?: "left" | "center" | "right";
   letterSpacing?: number;
   visible?: boolean;
 }
+
+export const OVERLAY_FONT_STACKS: Record<DetailOverlayFontFamily, string>;
+
+export function measureCjkTextUnits(line: string): number;
+
+export function estimateDetectedFontSize(params: {
+  text: string;
+  widthPct: number;
+  heightPct: number;
+  imageWidth?: number;
+  imageHeight?: number;
+}): number;
+
+export function fitElementBoxForText(
+  el: DetailOverlayElement,
+  nextText: string,
+): { x: number; width: number };
+
+export function isElementEquivalentToOriginal(
+  el: DetailOverlayElement | null | undefined,
+): boolean;
 
 export function isDetectedElementDirty(el: DetailOverlayElement | null | undefined): boolean;
 

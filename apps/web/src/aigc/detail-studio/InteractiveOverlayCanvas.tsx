@@ -5,13 +5,16 @@
  * - 单击选中、拖拽移动、右侧手柄调宽、双击就地改字、删除（原位自动羽化擦除）
  * - 支持「框选局部改字」模式：在任意区域拖出矩形，通过离屏 canvas 采样四周背景中位色自动无痕擦除
  */
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { CloseOutlined, UndoOutlined } from "@ant-design/icons";
 import { assetUrl, type Item } from "../api";
 import {
   DETAIL_OVERLAY_THEME_TOKENS,
+  OVERLAY_FONT_STACKS,
   OVERLAY_ROLE_LABELS,
+  fitElementBoxForText,
   isDetectedElementDirty,
+  isElementEquivalentToOriginal,
   type DetailOverlayElement,
   type DetailOverlayOrigBox,
 } from "../../../../../packages/aigc-engine/vendor/shared/detail-overlay-layout.mjs";
@@ -118,6 +121,7 @@ export const InteractiveOverlayCanvas = memo(function InteractiveOverlayCanvas({
 }: InteractiveOverlayCanvasProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
+  const inlineEditorRef = useRef<HTMLTextAreaElement | null>(null);
   const [stageWidth, setStageWidth] = useState(392);
   const [editingId, setEditingId] = useState("");
   const [draftText, setDraftText] = useState("");
@@ -136,21 +140,30 @@ export const InteractiveOverlayCanvas = memo(function InteractiveOverlayCanvas({
     DETAIL_OVERLAY_THEME_TOKENS.morandi_orient;
   const scale = stageWidth / 1200;
 
-  // 仅在当前选中屏挂载 ResizeObserver，避免长图多屏同时监听带来布局开销
+  const measureStageWidth = useCallback(() => {
+    const w = stageRef.current?.getBoundingClientRect().width;
+    if (w && w > 40) setStageWidth(w);
+  }, []);
+
+  // 挂载即测一次画布宽度，选中屏再挂载 ResizeObserver，兼顾多屏精度与滚动性能
   useEffect(() => {
+    measureStageWidth();
     if (!isSelectedModule) return;
     const node = stageRef.current;
-    if (!node) return;
-    const update = () => {
-      const w = node.getBoundingClientRect().width;
-      if (w > 40) setStageWidth(w);
-    };
-    update();
-    if (typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(update);
+    if (!node || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measureStageWidth);
     ro.observe(node);
     return () => ro.disconnect();
-  }, [isSelectedModule]);
+  }, [isSelectedModule, measureStageWidth]);
+
+  // 行内编辑自适应高度，避免 textarea 内部滚动裁掉前半句文字
+  useEffect(() => {
+    if (!editingId) return;
+    const ta = inlineEditorRef.current;
+    if (!ta) return;
+    ta.style.height = "auto";
+    ta.style.height = `${ta.scrollHeight}px`;
+  }, [editingId, draftText, stageWidth]);
 
   useEffect(() => {
     if (!isSelectedModule && editingId) setEditingId("");
@@ -188,16 +201,31 @@ export const InteractiveOverlayCanvas = memo(function InteractiveOverlayCanvas({
   const commitInlineEdit = (el: DetailOverlayElement) => {
     const nextText = draftText;
     setEditingId("");
-    const textChanged = nextText !== String(el.origText ?? el.text ?? "");
-    const nextList = elements.map((item) =>
-      item.id === el.id
-        ? {
-            ...item,
-            text: nextText,
-            modified: item.source === "detected" ? item.modified || textChanged : item.modified,
-          }
-        : item,
-    );
+    const fitted = fitElementBoxForText(el, nextText);
+    const nextList = elements.map((item) => {
+      if (item.id !== el.id) return item;
+      const candidate: DetailOverlayElement = {
+        ...item,
+        text: nextText,
+        x: fitted.x,
+        width: fitted.width,
+      };
+      if (isElementEquivalentToOriginal(candidate)) {
+        return {
+          ...candidate,
+          x: item.origBox ? item.origBox.x : candidate.x,
+          y: item.origBox ? item.origBox.y : candidate.y,
+          width: item.origBox ? item.origBox.width : candidate.width,
+          height: item.origBox ? item.origBox.height : candidate.height,
+          modified: false,
+        };
+      }
+      const textChanged = nextText !== String(item.origText ?? item.text ?? "");
+      return {
+        ...candidate,
+        modified: item.source === "detected" ? Boolean(item.modified || textChanged) : item.modified,
+      };
+    });
     applyAndCommit(nextList);
   };
 
@@ -431,6 +459,7 @@ export const InteractiveOverlayCanvas = memo(function InteractiveOverlayCanvas({
         className="dst-overlay-base-img"
         draggable={false}
         decoding="async"
+        onLoad={measureStageWidth}
       />
 
       {showCenterGuide && <div className="dst-overlay-guide" aria-hidden="true" />}
@@ -459,12 +488,12 @@ export const InteractiveOverlayCanvas = memo(function InteractiveOverlayCanvas({
                 className="dst-overlay-erase-patch"
                 aria-hidden="true"
                 style={{
-                  left: `${Math.max(0, el.origBox.x - 0.5)}%`,
-                  top: `${Math.max(0, el.origBox.y - 0.4)}%`,
-                  width: `${Math.min(100, el.origBox.width + 1.0)}%`,
-                  height: `${Math.min(100, el.origBox.height + 0.8)}%`,
+                  left: `${Math.max(0, el.origBox.x - 0.35)}%`,
+                  top: `${Math.max(0, el.origBox.y - 0.18)}%`,
+                  width: `${Math.min(100, el.origBox.width + 0.7)}%`,
+                  height: `${Math.min(100, el.origBox.height + 0.36)}%`,
                   background: el.eraseBg || tokens.canvasBg,
-                  boxShadow: `0 0 6px 3px ${el.eraseBg || tokens.canvasBg}`,
+                  boxShadow: `0 0 3px 1.5px ${el.eraseBg || tokens.canvasBg}`,
                 }}
               />
             );
@@ -478,6 +507,20 @@ export const InteractiveOverlayCanvas = memo(function InteractiveOverlayCanvas({
             const isEditing = selected && editingId === el.id;
             const fontPx = Math.max(9, Math.round(Number(el.fontSize || 32) * scale));
             const letterPx = Number(el.letterSpacing || 0) * scale;
+            const fontStack =
+              el.fontFamily === "serif" ? OVERLAY_FONT_STACKS.serif : OVERLAY_FONT_STACKS.sans;
+            const liveBox = isEditing ? fitElementBoxForText(el, draftText) : null;
+            const renderX = liveBox ? liveBox.x : el.x;
+            const renderW =
+              liveBox
+                ? liveBox.width
+                : el.width ?? (el.kind === "logo" ? 18 : el.kind === "badge" ? 28 : 60);
+            const isSingleLineCentered =
+              !isPristineDetected &&
+              !isEditing &&
+              el.kind === "text" &&
+              Boolean(el.height) &&
+              !String(el.text || "").includes("\n");
             const roleLabel =
               el.label || (el.role && OVERLAY_ROLE_LABELS[el.role]) || "元素";
 
@@ -489,10 +532,18 @@ export const InteractiveOverlayCanvas = memo(function InteractiveOverlayCanvas({
                 aria-label={`${roleLabel}，单击选中、双击改字、拖拽移动`}
                 className={`dst-overlay-el${selected ? " is-selected" : ""}${isPristineDetected ? " is-pristine" : ""}${el.kind === "badge" ? " is-badge" : ""}`}
                 style={{
-                  left: `${el.x}%`,
+                  left: `${renderX}%`,
                   top: `${el.y}%`,
-                  width: `${el.width ?? (el.kind === "logo" ? 18 : el.kind === "badge" ? 28 : 60)}%`,
+                  width: `${renderW}%`,
                   ...(isPristineDetected && el.height ? { height: `${el.height}%` } : {}),
+                  ...(isSingleLineCentered
+                    ? {
+                        minHeight: `${el.height}%`,
+                        display: "flex",
+                        alignItems: "center",
+                      }
+                    : {}),
+                  fontFamily: fontStack,
                   textAlign: el.align || "left",
                 }}
                 onPointerDown={(e) => startPointerDrag(e, el, "move")}
@@ -554,12 +605,14 @@ export const InteractiveOverlayCanvas = memo(function InteractiveOverlayCanvas({
                   />
                 ) : isEditing ? (
                   <textarea
+                    ref={inlineEditorRef}
                     autoFocus
                     className="dst-overlay-inline-editor"
                     value={draftText}
                     placeholder="输入新文字"
                     rows={Math.max(1, draftText.split("\n").length)}
                     style={{
+                      fontFamily: fontStack,
                       fontSize: `${fontPx}px`,
                       fontWeight: el.fontWeight || "500",
                       color: el.color || (el.kind === "badge" ? tokens.accentText : tokens.textPrimary),
@@ -599,6 +652,7 @@ export const InteractiveOverlayCanvas = memo(function InteractiveOverlayCanvas({
                   <div
                     className="dst-overlay-text-box"
                     style={{
+                      fontFamily: fontStack,
                       fontSize: `${fontPx}px`,
                       fontWeight: el.fontWeight || (el.role === "headline" ? "600" : "500"),
                       color: el.color || tokens.textPrimary,

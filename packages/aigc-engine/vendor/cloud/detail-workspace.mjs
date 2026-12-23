@@ -202,6 +202,7 @@ const ALLOWED_ELEMENT_KINDS = new Set(["text", "badge", "logo"]);
 const ALLOWED_ELEMENT_ROLES = new Set(["logo", "brand", "eyebrow", "badge", "headline", "subheadline", "body", "price", "custom"]);
 const ALLOWED_ELEMENT_WEIGHTS = new Set(["400", "500", "600", "700"]);
 const ALLOWED_ELEMENT_ALIGNS = new Set(["left", "center", "right"]);
+const ALLOWED_ELEMENT_FONT_FAMILIES = new Set(["sans", "serif"]);
 const SAFE_COLOR_RE = /^(#[0-9a-fA-F]{3,8}|rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*(,\s*(0|1|0?\.\d+)\s*)?\))$/;
 
 function clampNumber(raw, min, max, fallback) {
@@ -237,6 +238,7 @@ function cleanOverlayElements(rawElements, store, user) {
     const bgColor = typeof item.bgColor === "string" && SAFE_COLOR_RE.test(item.bgColor.trim()) ? item.bgColor.trim() : "";
     const eraseBg = typeof item.eraseBg === "string" && SAFE_COLOR_RE.test(item.eraseBg.trim()) ? item.eraseBg.trim() : "";
     const source = item.source === "detected" ? "detected" : item.source === "custom" ? "custom" : undefined;
+    const fontFamily = ALLOWED_ELEMENT_FONT_FAMILIES.has(item.fontFamily) ? item.fontFamily : undefined;
     const label = typeof item.label === "string" && item.label.trim() ? item.label.trim().slice(0, 24) : "";
     const origText = typeof item.origText === "string" ? item.origText.slice(0, 400) : undefined;
     const height = item.height !== undefined ? clampNumber(item.height, 1, 95, 6) : undefined;
@@ -269,6 +271,7 @@ function cleanOverlayElements(rawElements, store, user) {
       ...(item.deleted === true ? { deleted: true } : {}),
       fontSize: clampNumber(item.fontSize, 12, 140, 32),
       fontWeight: ALLOWED_ELEMENT_WEIGHTS.has(String(item.fontWeight || "")) ? String(item.fontWeight) : "500",
+      ...(fontFamily ? { fontFamily } : {}),
       ...(color ? { color } : {}),
       ...(bgColor ? { bgColor } : {}),
       align: ALLOWED_ELEMENT_ALIGNS.has(item.align) ? item.align : "left",

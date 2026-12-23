@@ -39,7 +39,6 @@ import {
   HolderOutlined,
   PlusOutlined,
   ReloadOutlined,
-  ScanOutlined,
   SunOutlined,
   UndoOutlined,
   UploadOutlined,
@@ -49,7 +48,9 @@ import { useClipboardPasteUpload } from "../clipboard-upload";
 import {
   DETAIL_OVERLAY_THEME_TOKENS,
   OVERLAY_ROLE_LABELS,
+  fitElementBoxForText,
   isDetectedElementDirty,
+  isElementEquivalentToOriginal,
   type DetailOverlayElement,
 } from "../../../../../packages/aigc-engine/vendor/shared/detail-overlay-layout.mjs";
 import { InteractiveOverlayCanvas } from "./InteractiveOverlayCanvas";
@@ -77,7 +78,8 @@ export interface StudioWorkspaceStepProps {
   patchModule: (id: string, updater: (m: Item) => Item) => void;
   commitModuleChange: (id: string, updater: (m: Item) => Item) => void;
   extractModuleElements: (moduleId: string, force?: boolean) => Promise<void>;
-  extractingModuleId: string;
+  extractingModuleIds: Record<string, boolean>;
+  preloadStats: { ready: number; total: number };
   autoSyncState: "idle" | "saving" | "saved";
   reorderModules: (sourceId: string, targetId: string) => void;
   previewMode: "composed" | "raw";
@@ -140,7 +142,8 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
     patchModule,
     commitModuleChange,
     extractModuleElements,
-    extractingModuleId,
+    extractingModuleIds,
+    preloadStats,
     autoSyncState,
     reorderModules,
     previewMode,
@@ -151,7 +154,6 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
     autoRetouch,
     setAutoRetouch,
     imageModelConfigured,
-    stats,
     busy,
     compiled,
     setCompiled,
@@ -336,7 +338,12 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
     [selectedElements],
   );
   const isExtractingCurrent = Boolean(
-    selectedModule && extractingModuleId === selectedModule.id,
+    selectedModule && extractingModuleIds[selectedModule.id],
+  );
+  const currentModuleAnalyzed = Boolean(
+    selectedModule &&
+      selectedRawAsset &&
+      selectedModule.overlay?.elementsSourceAssetId === selectedRawAsset,
   );
 
   const updateElementsForModule = (
@@ -357,11 +364,30 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
     markModified = true,
   ) => {
     if (!selectedModule || !activeElement) return;
-    const next = selectedElements.map((el) =>
-      el.id === activeElement.id
-        ? { ...el, ...patchEl, ...(markModified ? { modified: true } : {}) }
-        : el,
-    );
+    const shouldRefit =
+      patchEl.text !== undefined ||
+      patchEl.fontSize !== undefined ||
+      patchEl.align !== undefined;
+    const next = selectedElements.map((el) => {
+      if (el.id !== activeElement.id) return el;
+      const merged: DetailOverlayElement = { ...el, ...patchEl };
+      if (shouldRefit) {
+        const fitted = fitElementBoxForText(merged, String(merged.text ?? ""));
+        merged.x = fitted.x;
+        merged.width = fitted.width;
+      }
+      if (isElementEquivalentToOriginal(merged)) {
+        return {
+          ...merged,
+          x: el.origBox ? el.origBox.x : merged.x,
+          y: el.origBox ? el.origBox.y : merged.y,
+          width: el.origBox ? el.origBox.width : merged.width,
+          height: el.origBox ? el.origBox.height : merged.height,
+          modified: false,
+        };
+      }
+      return { ...merged, ...(markModified ? { modified: true } : {}) };
+    });
     updateElementsForModule(selectedModule.id, next, true);
   };
 
@@ -774,8 +800,30 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                         else sliceRefs.current.delete(mod.id);
                       }}
                       className={`dst-long-slice${isSel ? " is-selected" : ""}`}
-                      onClick={() => {
+                      onClick={(e) => {
                         setSelectedModuleId(mod.id);
+                        // 非选中屏已有预加载元素时，支持点击文字位置一步直选该元素
+                        if (!isSel && Array.isArray(mod.overlay?.elements) && mod.overlay.elements.length) {
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          if (rect.width > 20 && rect.height > 20) {
+                            const clickX = ((e.clientX - rect.left) / rect.width) * 100;
+                            const clickY = ((e.clientY - rect.top) / rect.height) * 100;
+                            const pad = 1.5;
+                            const hit = (mod.overlay.elements as DetailOverlayElement[]).find((el) => {
+                              if (!el || el.deleted === true || el.visible === false) return false;
+                              const ew = Number(el.width ?? (el.kind === "badge" ? 28 : 40));
+                              const eh = Number(el.height ?? 5);
+                              return (
+                                clickX >= el.x - pad &&
+                                clickX <= el.x + ew + pad &&
+                                clickY >= el.y - pad &&
+                                clickY <= el.y + eh + pad
+                              );
+                            });
+                            setSelectedElementId(hit ? hit.id : "");
+                            return;
+                          }
+                        }
                         setSelectedElementId("");
                       }}
                     >
@@ -981,16 +1029,47 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                         {selectedHasVisualImage ? (
                           <div className="dst-el-manager">
                             <div className="dst-el-toolbar-row">
-                              <Button
-                                size="small"
-                                icon={<ScanOutlined />}
-                                loading={isExtractingCurrent}
-                                onClick={() =>
-                                  void extractModuleElements(selectedModule.id, true)
-                                }
-                              >
-                                识别图中元素
-                              </Button>
+                              {isExtractingCurrent ? (
+                                <span className="dst-el-status-pill is-loading">
+                                  <Spin size="small" />
+                                  解析文字中…
+                                </span>
+                              ) : currentModuleAnalyzed && selectedElements.length > 0 ? (
+                                <span className="dst-el-status-pill is-ready">
+                                  <span className="dst-el-status-dot" />
+                                  已就绪 · {selectedElements.length} 处
+                                </span>
+                              ) : currentModuleAnalyzed ? (
+                                <span className="dst-el-status-pill">
+                                  已扫描 · 框选改字
+                                </span>
+                              ) : (
+                                <Button
+                                  size="small"
+                                  onClick={() =>
+                                    void extractModuleElements(selectedModule.id, true)
+                                  }
+                                >
+                                  重试识别
+                                </Button>
+                              )}
+                              {preloadStats.total > 1 && preloadStats.ready < preloadStats.total && (
+                                <span className="dst-el-preload-meta">
+                                  预热 {preloadStats.ready}/{preloadStats.total}
+                                </span>
+                              )}
+                              <Tooltip title="重新识别本屏图中元素">
+                                <Button
+                                  size="small"
+                                  type="text"
+                                  icon={<ReloadOutlined />}
+                                  loading={isExtractingCurrent}
+                                  aria-label="重新识别本屏图中元素"
+                                  onClick={() =>
+                                    void extractModuleElements(selectedModule.id, true)
+                                  }
+                                />
+                              </Tooltip>
                               <Button
                                 size="small"
                                 type={marqueeMode ? "primary" : "default"}
@@ -1012,13 +1091,6 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                                 </Tooltip>
                               )}
                             </div>
-
-                            {isExtractingCurrent && (
-                              <div className="dst-el-hint">
-                                <Spin size="small" />
-                                <span>正在识别图中文字…</span>
-                              </div>
-                            )}
 
                             {selectedElements.length > 0 && (
                               <div className="dst-el-chips">
@@ -1095,6 +1167,22 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                                         icon={<AlignRightOutlined />}
                                         onClick={() => updateActiveElement({ align: "right" })}
                                       />
+                                    </Space.Compact>
+                                  )}
+                                  {activeElement.kind !== "logo" && (
+                                    <Space.Compact size="small">
+                                      <Button
+                                        type={(activeElement.fontFamily || "sans") === "sans" ? "primary" : "default"}
+                                        onClick={() => updateActiveElement({ fontFamily: "sans" })}
+                                      >
+                                        黑体
+                                      </Button>
+                                      <Button
+                                        type={activeElement.fontFamily === "serif" ? "primary" : "default"}
+                                        onClick={() => updateActiveElement({ fontFamily: "serif" })}
+                                      >
+                                        宋体
+                                      </Button>
                                     </Space.Compact>
                                   )}
                                 </div>
