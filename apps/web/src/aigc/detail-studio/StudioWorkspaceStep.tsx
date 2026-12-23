@@ -16,7 +16,7 @@ import {
   Input,
   InputNumber,
   Modal,
-  Progress,
+  Popover,
   Segmented,
   Select,
   Slider,
@@ -32,26 +32,24 @@ import {
   AlignLeftOutlined,
   AlignRightOutlined,
   BorderOutlined,
-  CheckCircleFilled,
   CopyOutlined,
   DeleteOutlined,
   DownloadOutlined,
   ExpandOutlined,
   HolderOutlined,
-  LockOutlined,
   PlusOutlined,
   ReloadOutlined,
   ScanOutlined,
   SunOutlined,
-  ThunderboltOutlined,
   UndoOutlined,
   UploadOutlined,
 } from "@ant-design/icons";
-import { assetPreviewUrl, assetUrl, stateText, type Item } from "../api";
+import { assetPreviewUrl, assetThumbUrl, assetUrl, stateText, type Item } from "../api";
 import { useClipboardPasteUpload } from "../clipboard-upload";
 import {
   DETAIL_OVERLAY_THEME_TOKENS,
   OVERLAY_ROLE_LABELS,
+  isDetectedElementDirty,
   type DetailOverlayElement,
 } from "../../../../../packages/aigc-engine/vendor/shared/detail-overlay-layout.mjs";
 import { InteractiveOverlayCanvas } from "./InteractiveOverlayCanvas";
@@ -105,6 +103,8 @@ export interface StudioWorkspaceStepProps {
   loadEditorialPack: () => Promise<EditorialPackPayload | undefined>;
   qaResult?: QaSummaryPayload;
   qaOnlyIssues: boolean;
+  anchorModalOpen: boolean;
+  setAnchorModalOpen: (open: boolean) => void;
   localFolderConnected: boolean;
   localComposedPreviews: Record<string, string>;
   replaceModuleImage: (moduleId: string, file: File) => Promise<void>;
@@ -159,6 +159,8 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
     loadEditorialPack,
     qaResult,
     qaOnlyIssues,
+    anchorModalOpen,
+    setAnchorModalOpen,
     localFolderConnected,
     localComposedPreviews,
     replaceModuleImage,
@@ -171,7 +173,7 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
   const [inspectorTab, setInspectorTab] = useState<"layout" | "prompt">("layout");
   const [selectedElementId, setSelectedElementId] = useState("");
   const [marqueeMode, setMarqueeMode] = useState(false);
-  const [anchorModalOpen, setAnchorModalOpen] = useState(false);
+  const [liveGapPx, setLiveGapPx] = useState<number | null>(null);
   const [packBusy, setPackBusy] = useState(false);
   const [draggingId, setDraggingId] = useState("");
   const [dragOverId, setDragOverId] = useState("");
@@ -182,7 +184,10 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
   const pendingScrollIdRef = useRef<string>("");
 
   const editorial = draft.editorialConfig || {};
-  const screenGapPx = Math.max(0, Math.min(120, Math.round(Number(editorial.screenGapPx ?? 0))));
+  const screenGapPx = Math.max(
+    0,
+    Math.min(120, Math.round(liveGapPx !== null ? liveGapPx : Number(editorial.screenGapPx ?? 0))),
+  );
   const screenGapColor = String(editorial.screenGapColor || "");
   const themeTokens =
     DETAIL_OVERLAY_THEME_TOKENS[globalTheme] || DETAIL_OVERLAY_THEME_TOKENS.morandi_orient;
@@ -467,101 +472,6 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
 
   return (
     <>
-      {/* 顶部单行紧凑工具栏：进度 + 核心生图 + 策划锚点弹窗 */}
-      <div className="dst-studio-toolbar">
-        <div className="dst-studio-toolbar-left">
-          <strong className="dst-studio-stat">
-            {stats.done} / {stats.total} 就绪
-          </strong>
-          <Progress
-            percent={stats.pct}
-            size="small"
-            showInfo={false}
-            style={{ width: 92, margin: 0 }}
-          />
-          {linkedChar?.id && (
-            <Tag color="blue" icon={<LockOutlined />} style={{ margin: 0 }}>
-              已锁角色人脸：{linkedChar.name}
-            </Tag>
-          )}
-          {parseSheetDoneId && (
-            <Tag color="success" icon={<CheckCircleFilled />} style={{ margin: 0 }}>
-              解析图已锁死
-            </Tag>
-          )}
-          {styleAnchorId && (
-            <Tag color="gold" icon={<SunOutlined />} style={{ margin: 0 }}>
-              光影基准已锁
-            </Tag>
-          )}
-          {stats.running > 0 && <Tag color="processing" style={{ margin: 0 }}>生成中 {stats.running}</Tag>}
-          {stats.failed > 0 && <Tag color="error" style={{ margin: 0 }}>失败 {stats.failed}</Tag>}
-        </div>
-
-        <Space size={6} wrap>
-          <Button
-            size="small"
-            loading={busy === "compile"}
-            onClick={() => void runAction("compile")}
-          >
-            资料检查
-          </Button>
-          <Button
-            size="small"
-            icon={<CopyOutlined />}
-            onClick={() => setAnchorModalOpen(true)}
-          >
-            锚点与提示词包
-          </Button>
-          {editorialPack && editorialPack.summary.stageCount > 1 && (
-            <Select<number>
-              size="small"
-              placeholder="按阶段提交"
-              style={{ width: 112 }}
-              value={undefined}
-              options={editorialPack.stages.map((s) => ({
-                value: s.stage,
-                label: `阶段 ${s.stage} (${s.count}张)`,
-              }))}
-              onChange={(stage) => {
-                if (stage) {
-                  void runAction("generate", { stage }, `已提交阶段 ${stage} 生成队列`);
-                }
-              }}
-            />
-          )}
-          {parseSheetModule && !parseSheetDoneId && (
-            <Button
-              size="small"
-              type="primary"
-              icon={<ThunderboltOutlined />}
-              disabled={!imageModelConfigured || Boolean(draft.autoPilotPending)}
-              loading={busy === "generate"}
-              onClick={() =>
-                void runAction(
-                  "generate",
-                  { autoPilot: true },
-                  "已启动全托管流水线：先生成解析图，完成后自动续接其余全部屏",
-                )
-              }
-            >
-              一键全托管生图
-            </Button>
-          )}
-          <Button
-            size="small"
-            type={parseSheetDoneId || !parseSheetModule ? "primary" : "default"}
-            disabled={!imageModelConfigured}
-            loading={busy === "generate"}
-            onClick={() =>
-              void runAction("generate", {}, "已并发提交全套分镜生图队列")
-            }
-          >
-            {parseSheetDoneId ? "批量生成其余" : "批量生图"}
-          </Button>
-        </Space>
-      </div>
-
       {compiled && (
         <Alert
           type={compiled.valid ? "success" : "warning"}
@@ -653,7 +563,7 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                         {thumbId && (
                           <img
                             className="dst-module-mini-thumb"
-                            src={assetPreviewUrl(thumbId)}
+                            src={assetThumbUrl(thumbId)}
                             alt=""
                             loading="lazy"
                             decoding="async"
@@ -712,67 +622,95 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
               </Space>
 
               {viewScope === "detail" && (
-                <div className="dst-gap-bar" aria-label="屏间间距设置">
-                  <span className="dst-gap-label">屏间间距</span>
-                  <Slider
-                    min={0}
-                    max={80}
-                    step={2}
-                    value={Math.min(80, screenGapPx)}
-                    onChange={(v) => patchScreenGap(v)}
-                    style={{ width: 84, margin: "0 4px" }}
-                  />
-                  <InputNumber
-                    size="small"
-                    min={0}
-                    max={120}
-                    value={screenGapPx}
-                    suffix="px"
-                    style={{ width: 72 }}
-                    onChange={(v) => patchScreenGap(Number(v ?? 0))}
-                  />
-                  <div className="dst-gap-presets">
-                    {[0, 12, 24, 40].map((val) => (
-                      <button
-                        key={val}
-                        type="button"
-                        className={`dst-gap-chip${screenGapPx === val ? " is-active" : ""}`}
-                        onClick={() => patchScreenGap(val)}
-                      >
-                        {val === 0 ? "无缝" : val}
-                      </button>
-                    ))}
-                  </div>
-                  <div className="dst-gap-colors">
-                    {GAP_COLOR_SWATCHES.map((sw) => {
-                      const active = screenGapColor === sw.value;
-                      return (
-                        <Tooltip key={sw.label} title={sw.label}>
-                          <button
-                            type="button"
-                            aria-label={`间距底色：${sw.label}`}
-                            className={`dst-gap-color-dot${active ? " is-active" : ""}`}
-                            style={{
-                              background: sw.value || themeTokens.canvasBg,
-                            }}
-                            onClick={() => patchScreenGap(undefined, sw.value)}
-                          />
-                        </Tooltip>
-                      );
-                    })}
-                    <Tooltip title="自定义间距底色">
-                      <input
-                        type="color"
-                        aria-label="自定义间距底色"
-                        className="dst-gap-color-picker"
-                        value={resolvedGapColor}
-                        onChange={(e) =>
-                          patchScreenGap(undefined, e.target.value.toUpperCase())
-                        }
-                      />
-                    </Tooltip>
-                  </div>
-                </div>
+                <Popover
+                  trigger="click"
+                  placement="bottomRight"
+                  content={
+                    <div className="dst-gap-popover">
+                      <div className="dst-gap-popover-row">
+                        <span className="dst-gap-label">屏间间距</span>
+                        <Slider
+                          min={0}
+                          max={80}
+                          step={2}
+                          value={Math.min(80, screenGapPx)}
+                          onChange={(v) => setLiveGapPx(v)}
+                          onChangeComplete={(v) => {
+                            setLiveGapPx(null);
+                            patchScreenGap(v);
+                          }}
+                          style={{ flex: 1, margin: "0 8px" }}
+                        />
+                        <InputNumber
+                          size="small"
+                          min={0}
+                          max={120}
+                          value={screenGapPx}
+                          suffix="px"
+                          style={{ width: 74 }}
+                          onChange={(v) => {
+                            setLiveGapPx(null);
+                            patchScreenGap(Number(v ?? 0));
+                          }}
+                        />
+                      </div>
+                      <div className="dst-gap-popover-row">
+                        <div className="dst-gap-presets">
+                          {[0, 12, 24, 40].map((val) => (
+                            <button
+                              key={val}
+                              type="button"
+                              className={`dst-gap-chip${screenGapPx === val ? " is-active" : ""}`}
+                              onClick={() => {
+                                setLiveGapPx(null);
+                                patchScreenGap(val);
+                              }}
+                            >
+                              {val === 0 ? "无缝" : `${val}px`}
+                            </button>
+                          ))}
+                        </div>
+                        <div className="dst-gap-colors">
+                          {GAP_COLOR_SWATCHES.map((sw) => {
+                            const active = screenGapColor === sw.value;
+                            return (
+                              <Tooltip key={sw.label} title={sw.label}>
+                                <button
+                                  type="button"
+                                  aria-label={`间距底色：${sw.label}`}
+                                  className={`dst-gap-color-dot${active ? " is-active" : ""}`}
+                                  style={{
+                                    background: sw.value || themeTokens.canvasBg,
+                                  }}
+                                  onClick={() => patchScreenGap(undefined, sw.value)}
+                                />
+                              </Tooltip>
+                            );
+                          })}
+                          <Tooltip title="自定义间距底色">
+                            <input
+                              type="color"
+                              aria-label="自定义间距底色"
+                              className="dst-gap-color-picker"
+                              value={resolvedGapColor}
+                              onChange={(e) =>
+                                patchScreenGap(undefined, e.target.value.toUpperCase())
+                              }
+                            />
+                          </Tooltip>
+                        </div>
+                      </div>
+                    </div>
+                  }
+                >
+                  <Button size="small" className="dst-gap-trigger">
+                    <span
+                      className="dst-gap-trigger-swatch"
+                      style={{ background: resolvedGapColor }}
+                    />
+                    间距 {screenGapPx === 0 ? "无缝" : `${screenGapPx}px`}
+                  </Button>
+                </Popover>
               )}
             </div>
 
@@ -818,6 +756,14 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                       : mod.composedAssetId
                         ? assetPreviewUrl(mod.composedAssetId)
                         : "";
+                  const hasModifiedElements =
+                    Array.isArray(mod.overlay?.elements) &&
+                    mod.overlay.elements.some(
+                      (el: DetailOverlayElement) =>
+                        isDetectedElementDirty(el) || el.source !== "detected",
+                    );
+                  const mountInteractiveCanvas =
+                    canInteractive && Boolean(baseUrlForCanvas) && (isSel || hasModifiedElements);
                   const modTheme = mod.overlay?.theme || globalTheme;
 
                   return (
@@ -837,7 +783,7 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                         <span>{mod.name}</span>
                       </div>
 
-                      {canInteractive && baseUrlForCanvas ? (
+                      {mountInteractiveCanvas ? (
                         <InteractiveOverlayCanvas
                           module={mod}
                           baseImageUrl={baseUrlForCanvas}
@@ -855,6 +801,14 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                           onCommitChange={(next) =>
                             updateElementsForModule(mod.id, next, true)
                           }
+                        />
+                      ) : canInteractive && baseUrlForCanvas ? (
+                        <img
+                          src={baseUrlForCanvas}
+                          alt={mod.name}
+                          loading="lazy"
+                          decoding="async"
+                          draggable={false}
                         />
                       ) : localPreviewUrl ? (
                         <img src={localPreviewUrl} alt={mod.name} decoding="async" />
@@ -1060,9 +1014,9 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                             </div>
 
                             {isExtractingCurrent && (
-                              <div className="dst-el-empty-tip">
+                              <div className="dst-el-hint">
                                 <Spin size="small" />
-                                <span>正在识别图中已有文字与元素…</span>
+                                <span>正在识别图中文字…</span>
                               </div>
                             )}
 
@@ -1219,13 +1173,11 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                               </div>
                             ) : (
                               !isExtractingCurrent && (
-                                <div className="dst-el-empty-tip is-guide">
-                                  <span>
-                                    {marqueeMode
-                                      ? "请在左侧图片上按住鼠标拖动，框选要修改或擦除的文字区域。"
-                                      : "点击左侧图片中已有的文字即可选中修改、改色或拖拽；双击就地改字；未识别到时可点上方「框选局部改字」。"}
-                                  </span>
-                                </div>
+                                <p className="dst-el-hint">
+                                  {marqueeMode
+                                    ? "在左侧图片上拖动框选要修改或擦除的文字区域。"
+                                    : "单击图上文字直接修改或拖拽，双击就地改字。"}
+                                </p>
                               )
                             )}
                           </div>

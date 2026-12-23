@@ -82,12 +82,12 @@
 .dst-setup-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.35fr) minmax(300px, 0.9fr);
-  gap: 16px;
+  gap: 12px;
   align-items: start;
 }
 
 .dst-card {
-  padding: 20px;
+  padding: 14px 16px;
   border-radius: 12px;
   background: var(--app-glass-surface);
   border: 1px solid var(--app-glass-border);
@@ -99,7 +99,7 @@
   align-items: baseline;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 16px;
+  margin-bottom: 10px;
 }
 
 .dst-card-head h3 {
@@ -187,7 +187,7 @@
 }
 
 .dst-choice-card {
-  padding: 12px;
+  padding: 8px 10px;
   border-radius: 10px;
   border: 1px solid var(--app-glass-border);
   background: transparent;
@@ -903,53 +903,104 @@
 
 .dst-flatlay-items {
   display: flex;
-  flex-direction: column;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 8px;
   margin-bottom: 8px;
 }
 
 .dst-flatlay-chip {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 6px;
-  border-radius: 6px;
-  border: 1px solid var(--app-glass-border);
-  background: rgba(128, 128, 128, 0.06);
-}
-
-.dst-flatlay-chip a {
-  display: inline-flex;
+  position: relative;
+  width: 78px;
+  height: 78px;
+  padding: 0;
+  overflow: hidden;
+  border-radius: 8px;
+  border: 1px solid var(--app-glass-border-strong);
+  background: rgba(15, 23, 42, 0.35);
   flex-shrink: 0;
 }
 
+.dst-flatlay-chip a {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
 .dst-flatlay-chip img {
-  width: 32px;
-  height: 32px;
-  border-radius: 4px;
+  width: 100%;
+  height: 100%;
   object-fit: cover;
   display: block;
 }
 
 .dst-flatlay-slot-btn {
-  flex: 1;
-  min-width: 0;
-  height: 24px;
-  padding: 0 8px;
-  border-radius: 4px;
-  border: 1px solid var(--app-glass-border);
-  background: transparent;
-  color: var(--app-text);
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 20px;
+  padding: 0 4px;
+  border: 0;
+  background: rgba(15, 23, 42, 0.72);
+  color: #f8fafc;
   font: inherit;
-  font-size: 12px;
-  text-align: left;
+  font-size: 11px;
+  line-height: 20px;
+  text-align: center;
   cursor: pointer;
-  transition: border-color 140ms ease, background-color 140ms ease;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .dst-flatlay-slot-btn:hover {
-  border-color: var(--app-accent);
-  background: var(--app-accent-soft);
+  background: rgba(37, 99, 235, 0.88);
+}
+
+.dst-flatlay-del {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: rgba(15, 23, 42, 0.68);
+  color: #f8fafc;
+  font-size: 11px;
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 120ms ease, background-color 120ms ease;
+}
+
+.dst-flatlay-chip:hover .dst-flatlay-del,
+.dst-flatlay-del:focus-visible {
+  opacity: 1;
+}
+
+.dst-flatlay-del:hover {
+  background: #dc2626;
+}
+
+.dst-setup-subbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 6px 12px;
+  border-radius: 10px;
+  background: var(--app-glass-surface);
+  border: 1px solid var(--app-glass-border);
+}
+
+.dst-setup-subbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .dst-mode-hint {
@@ -1563,6 +1614,14 @@
   gap: 10px;
 }
 
+.dst-aux-assets-row .aigc-asset-input {
+  padding: 10px;
+}
+
+.dst-aux-assets-row .aigc-asset-input > small {
+  display: none;
+}
+
 .dst-history-strip {
   display: flex;
   align-items: center;
@@ -1824,15 +1883,101 @@
 }
 
 .dst-studio-sidebar .dst-module-list {
-  max-height: calc(100dvh - 150px);
+  max-height: calc(100dvh - 110px);
 }
 
 .dst-studio-inspector {
   padding: 14px;
   position: sticky;
   top: 12px;
-  max-height: calc(100dvh - 120px);
+  max-height: calc(100dvh - 88px);
   overflow-y: auto;
+}
+
+/* 顶栏紧凑内联状态 */
+.dst-inline-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 4px;
+  padding-left: 10px;
+  border-left: 1px solid var(--app-glass-border);
+}
+
+.dst-inline-stat {
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--app-secondary);
+}
+
+.dst-inline-pill {
+  font-size: 11px;
+  line-height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+}
+
+.dst-inline-pill.is-running {
+  color: #60a5fa;
+  background: rgba(59, 130, 246, 0.14);
+}
+
+.dst-inline-pill.is-failed {
+  color: #f87171;
+  background: rgba(239, 68, 68, 0.14);
+}
+
+.dst-status-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  font-size: 11px;
+}
+
+.dst-status-icon.is-lock {
+  color: #60a5fa;
+  background: rgba(59, 130, 246, 0.14);
+}
+
+.dst-status-icon.is-ok {
+  color: #4ade80;
+  background: rgba(34, 197, 94, 0.14);
+}
+
+.dst-status-icon.is-gold {
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.16);
+}
+
+.dst-gap-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.dst-gap-trigger-swatch {
+  width: 11px;
+  height: 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.65);
+}
+
+.dst-gap-popover {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 280px;
+}
+
+.dst-gap-popover-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .dst-inspector-head {
@@ -1976,9 +2121,12 @@
   display: flex;
   justify-content: center;
   align-items: flex-start;
-  height: calc(100dvh - 164px);
+  height: calc(100dvh - 118px);
   min-height: 460px;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  contain: layout style;
+  will-change: scroll-position;
   scrollbar-gutter: stable;
   scrollbar-width: thin;
   scrollbar-color: rgba(148, 163, 184, 0.6) rgba(15, 23, 42, 0.28);
@@ -2021,7 +2169,7 @@
   border-radius: 14px;
   border: 1px solid var(--app-glass-border-strong);
   overflow: hidden;
-  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
 }
 
 .dst-parse-preview-frame {
@@ -2035,6 +2183,9 @@
 .dst-long-slice {
   position: relative;
   width: 100%;
+  contain: layout style paint;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 520px;
   outline: 2px solid transparent;
   outline-offset: -2px;
   transition: outline-color 140ms ease;
@@ -2298,13 +2449,19 @@
   margin-bottom: 10px;
 }
 
-/* 右栏元素管理条 */
+/* 右栏元素管理条（去框套框，通透轻量） */
 .dst-el-manager {
-  margin-bottom: 12px;
-  padding: 8px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--app-glass-border);
-  background: rgba(128, 128, 128, 0.06);
+  margin-bottom: 8px;
+}
+
+.dst-el-hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--app-secondary);
 }
 
 .dst-el-manager-head {

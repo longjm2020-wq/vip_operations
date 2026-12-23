@@ -18,15 +18,23 @@ import {
   Select,
   Space,
   Tooltip,
+  type MenuProps,
 } from "antd";
 import {
   ArrowRightOutlined,
   BookOutlined,
+  CheckCircleFilled,
+  CopyOutlined,
   DownloadOutlined,
+  EllipsisOutlined,
+  ExperimentOutlined,
   FolderOpenOutlined,
+  LockOutlined,
   ReloadOutlined,
   SaveOutlined,
   SettingOutlined,
+  SunOutlined,
+  ThunderboltOutlined,
 } from "@ant-design/icons";
 import { queryClient } from "../api";
 import {
@@ -50,6 +58,7 @@ import {
   EMPTY_FLATLAY,
   PURE_DATA_TYPES,
   RUNNING_STATUSES,
+  XUTI_DEMO_PATCH,
   activeRawAssetForModule,
   latestJobForModule,
   normalizeFlatlay,
@@ -223,11 +232,13 @@ export function DetailStudio({
   const [kbEnhancing, setKbEnhancing] = useState(false);
 
   // 原图识别元素 & 即改即刷新静默同步状态
+  const [anchorModalOpen, setAnchorModalOpen] = useState(false);
   const [extractingModuleId, setExtractingModuleId] = useState("");
   const [autoSyncState, setAutoSyncState] = useState<"idle" | "saving" | "saved">("idle");
   const latestDraftRef = useRef<Item>(draft);
   latestDraftRef.current = draft;
   const autoSyncTimerRef = useRef<number | undefined>(undefined);
+  const savedResetTimerRef = useRef<number | undefined>(undefined);
   const syncSeqRef = useRef(0);
   const autoExtractedRef = useRef<Set<string>>(new Set());
 
@@ -235,6 +246,9 @@ export function DetailStudio({
     return () => {
       if (autoSyncTimerRef.current !== undefined) {
         window.clearTimeout(autoSyncTimerRef.current);
+      }
+      if (savedResetTimerRef.current !== undefined) {
+        window.clearTimeout(savedResetTimerRef.current);
       }
     };
   }, []);
@@ -364,6 +378,13 @@ export function DetailStudio({
             if (seq === syncSeqRef.current) {
               onDirty(false);
               setAutoSyncState("saved");
+              if (savedResetTimerRef.current !== undefined) {
+                window.clearTimeout(savedResetTimerRef.current);
+              }
+              savedResetTimerRef.current = window.setTimeout(() => {
+                savedResetTimerRef.current = undefined;
+                setAutoSyncState((cur) => (cur === "saved" ? "idle" : cur));
+              }, 2500);
             }
           } catch (e: unknown) {
             if (seq === syncSeqRef.current) {
@@ -856,29 +877,6 @@ export function DetailStudio({
     }
   };
 
-  useEffect(() => {
-    let alive = true;
-    const timer = setInterval(() => {
-      if (document.hidden) return;
-      void studioApi(`/detail-projects/${initial.id}`)
-        .then((p) => {
-          if (alive) {
-            setOutputs(p.jobs || []);
-            setDraft((prev: Item) =>
-              prev.autoPilotPending !== p.autoPilotPending
-                ? { ...prev, autoPilotPending: p.autoPilotPending }
-                : prev,
-            );
-          }
-        })
-        .catch(() => {});
-    }, 5000);
-    return () => {
-      alive = false;
-      clearInterval(timer);
-    };
-  }, [initial.id]);
-
   const modules: Item[] = useMemo(() => draft.modules || [], [draft.modules]);
   const enabledModules = useMemo(
     () => modules.filter((m) => m.enabled !== false),
@@ -889,11 +887,65 @@ export function DetailStudio({
     enabledModules[0] ||
     modules[0];
 
+  const linkedChar = draft.linkedLibraries?.character;
+  const parseSheetModule = useMemo(
+    () => modules.find((m) => m.type === "parse_sheet"),
+    [modules],
+  );
+  const parseSheetJob = parseSheetModule
+    ? latestJobForModule(outputs, parseSheetModule.id)
+    : undefined;
+  const parseSheetDoneId =
+    parseSheetJob?.status === "done" ? parseSheetJob.outputAssetId : undefined;
+  const styleAnchorId = String(draft.editorialConfig?.styleAnchorAssetId || "");
+
   useEffect(() => {
     if (!selectedModuleId && modules[0]?.id) {
       setSelectedModuleId(modules[0].id);
     }
   }, [modules, selectedModuleId]);
+
+  const hasActiveJobs = useMemo(
+    () =>
+      Boolean(draft.autoPilotPending) ||
+      outputs.some((j) => RUNNING_STATUSES.has(j.status)),
+    [draft.autoPilotPending, outputs],
+  );
+
+  const jobsSignatureRef = useRef("");
+  jobsSignatureRef.current = outputs
+    .map((j) => `${j.id}:${j.status}:${j.outputAssetId || ""}`)
+    .join("|");
+
+  // 仅当存在运行中生图任务或全托管流程时才开启 5 秒轮询，避免空闲状态周期性卡顿
+  useEffect(() => {
+    if (!hasActiveJobs) return;
+    let alive = true;
+    const timer = setInterval(() => {
+      if (document.hidden) return;
+      void studioApi(`/detail-projects/${initial.id}`)
+        .then((p) => {
+          if (!alive) return;
+          const nextJobs: Item[] = p.jobs || [];
+          const nextSig = nextJobs
+            .map((j) => `${j.id}:${j.status}:${j.outputAssetId || ""}`)
+            .join("|");
+          if (nextSig !== jobsSignatureRef.current) {
+            setOutputs(nextJobs);
+          }
+          setDraft((prev: Item) =>
+            prev.autoPilotPending !== p.autoPilotPending
+              ? { ...prev, autoPilotPending: p.autoPilotPending }
+              : prev,
+          );
+        })
+        .catch(() => {});
+    }, 5000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [hasActiveJobs, initial.id]);
 
   // 选中已生成图片且尚未识别该底图元素时，自动静默触发一次元素识别
   useEffect(() => {
@@ -1396,18 +1448,187 @@ export function DetailStudio({
     }
   };
 
+  const moreMenuItems: MenuProps["items"] = [
+    {
+      key: "save",
+      icon: <SaveOutlined />,
+      label: "保存项目",
+      onClick: () => {
+        setBusy("save");
+        void save()
+          .then(() => message.success("项目已保存"))
+          .catch((e: unknown) => message.error(e instanceof Error ? e.message : "保存失败"))
+          .finally(() => setBusy(""));
+      },
+    },
+    ...(step === "studio"
+      ? [
+          {
+            key: "version-save",
+            label: "存为版本快照",
+            onClick: () => void runAction("versions", { reason: "排版快照" }, "已保存版本快照"),
+          },
+        ]
+      : []),
+    {
+      key: "versions",
+      label: "恢复历史版本",
+      disabled: !(draft.versions || []).length,
+      children: (draft.versions || []).map((v: Item) => ({
+        key: `restore-${v.version}`,
+        label: `版本 ${v.version} · ${v.reason || "快照"}`,
+        onClick: () => void runAction("restore", { version: v.version }, "已恢复历史版本"),
+      })),
+    },
+    { type: "divider" },
+    ...(step === "setup"
+      ? [
+          ...(defaultPreset
+            ? [
+                {
+                  key: "apply-preset",
+                  label: "套用我的默认预设",
+                  onClick: () => void applyDefaultPreset(),
+                },
+              ]
+            : []),
+          {
+            key: "save-preset",
+            label: "存为默认预设",
+            onClick: () => void saveDefaultPreset(),
+          },
+          {
+            key: "batch-create",
+            label: "批量建多款",
+            onClick: () => {
+              setBatchCreated([]);
+              setBatchModalOpen(true);
+              if (!batchCandidates.length) void searchBatchArchive();
+            },
+          },
+          {
+            key: "load-demo",
+            icon: <ExperimentOutlined />,
+            label: "载入序缇香云纱示例",
+            onClick: () => {
+              patch({
+                ...XUTI_DEMO_PATCH,
+                assets: draft.assets,
+                flatlayAssets: draft.flatlayAssets,
+              });
+              message.success("已载入「序缇 · 香云纱连衣裙」高定示例参数，补充实拍图即可一键策划");
+            },
+          },
+          ...(localStudioSupported
+            ? [
+                {
+                  key: "local-folder",
+                  icon: <FolderOpenOutlined />,
+                  label: localFolder
+                    ? `切换本机目录（${localFolder.folderName}）`
+                    : "本机文件夹（0 上传）",
+                  onClick: () => void pickLocalFolder(),
+                },
+              ]
+            : []),
+        ]
+      : [
+          {
+            key: "qa",
+            label: "自动质检",
+            disabled: !enabledModules.length,
+            onClick: () => void runQa(),
+          },
+          {
+            key: "compile",
+            label: "资料检查",
+            onClick: () => void runAction("compile"),
+          },
+          {
+            key: "anchor-pack",
+            icon: <CopyOutlined />,
+            label: "锚点与提示词包",
+            onClick: () => setAnchorModalOpen(true),
+          },
+          ...(editorialPack && editorialPack.summary.stageCount > 1
+            ? [
+                {
+                  key: "stage-gen",
+                  label: "按阶段提交生图",
+                  children: editorialPack.stages.map((s) => ({
+                    key: `stage-${s.stage}`,
+                    label: `阶段 ${s.stage}（${s.count}张）`,
+                    onClick: () =>
+                      void runAction("generate", { stage: s.stage }, `已提交阶段 ${s.stage} 生成队列`),
+                  })),
+                },
+              ]
+            : []),
+          ...(isModelRetouch
+            ? [
+                {
+                  key: "retouch-compose",
+                  label: "棚拍精修排版",
+                  disabled: !enabledModules.length,
+                  onClick: () => void goQuickRetouchCompose(),
+                },
+              ]
+            : []),
+          ...(localFolder
+            ? [
+                {
+                  key: "local-export",
+                  icon: <FolderOpenOutlined />,
+                  label: "本机导出（0 上传）",
+                  children: [
+                    { key: "local-taobao", label: "天猫 / 淘宝（750px 切片）", onClick: () => void runLocalComposeNow("taobao") },
+                    { key: "local-jd", label: "京东（750px）", onClick: () => void runLocalComposeNow("jd") },
+                    { key: "local-vipshop", label: "唯品会（790px）", onClick: () => void runLocalComposeNow("vipshop") },
+                    { key: "local-douyin", label: "抖音电商（1080px）", onClick: () => void runLocalComposeNow("douyin") },
+                    { key: "local-xiaohongshu", label: "小红书（3:4）", onClick: () => void runLocalComposeNow("xiaohongshu") },
+                    { key: "local-original", label: "原图 PNG 图层", onClick: () => void runLocalComposeNow("original") },
+                  ],
+                },
+              ]
+            : []),
+        ]),
+    ...(onRefreshAll || onOpenSettings ? [{ type: "divider" as const }] : []),
+    ...(onRefreshAll
+      ? [
+          {
+            key: "refresh-all",
+            icon: <ReloadOutlined />,
+            label: "刷新项目",
+            onClick: onRefreshAll,
+          },
+        ]
+      : []),
+    ...(onOpenSettings
+      ? [
+          {
+            key: "settings",
+            icon: <SettingOutlined />,
+            label: settingsLabel || "AI 模型与连接",
+            onClick: onOpenSettings,
+          },
+        ]
+      : []),
+  ];
+
   const primaryAction =
     step === "setup" ? (
-      <Space size={8}>
+      <Space size={6}>
         {localFolder && totalLocalBoundCount > 0 && (
           <Button
+            size="small"
             loading={busy === "local-compose"}
             onClick={() => void runLocalComposeNow()}
           >
-            本机精修排版（0 上传）
+            本机精修
           </Button>
         )}
         <Button
+          size="small"
           type="primary"
           icon={<ArrowRightOutlined />}
           loading={busy === "plan-go"}
@@ -1415,58 +1636,40 @@ export function DetailStudio({
         >
           生成策划并进入工作台
         </Button>
+        <Dropdown menu={{ items: moreMenuItems }} trigger={["click"]} placement="bottomRight">
+          <Button size="small" icon={<EllipsisOutlined />} aria-label="更多操作" />
+        </Dropdown>
       </Space>
     ) : (
-      <Space size={6} wrap>
-        <Button
-          size="small"
-          loading={busy === "qa"}
-          disabled={!enabledModules.length}
-          onClick={() => void runQa()}
-        >
-          自动质检
-        </Button>
-        {isModelRetouch && (
+      <Space size={6}>
+        {parseSheetModule && !parseSheetDoneId ? (
           <Button
             size="small"
-            loading={busy === "compose"}
-            disabled={!enabledModules.length}
-            onClick={() => void goQuickRetouchCompose()}
+            icon={<ThunderboltOutlined />}
+            disabled={!imageModel?.configured || Boolean(draft.autoPilotPending)}
+            loading={busy === "generate"}
+            onClick={() =>
+              void runAction(
+                "generate",
+                { autoPilot: true },
+                "已启动全托管流水线：先生成解析图，完成后自动续接其余全部屏",
+              )
+            }
           >
-            棚拍精修排版
+            全托管生图
+          </Button>
+        ) : (
+          <Button
+            size="small"
+            disabled={!imageModel?.configured}
+            loading={busy === "generate"}
+            onClick={() =>
+              void runAction("generate", {}, "已并发提交全套分镜生图队列")
+            }
+          >
+            {parseSheetDoneId ? "补绘其余" : "批量生图"}
           </Button>
         )}
-        {localFolder && (
-          <Dropdown
-            menu={{
-              items: [
-                { key: "taobao", label: "本机导出 · 天猫 / 淘宝（750px 切片）" },
-                { key: "jd", label: "本机导出 · 京东（750px）" },
-                { key: "vipshop", label: "本机导出 · 唯品会（790px）" },
-                { key: "douyin", label: "本机导出 · 抖音电商（1080px）" },
-                { key: "xiaohongshu", label: "本机导出 · 小红书（3:4）" },
-                { key: "original", label: "本机导出 · 原图 PNG 图层" },
-              ],
-              onClick: ({ key }) => void runLocalComposeNow(key),
-            }}
-          >
-            <Button
-              size="small"
-              loading={busy === "local-compose"}
-              icon={<FolderOpenOutlined />}
-            >
-              本机导出
-            </Button>
-          </Dropdown>
-        )}
-        <Button
-          size="small"
-          onClick={() =>
-            void runAction("versions", { reason: "排版快照" }, "已保存版本快照")
-          }
-        >
-          存为版本
-        </Button>
         <Dropdown
           menu={{
             items: [
@@ -1490,8 +1693,11 @@ export function DetailStudio({
             icon={<DownloadOutlined />}
             loading={busy === "export"}
           >
-            导出全平台切片包
+            导出切片包
           </Button>
+        </Dropdown>
+        <Dropdown menu={{ items: moreMenuItems }} trigger={["click"]} placement="bottomRight">
+          <Button size="small" icon={<EllipsisOutlined />} aria-label="更多操作" />
         </Dropdown>
       </Space>
     );
@@ -1518,113 +1724,91 @@ export function DetailStudio({
               <span>{label}</span>
             </button>
           ))}
+
+          {step === "studio" && (
+            <div className="dst-inline-status" aria-label="项目就绪状态">
+              <span className="dst-inline-stat">
+                {stats.done}/{stats.total}
+              </span>
+              {stats.running > 0 && (
+                <span className="dst-inline-pill is-running">生成中 {stats.running}</span>
+              )}
+              {stats.failed > 0 && (
+                <span className="dst-inline-pill is-failed">失败 {stats.failed}</span>
+              )}
+              {linkedChar?.id && (
+                <Tooltip title={`已锁角色人脸：${linkedChar.name}`}>
+                  <span className="dst-status-icon is-lock">
+                    <LockOutlined />
+                  </span>
+                </Tooltip>
+              )}
+              {parseSheetDoneId && (
+                <Tooltip title="产品解析图已锁死">
+                  <span className="dst-status-icon is-ok">
+                    <CheckCircleFilled />
+                  </span>
+                </Tooltip>
+              )}
+              {styleAnchorId && (
+                <Tooltip title="光影基准已锁">
+                  <span className="dst-status-icon is-gold">
+                    <SunOutlined />
+                  </span>
+                </Tooltip>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="dst-topbar-actions">
-          {step === "studio" && (
-            <Popover
-              trigger="click"
-              placement="bottomRight"
-              content={
-                <div className="dst-kb-popover-body">
-                  <AigcKnowledgeBar
-                    domain="detail"
-                    enabled={kbConfig.knowledgeEnabled}
-                    noteIds={kbConfig.knowledgeNoteIds}
-                    hits={kbHits}
-                    onChange={(next) => {
-                      setKbConfig(next);
-                      patch({
-                        knowledgeConfig: {
-                          ...(draft.knowledgeConfig || {}),
-                          enabled: next.knowledgeEnabled,
-                          noteIds: next.knowledgeNoteIds,
-                        },
-                      });
-                    }}
-                    extra={
-                      <Button
-                        size="small"
-                        type="primary"
-                        icon={<BookOutlined />}
-                        loading={kbEnhancing}
-                        onClick={() => void runKnowledgeEnhance()}
-                      >
-                        重新应用知识库策划
-                      </Button>
-                    }
-                  />
-                </div>
-              }
-            >
-              <Button size="small" icon={<BookOutlined />}>
-                知识库
-                {kbConfig.knowledgeEnabled ? (
-                  <span className="dst-kb-trigger-dot" title="知识库增强已开启">
-                    {kbConfig.knowledgeNoteIds.length > 0
-                      ? kbConfig.knowledgeNoteIds.length
-                      : ""}
-                  </span>
-                ) : null}
-              </Button>
-            </Popover>
-          )}
-          <Select<number>
-            size="small"
-            placeholder="历史版本"
-            style={{ width: 132 }}
-            value={undefined}
-            options={(draft.versions || []).map((v: Item) => ({
-              value: v.version,
-              label: `版本 ${v.version} · ${v.reason || "快照"}`,
-            }))}
-            onChange={(version) => {
-              if (version !== undefined) {
-                void runAction("restore", { version }, "已恢复历史版本");
-              }
-            }}
-          />
-          <Button
-            size="small"
-            icon={<SaveOutlined />}
-            loading={busy === "save"}
-            onClick={async () => {
-              setBusy("save");
-              try {
-                await save();
-                message.success("项目已保存");
-              } catch (e: unknown) {
-                message.error(e instanceof Error ? e.message : "保存失败");
-              } finally {
-                setBusy("");
-              }
-            }}
+          <Popover
+            trigger="click"
+            placement="bottomRight"
+            content={
+              <div className="dst-kb-popover-body">
+                <AigcKnowledgeBar
+                  domain="detail"
+                  enabled={kbConfig.knowledgeEnabled}
+                  noteIds={kbConfig.knowledgeNoteIds}
+                  hits={kbHits}
+                  onChange={(next) => {
+                    setKbConfig(next);
+                    patch({
+                      knowledgeConfig: {
+                        ...(draft.knowledgeConfig || {}),
+                        enabled: next.knowledgeEnabled,
+                        noteIds: next.knowledgeNoteIds,
+                      },
+                    });
+                  }}
+                  extra={
+                    <Button
+                      size="small"
+                      type="primary"
+                      icon={<BookOutlined />}
+                      loading={kbEnhancing}
+                      onClick={() => void runKnowledgeEnhance()}
+                    >
+                      {step === "setup" ? "AI 结合知识库策划" : "重新应用知识库策划"}
+                    </Button>
+                  }
+                />
+              </div>
+            }
           >
-            保存
-          </Button>
+            <Button size="small" icon={<BookOutlined />}>
+              知识库
+              {kbConfig.knowledgeEnabled ? (
+                <span className="dst-kb-trigger-dot" title="知识库增强已开启">
+                  {kbConfig.knowledgeNoteIds.length > 0
+                    ? kbConfig.knowledgeNoteIds.length
+                    : ""}
+                </span>
+              ) : null}
+            </Button>
+          </Popover>
           {primaryAction}
-          {onRefreshAll && (
-            <Tooltip title="刷新">
-              <Button
-                size="small"
-                type="text"
-                icon={<ReloadOutlined />}
-                aria-label="刷新"
-                onClick={onRefreshAll}
-              />
-            </Tooltip>
-          )}
-          {onOpenSettings && (
-            <Tooltip title={settingsLabel || "AI 模型与连接"}>
-              <Button
-                size="small"
-                type="text"
-                icon={<SettingOutlined />}
-                aria-label={settingsLabel || "AI 模型与连接"}
-                onClick={onOpenSettings}
-              />
-            </Tooltip>
-          )}
         </div>
       </div>
 
@@ -1680,35 +1864,7 @@ export function DetailStudio({
       )}
 
       {step === "setup" && (
-        <>
-          <AigcKnowledgeBar
-            domain="detail"
-            enabled={kbConfig.knowledgeEnabled}
-            noteIds={kbConfig.knowledgeNoteIds}
-            hits={kbHits}
-            onChange={(next) => {
-              setKbConfig(next);
-              patch({
-                knowledgeConfig: {
-                  ...(draft.knowledgeConfig || {}),
-                  enabled: next.knowledgeEnabled,
-                  noteIds: next.knowledgeNoteIds,
-                },
-              });
-            }}
-            extra={
-              <Button
-                size="small"
-                type="primary"
-                icon={<BookOutlined />}
-                loading={kbEnhancing}
-                onClick={() => void runKnowledgeEnhance()}
-              >
-                AI 结合知识库策划
-              </Button>
-            }
-          />
-          <SetupStep
+        <SetupStep
           draft={draft}
           patch={patch}
           isModelRetouch={isModelRetouch}
@@ -1755,7 +1911,6 @@ export function DetailStudio({
           onError={(msg) => message.error(msg)}
           onSuccess={(msg) => message.success(msg)}
         />
-        </>
       )}
 
       {step !== "setup" && qaResult && (
@@ -1806,6 +1961,8 @@ export function DetailStudio({
           loadEditorialPack={loadEditorialPack}
           qaResult={qaResult}
           qaOnlyIssues={qaOnlyIssues}
+          anchorModalOpen={anchorModalOpen}
+          setAnchorModalOpen={setAnchorModalOpen}
           localFolderConnected={Boolean(localFolder)}
           localComposedPreviews={localComposedPreviews}
           replaceModuleImage={replaceModuleImage}
@@ -1815,7 +1972,8 @@ export function DetailStudio({
         />
       )}
 
-      <LibraryModals
+      {(libraryOpen || syncVaultOpen) && (
+        <LibraryModals
         libraryOpen={libraryOpen}
         setLibraryOpen={setLibraryOpen}
         libraryTab={libraryTab}
@@ -1851,6 +2009,7 @@ export function DetailStudio({
         syncVaultBusy={syncVaultBusy}
         submitSyncToVault={submitSyncToVault}
       />
+      )}
 
       <Modal
         open={batchModalOpen}

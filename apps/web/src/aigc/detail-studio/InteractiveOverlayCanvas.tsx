@@ -5,7 +5,7 @@
  * - 单击选中、拖拽移动、右侧手柄调宽、双击就地改字、删除（原位自动羽化擦除）
  * - 支持「框选局部改字」模式：在任意区域拖出矩形，通过离屏 canvas 采样四周背景中位色自动无痕擦除
  */
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { CloseOutlined, UndoOutlined } from "@ant-design/icons";
 import { assetUrl, type Item } from "../api";
 import {
@@ -102,7 +102,7 @@ function sampleEraseBgFromImg(
   }
 }
 
-export function InteractiveOverlayCanvas({
+export const InteractiveOverlayCanvas = memo(function InteractiveOverlayCanvas({
   module,
   baseImageUrl,
   theme,
@@ -123,17 +123,22 @@ export function InteractiveOverlayCanvas({
   const [draftText, setDraftText] = useState("");
   const [showCenterGuide, setShowCenterGuide] = useState(false);
   const [marqueeRect, setMarqueeRect] = useState<DetailOverlayOrigBox | null>(null);
+  // 拖拽/调宽期间使用组件内部瞬时状态实现 60fps 局部重绘，松手后再一次性提交父级
+  const [liveElements, setLiveElements] = useState<DetailOverlayElement[] | null>(null);
 
   // 绝不凭空叠默认文字：仅渲染图中已识别或用户框选/保留的 elements
-  const elements: DetailOverlayElement[] = Array.isArray(module.overlay?.elements)
+  const propElements: DetailOverlayElement[] = Array.isArray(module.overlay?.elements)
     ? module.overlay.elements
     : [];
+  const elements = liveElements ?? propElements;
   const tokens =
     DETAIL_OVERLAY_THEME_TOKENS[theme] ||
     DETAIL_OVERLAY_THEME_TOKENS.morandi_orient;
   const scale = stageWidth / 1200;
 
+  // 仅在当前选中屏挂载 ResizeObserver，避免长图多屏同时监听带来布局开销
   useEffect(() => {
+    if (!isSelectedModule) return;
     const node = stageRef.current;
     if (!node) return;
     const update = () => {
@@ -145,7 +150,7 @@ export function InteractiveOverlayCanvas({
     const ro = new ResizeObserver(update);
     ro.observe(node);
     return () => ro.disconnect();
-  }, []);
+  }, [isSelectedModule]);
 
   useEffect(() => {
     if (!isSelectedModule && editingId) setEditingId("");
@@ -284,7 +289,7 @@ export function InteractiveOverlayCanvas({
     });
     drag.latest = next;
     setShowCenterGuide(snappedCenter);
-    onChangeElements(next);
+    setLiveElements(next);
   };
 
   const handlePointerUp = (e: React.PointerEvent) => {
@@ -294,8 +299,9 @@ export function InteractiveOverlayCanvas({
     (e.currentTarget as HTMLElement).releasePointerCapture?.(e.pointerId);
     dragRef.current = null;
     setShowCenterGuide(false);
+    setLiveElements(null);
     if (drag.moved) {
-      onCommitChange?.(drag.latest);
+      applyAndCommit(drag.latest);
     }
   };
 
@@ -622,4 +628,4 @@ export function InteractiveOverlayCanvas({
       )}
     </div>
   );
-}
+});

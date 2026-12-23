@@ -4,7 +4,7 @@
  * - 仅默认露出 4 个高频核心输入，实时反馈非遗/天然纤维触发徽章
  * - 右栏 9 大平台快选 + 输出规格 + 实时国标尺码推算与衣长落点预览
  */
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import {
   Button,
   Checkbox,
@@ -33,7 +33,7 @@ import {
 } from "@ant-design/icons";
 import { AssetInput } from "../components";
 import { useClipboardPasteUpload } from "../clipboard-upload";
-import { assetPreviewUrl, assetUrl, studioApi, type Item } from "../api";
+import { assetThumbUrl, assetUrl, studioApi, type Item } from "../api";
 import type { DetailLocalFolderSession } from "../../desktop-client";
 import {
   computeHemlineDrop,
@@ -116,7 +116,7 @@ export interface SetupStepProps {
   onSuccess: (msg: string) => void;
 }
 
-export function SetupStep(props: SetupStepProps) {
+export const SetupStep = memo(function SetupStep(props: SetupStepProps) {
   const {
     draft,
     patch,
@@ -168,8 +168,16 @@ export function SetupStep(props: SetupStepProps) {
     CATEGORY_OPTIONS.find((c) => c.id === productCategory) || CATEGORY_OPTIONS[0];
   const isApparel = activeCategoryMeta.id === "apparel";
 
-  // 实时计算非遗/天然纤维触发结果、衣长落点与国标尺码表
-  const liveTriggers = useMemo(() => evaluateCraftTriggers(draft), [draft]);
+  // 实时计算非遗/天然纤维触发结果、衣长落点与国标尺码表（收敛依赖避免无关重算）
+  const liveTriggers = useMemo(
+    () => evaluateCraftTriggers(draft),
+    [
+      draft.product?.name,
+      draft.product?.material,
+      draft.product?.category,
+      draft.product?.sellingPoints,
+    ],
+  );
   const liveHemline = useMemo(() => computeHemlineDrop(personFit), [personFit]);
   const liveSizeChart = useMemo(() => inferSizeChart(personFit), [personFit]);
 
@@ -310,97 +318,9 @@ export function SetupStep(props: SetupStepProps) {
 
   return (
     <>
-      {/* 顶部极简快捷工具条 */}
-      <div className="dst-quick-bar">
-        <div className="dst-archive-bar" style={{ marginBottom: 0, flex: 1, minWidth: 260 }}>
-          <Input
-            value={archiveQuery}
-            prefix={<SearchOutlined />}
-            placeholder="输入款号或品名从商品档案一键回填"
-            allowClear
-            onChange={(e) => setArchiveQuery(e.target.value)}
-            onPressEnter={() => void searchArchive()}
-          />
-          <Button loading={archiveLoading} onClick={() => void searchArchive()}>
-            搜索款号
-          </Button>
-        </div>
-        <Space size={8} wrap>
-          {defaultPreset && (
-            <Tooltip title={`保存于 ${new Date(defaultPreset.savedAt).toLocaleDateString()} · 含 ${defaultPreset.counts.brand} 品牌 / ${defaultPreset.counts.person} 模特 / ${defaultPreset.counts.scene} 场景`}>
-              <Button
-                type="dashed"
-                loading={busy === "apply-preset"}
-                onClick={() => void applyDefaultPreset()}
-              >
-                套用我的默认预设
-              </Button>
-            </Tooltip>
-          )}
-          <Button
-            loading={busy === "save-preset"}
-            onClick={() => void saveDefaultPreset()}
-          >
-            存为默认预设
-          </Button>
-          <Button onClick={openBatchModal}>
-            批量建多款
-          </Button>
-          <Button icon={<ExperimentOutlined />} onClick={applyDemo}>
-            载入序缇香云纱示例
-          </Button>
-          {localStudioSupported && (
-            localFolder ? (
-              <Button size="small" icon={<FolderOpenOutlined />} onClick={() => void pickLocalFolder()}>
-                {localFolder.folderName}（{totalLocalBoundCount} 图）
-              </Button>
-            ) : (
-              <Button icon={<FolderOpenOutlined />} loading={busy === "local-open"} onClick={() => void pickLocalFolder()}>
-                本机文件夹（0 上传）
-              </Button>
-            )
-          )}
-        </Space>
-      </div>
-
-      {archiveResults.length > 0 && (
-        <div className="dst-archive-list">
-          {archiveResults.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              className="dst-archive-item"
-              disabled={Boolean(busy)}
-              onClick={() => void importProduct(item.id)}
-            >
-              {item.images?.[0]?.url && <img src={item.images[0].url} alt={item.styleNo} />}
-              <div className="dst-archive-meta">
-                <strong>{item.styleNo}</strong>
-                <small>{item.name || item.material || "点击一键导入"}</small>
-              </div>
-            </button>
-          ))}
-        </div>
-      )}
-
-      {localFolder && (
-        <div className="dst-local-bar is-connected">
-          <div className="dst-local-bar-info">
-            <span className="dst-local-badge">本机直连 · 0 上传</span>
-            <strong>{localFolder.folderName}</strong>
-            <span>已索引 {localFolder.total} 张原图（已关联 {totalLocalBoundCount} 张）</span>
-          </div>
-          <Space size={6}>
-            <Button size="small" onClick={() => void pickLocalFolder()}>重选目录</Button>
-            <Button size="small" onClick={() => void disconnectLocalFolder()}>断开</Button>
-          </Space>
-        </div>
-      )}
-
-      {/* P2 顶层 6 大全品类选择器：切换联动视角标签、默认美学与规格表 */}
-      <div className="dst-category-bar" role="radiogroup" aria-label="商品类目">
-        <span className="dst-category-label">商品类目</span>
-        <div className="dst-style-chips">
+      {/* 合并类目切换与款号搜索为单一紧凑工具条（预设/批量/示例/本机目录已收拢至顶栏「更多」） */}
+      <div className="dst-setup-subbar">
+        <div className="dst-style-chips" role="radiogroup" aria-label="商品类目">
           {CATEGORY_OPTIONS.map((cat) => {
             const active = activeCategoryMeta.id === cat.id;
             return (
@@ -423,7 +343,73 @@ export function SetupStep(props: SetupStepProps) {
             );
           })}
         </div>
+
+        <div className="dst-setup-subbar-right">
+          {defaultPreset && !draft.product?.name && (
+            <Tooltip title={`保存于 ${new Date(defaultPreset.savedAt).toLocaleDateString()} · 含 ${defaultPreset.counts.brand} 品牌 / ${defaultPreset.counts.person} 模特 / ${defaultPreset.counts.scene} 场景`}>
+              <Button
+                size="small"
+                type="dashed"
+                loading={busy === "apply-preset"}
+                onClick={() => void applyDefaultPreset()}
+              >
+                套用预设
+              </Button>
+            </Tooltip>
+          )}
+          <Space.Compact size="small">
+            <Input
+              value={archiveQuery}
+              prefix={<SearchOutlined />}
+              placeholder="搜索款号一键回填"
+              allowClear
+              style={{ width: 200 }}
+              onChange={(e) => setArchiveQuery(e.target.value)}
+              onPressEnter={() => void searchArchive()}
+            />
+            <Button
+              loading={archiveLoading}
+              icon={<SearchOutlined />}
+              aria-label="搜索款号"
+              onClick={() => void searchArchive()}
+            />
+          </Space.Compact>
+        </div>
       </div>
+
+      {archiveResults.length > 0 && (
+        <div className="dst-archive-list">
+          {archiveResults.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className="dst-archive-item"
+              disabled={Boolean(busy)}
+              onClick={() => void importProduct(item.id)}
+            >
+              {item.images?.[0]?.url && <img src={item.images[0].url} alt={item.styleNo} loading="lazy" decoding="async" />}
+              <div className="dst-archive-meta">
+                <strong>{item.styleNo}</strong>
+                <small>{item.name || item.material || "点击一键导入"}</small>
+              </div>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {localFolder && (
+        <div className="dst-local-bar is-connected">
+          <div className="dst-local-bar-info">
+            <span className="dst-local-badge">本机直连 · 0 上传</span>
+            <strong>{localFolder.folderName}</strong>
+            <span>已索引 {localFolder.total} 张原图（已关联 {totalLocalBoundCount} 张）</span>
+          </div>
+          <Space size={6}>
+            <Button size="small" onClick={() => void pickLocalFolder()}>重选目录</Button>
+            <Button size="small" onClick={() => void disconnectLocalFolder()}>断开</Button>
+          </Space>
+        </div>
+      )}
 
       <div className="dst-setup-grid">
         {/* 左栏：素材映射 [图A]~[图D] + 4 个核心必填项 */}
@@ -542,16 +528,19 @@ export function SetupStep(props: SetupStepProps) {
                             <button
                               type="button"
                               className="dst-flatlay-slot-btn"
+                              title={meta?.name || "点击切换视角"}
                               onClick={() => cycleLocalFlatlaySlot(slot.key, fid)}
                             >
-                              {slot.shortLabel} · {meta?.name || "原片"}
+                              {slot.shortLabel}
                             </button>
-                            <Button
-                              type="text"
-                              size="small"
-                              icon={<DeleteOutlined />}
+                            <button
+                              type="button"
+                              className="dst-flatlay-del"
+                              aria-label="删除"
                               onClick={() => removeLocalFlatlayItem(slot.key, fid)}
-                            />
+                            >
+                              <DeleteOutlined />
+                            </button>
                           </div>
                         );
                       }),
@@ -559,7 +548,7 @@ export function SetupStep(props: SetupStepProps) {
                     {flatlayItems.map((item) => (
                       <div key={`${item.slot}-${item.id}`} className="dst-flatlay-chip">
                         <a href={assetUrl(item.id)} target="_blank" rel="noreferrer">
-                          <img src={assetPreviewUrl(item.id)} alt={item.slotLabel} />
+                          <img src={assetThumbUrl(item.id)} alt={item.slotLabel} loading="lazy" decoding="async" />
                         </a>
                         <Tooltip title="点击切换视角（正面 / 背面 / 侧面 / 细节）">
                           <button
@@ -570,12 +559,14 @@ export function SetupStep(props: SetupStepProps) {
                             {item.slotLabel}
                           </button>
                         </Tooltip>
-                        <Button
-                          type="text"
-                          size="small"
-                          icon={<DeleteOutlined />}
+                        <button
+                          type="button"
+                          className="dst-flatlay-del"
+                          aria-label="删除"
                           onClick={() => removeFlatlayAsset(item.slot, item.id)}
-                        />
+                        >
+                          <DeleteOutlined />
+                        </button>
                       </div>
                     ))}
                   </div>
@@ -585,23 +576,20 @@ export function SetupStep(props: SetupStepProps) {
                   multiple
                   accept=".jpg,.jpeg,.png,.webp"
                   showUploadList={false}
-                  style={{ padding: "8px 0", background: "rgba(255,255,255,0.02)", borderColor: "var(--app-glass-border-strong)" }}
+                  style={{ padding: "4px 0", background: "rgba(255,255,255,0.02)", borderColor: "var(--app-glass-border-strong)" }}
                   beforeUpload={(file) => {
                     void uploadFlatlayFiles([file], false);
                     return false;
                   }}
                 >
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 10 }}>
-                    <UploadOutlined style={{ fontSize: 16, color: "var(--app-accent)" }} />
-                    <span style={{ fontSize: 13 }}>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 8 }}>
+                    <UploadOutlined style={{ fontSize: 14, color: "var(--app-accent)" }} />
+                    <span style={{ fontSize: 12.5 }}>
                       {flatlayUploading > 0
                         ? `正在上传 ${flatlayUploading} 张…`
-                        : `拖拽、点击或 Ctrl+V 粘贴上传「${activeSlotMeta.shortLabel}」实拍图（支持多选）`}
+                        : `拖拽、点击或 Ctrl+V 粘贴上传「${activeSlotMeta.shortLabel}」实拍图（点击角标切视角）`}
                     </span>
                   </div>
-                  <small style={{ display: "block", marginTop: 4, opacity: 0.65 }}>
-                    点击图片角标可切换 正面 / 背面 / 侧面 / 细节 · 单个 ≤ 20 MB · 支持复制粘贴上传
-                  </small>
                 </Upload.Dragger>
               </div>
             ) : (
@@ -1401,4 +1389,4 @@ export function SetupStep(props: SetupStepProps) {
       </div>
     </>
   );
-}
+});
