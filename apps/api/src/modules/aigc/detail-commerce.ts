@@ -1061,7 +1061,139 @@ function contrastTextColorForBg(hex: string): string {
   return luma < 140 ? "#F8FAFC" : "#24211E";
 }
 
-/** 构造用户自定义可视化元素叠加 SVG（支持原图识别元素无痕原位擦除 + 新坐标矢量重绘）。 */
+/** 一维滑动均值平滑，过滤采样环中的孤立细线或杂色并保留平滑光影梯度。 */
+function smoothChannelCurve(values: number[], radius: number): number[] {
+  const n = values.length;
+  if (n <= 2 || radius <= 0) return values;
+  const out = new Array<number>(n);
+  for (let i = 0; i < n; i++) {
+    let sum = 0;
+    let count = 0;
+    const lo = Math.max(0, i - radius);
+    const hi = Math.min(n - 1, i + radius);
+    for (let j = lo; j <= hi; j++) {
+      sum += values[j];
+      count++;
+    }
+    out[i] = count ? sum / count : values[i];
+  }
+  return out;
+}
+
+/** 基于四边外环 RGB 中位数平滑曲线的双线性插值（Coons Patch + smoothstep 边缘羽化）生成无痕修补 RGBA 缓冲。 */
+function buildCoonsPatchRgba(
+  rawRgb: Buffer,
+  width: number,
+  height: number,
+  channels: number,
+  box: { x: number; y: number; width: number; height: number },
+): { rgba: Buffer; left: number; top: number; width: number; height: number } | null {
+  const padX = Math.max(3, Math.round(0.005 * width));
+  const padY = Math.max(2, Math.round(0.003 * height));
+  const x0 = Math.max(0, Math.min(width - 2, Math.round((Number(box.x || 0) / 100) * width) - padX));
+  const y0 = Math.max(0, Math.min(height - 2, Math.round((Number(box.y || 0) / 100) * height) - padY));
+  const x1 = Math.max(x0 + 1, Math.min(width - 1, Math.round(((Number(box.x || 0) + Number(box.width || 20)) / 100) * width) + padX));
+  const y1 = Math.max(y0 + 1, Math.min(height - 1, Math.round(((Number(box.y || 0) + Number(box.height || 6)) / 100) * height) + padY));
+  const pw = x1 - x0 + 1;
+  const ph = y1 - y0 + 1;
+  if (pw < 2 || ph < 2) return null;
+
+  const ring = Math.max(4, Math.min(10, Math.round(Math.min(width, height) * 0.012)));
+  const readMedian = (cx0: number, cy0: number, cx1: number, cy1: number): [number, number, number] | null => {
+    const rs: number[] = [];
+    const gs: number[] = [];
+    const bs: number[] = [];
+    const sx0 = Math.max(0, cx0);
+    const sy0 = Math.max(0, cy0);
+    const sx1 = Math.min(width - 1, cx1);
+    const sy1 = Math.min(height - 1, cy1);
+    for (let py = sy0; py <= sy1; py++) {
+      for (let px = sx0; px <= sx1; px++) {
+        const idx = (py * width + px) * channels;
+        rs.push(rawRgb[idx]);
+        gs.push(rawRgb[idx + 1]);
+        bs.push(rawRgb[idx + 2]);
+      }
+    }
+    if (!rs.length) return null;
+    return [medianChannel(rs, 240), medianChannel(gs, 238), medianChannel(bs, 234)];
+  };
+
+  const topRaw: Array<[number, number, number] | null> = new Array(pw).fill(null);
+  const botRaw: Array<[number, number, number] | null> = new Array(pw).fill(null);
+  const leftRaw: Array<[number, number, number] | null> = new Array(ph).fill(null);
+  const rightRaw: Array<[number, number, number] | null> = new Array(ph).fill(null);
+  for (let ix = 0; ix < pw; ix++) {
+    const px = x0 + ix;
+    topRaw[ix] = readMedian(px - 2, y0 - ring, px + 2, y0 - 2);
+    botRaw[ix] = readMedian(px - 2, y1 + 1, px + 2, y1 + ring);
+  }
+  for (let iy = 0; iy < ph; iy++) {
+    const py = y0 + iy;
+    leftRaw[iy] = readMedian(x0 - ring, py - 2, x0 - 2, py + 2);
+    rightRaw[iy] = readMedian(x1 + 1, py - 2, x1 + ring, py + 2);
+  }
+
+  const fallback: [number, number, number] = [244, 241, 236];
+  const fillPairs = (
+    primary: Array<[number, number, number] | null>,
+    opposite: Array<[number, number, number] | null>,
+  ): [number[], number[], number[]] => {
+    const len = primary.length;
+    const rArr = new Array<number>(len);
+    const gArr = new Array<number>(len);
+    const bArr = new Array<number>(len);
+    for (let i = 0; i < len; i++) {
+      const c = primary[i] || opposite[i] || fallback;
+      rArr[i] = c[0];
+      gArr[i] = c[1];
+      bArr[i] = c[2];
+    }
+    const rad = Math.max(2, Math.round(len * 0.06));
+    return [smoothChannelCurve(rArr, rad), smoothChannelCurve(gArr, rad), smoothChannelCurve(bArr, rad)];
+  };
+
+  const top = fillPairs(topRaw, botRaw);
+  const bot = fillPairs(botRaw, topRaw);
+  const left = fillPairs(leftRaw, rightRaw);
+  const right = fillPairs(rightRaw, leftRaw);
+
+  const cTL = [0, 1, 2].map((k) => (top[k][0] + left[k][0]) / 2);
+  const cTR = [0, 1, 2].map((k) => (top[k][pw - 1] + right[k][0]) / 2);
+  const cBL = [0, 1, 2].map((k) => (bot[k][0] + left[k][ph - 1]) / 2);
+  const cBR = [0, 1, 2].map((k) => (bot[k][pw - 1] + right[k][ph - 1]) / 2);
+
+  const rgba = Buffer.alloc(pw * ph * 4);
+  const feather = Math.max(3, Math.min(8, Math.floor(Math.min(pw, ph) * 0.16)));
+  for (let iy = 0; iy < ph; iy++) {
+    const v = ph > 1 ? iy / (ph - 1) : 0;
+    const invV = 1 - v;
+    for (let ix = 0; ix < pw; ix++) {
+      const u = pw > 1 ? ix / (pw - 1) : 0;
+      const invU = 1 - u;
+      const oIdx = (iy * pw + ix) * 4;
+      for (let k = 0; k < 3; k++) {
+        const val =
+          invV * top[k][ix] +
+          v * bot[k][ix] +
+          invU * left[k][iy] +
+          u * right[k][iy] -
+          (invU * invV * cTL[k] + u * invV * cTR[k] + invU * v * cBL[k] + u * v * cBR[k]);
+        rgba[oIdx + k] = Math.max(0, Math.min(255, Math.round(val)));
+      }
+      const d = Math.min(ix, pw - 1 - ix, iy, ph - 1 - iy);
+      if (d < feather) {
+        const t = (d + 1) / (feather + 1);
+        rgba[oIdx + 3] = Math.round(255 * t * t * (3 - 2 * t));
+      } else {
+        rgba[oIdx + 3] = 255;
+      }
+    }
+  }
+  return { rgba, left: x0, top: y0, width: pw, height: ph };
+}
+
+/** 构造用户自定义可视化元素叠加 SVG（支持原图识别元素自定义纯色擦除 + 新坐标矢量重绘）。 */
 function buildCustomElementsOverlaySvg(params: {
   width: number;
   height: number;
@@ -1076,12 +1208,12 @@ function buildCustomElementsOverlaySvg(params: {
     `<defs><filter id="dst-erase-blur" x="-15%" y="-15%" width="130%" height="130%"><feGaussianBlur stdDeviation="${Math.max(1.2, Math.round(1.8 * scale * 10) / 10)}"/></filter></defs>`,
   ];
 
-  // 第一层：对已改动、隐藏或删除的原图元素，在 origBox 绘制紧贴文字的羽化补丁擦除旧像素（避免误伤相邻装饰线）
+  // 第一层：仅对显式指定纯色 eraseBg 的脏元素绘制羽化补丁（auto 由 Coons Patch 像素合成，transparent 跳过）
   for (const el of elements) {
     if (!el || !el.origBox) continue;
     const shouldErase =
       el.source === "detected" ? isDetectedElementDirty(el) : true;
-    if (!shouldErase || el.eraseBg === "transparent") continue;
+    if (!shouldErase || !el.eraseBg || el.eraseBg === "auto" || el.eraseBg === "transparent") continue;
     const padX = Math.max(4, Math.round(0.006 * width));
     const padY = Math.max(3, Math.round(0.0035 * height));
     const ex = Math.max(0, Math.round((Number(el.origBox.x || 0) / 100) * width) - padX);
@@ -1218,6 +1350,28 @@ export async function composeDetailModuleImage(params: {
   if (Array.isArray(module.overlay?.elements)) {
     const composites: OverlayOptions[] = [];
     const customElements = module.overlay.elements;
+    const autoEraseElements = customElements.filter((el) => {
+      if (!el?.origBox) return false;
+      const shouldErase = el.source === "detected" ? isDetectedElementDirty(el) : true;
+      return shouldErase && (!el.eraseBg || el.eraseBg === "auto");
+    });
+    if (baseImage && autoEraseElements.length) {
+      const { data: rawRgb, info } = await base
+        .clone()
+        .removeAlpha()
+        .raw()
+        .toBuffer({ resolveWithObject: true });
+      for (const el of autoEraseElements) {
+        const patch = buildCoonsPatchRgba(rawRgb, info.width, info.height, info.channels, el.origBox!);
+        if (!patch) continue;
+        const patchPng = await sharp(patch.rgba, {
+          raw: { width: patch.width, height: patch.height, channels: 4 },
+        })
+          .png()
+          .toBuffer();
+        composites.push({ input: patchPng, left: patch.left, top: patch.top });
+      }
+    }
     const svg = buildCustomElementsOverlaySvg({
       width,
       height,
@@ -3136,7 +3290,7 @@ export async function handleDetailCommerce(
         const h = clampPct(r.height, 1.2, Math.max(2, 100 - y), 5);
         if (w * h < 2) continue;
         const origBox = { x, y, width: w, height: h };
-        const eraseBg = sampleSurroundingBgColor(sampler, origBox);
+        const sampledBg = sampleSurroundingBgColor(sampler, origBox);
         const estFont = estimateDetectedFontSize({
           text: txt,
           widthPct: w,
@@ -3147,7 +3301,7 @@ export async function handleDetailCommerce(
         const rawColor = String(r.color || "").trim();
         const color = /^#[0-9a-fA-F]{6}$/.test(rawColor)
           ? rawColor.toUpperCase()
-          : contrastTextColorForBg(eraseBg);
+          : contrastTextColorForBg(sampledBg);
         const rawWeight = String(r.fontWeight || "").trim();
         const weight = ["400", "500", "600", "700"].includes(rawWeight)
           ? rawWeight
@@ -3179,7 +3333,7 @@ export async function handleDetailCommerce(
           width: w,
           height: h,
           origBox,
-          eraseBg,
+          eraseBg: "auto",
           modified: false,
           deleted: false,
           fontSize: estFont,

@@ -561,7 +561,8 @@ describe("详情页屏间自定义间距与可视化元素编辑", () => {
         },
       ],
     });
-    expect(saved.modules[0].overlay.elementsVersion).toBe(2);
+    expect(saved.modules[0].overlay.elementsVersion).toBe(OVERLAY_ELEMENTS_SCHEMA_VERSION);
+    expect(OVERLAY_ELEMENTS_SCHEMA_VERSION).toBe(3);
   });
 
   it("saveDetailProject 保留 eraseBg=transparent 且 composeDetailModuleImage 跳过擦除补丁", async () => {
@@ -652,5 +653,120 @@ describe("详情页屏间自定义间距与可视化元素编辑", () => {
     expect(pixel[0]).toBe(0x22);
     expect(pixel[1]).toBe(0x44);
     expect(pixel[2]).toBe(0x66);
+  });
+
+  it("eraseBg=auto 执行四边光影双线性插值无痕修补，且多行标题字号不致尾字掉行", async () => {
+    const storeData: any = { assets: {}, detailProjects: {} };
+    const store = {
+      data: storeData,
+      mutate: async (fn: (d: any) => any) => fn(storeData),
+    };
+    const saved = await saveDetailProject(store, { id: "u1", role: "operator" }, {
+      name: "无痕光影测试",
+      mode: "autonomous",
+      outputTypes: ["detail_page"],
+      assets: { brand: [], person: [], product: [], scene: [], templates: [] },
+      modules: [
+        {
+          id: "DP-01",
+          name: "首屏",
+          type: "hero",
+          enabled: true,
+          overlay: {
+            enabled: true,
+            theme: "morandi_orient",
+            elements: [
+              {
+                id: "det-auto",
+                kind: "text",
+                source: "detected",
+                text: "标题",
+                x: 20,
+                y: 20,
+                width: 40,
+                height: 8,
+                origBox: { x: 20, y: 20, width: 40, height: 8 },
+                eraseBg: "auto",
+                modified: true,
+              },
+            ],
+          },
+        },
+      ],
+    });
+    expect(saved.modules[0].overlay.elements[0].eraseBg).toBe("auto");
+
+    // 构造水平光影渐变底图（左侧 #707070 → 右侧 #E0E0E0）
+    const w = 600;
+    const h = 800;
+    const raw = Buffer.alloc(w * h * 3);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const val = Math.round(0x70 + ((0xe0 - 0x70) * x) / (w - 1));
+        const idx = (y * w + x) * 3;
+        raw[idx] = val;
+        raw[idx + 1] = val;
+        raw[idx + 2] = val;
+      }
+    }
+    const gradBase = await sharp(raw, { raw: { width: w, height: h, channels: 3 } }).png().toBuffer();
+    const rendered = await composeDetailModuleImage({
+      project: {
+        id: "p-coons",
+        ownerId: "u1",
+        name: "Coons无痕修补测试",
+        renderMode: "direct",
+        outputRatios: { detail_page: "3:4" },
+        modules: [],
+      },
+      baseImage: gradBase,
+      module: {
+        id: "DP-01",
+        name: "首屏",
+        type: "hero",
+        overlay: {
+          enabled: true,
+          theme: "morandi_orient",
+          elements: [
+            {
+              id: "det-grad",
+              kind: "text",
+              source: "detected",
+              text: "移除",
+              x: 20,
+              y: 20,
+              width: 50,
+              height: 10,
+              origBox: { x: 20, y: 20, width: 50, height: 10 },
+              eraseBg: "auto",
+              deleted: true,
+              visible: false,
+            },
+          ],
+        },
+      },
+    });
+    const outRaw = await sharp(rendered.buffer).removeAlpha().extract({ left: 0, top: 400, width: 1200, height: 1 }).raw().toBuffer();
+    const lVal = outRaw[260 * 3];
+    const mVal = outRaw[540 * 3];
+    const rVal = outRaw[820 * 3];
+    const expAt = (x: number) => 0x70 + ((0xe0 - 0x70) * x) / 1199;
+    expect(lVal).toBeLessThan(mVal);
+    expect(mVal).toBeLessThan(rVal);
+    expect(Math.abs(lVal - expAt(260))).toBeLessThan(10);
+    expect(Math.abs(mVal - expAt(540))).toBeLessThan(10);
+    expect(Math.abs(rVal - expAt(820))).toBeLessThan(10);
+
+    // 验证多行标题字号不会超出宽度导致最后一个字孤单掉行
+    const boxWidthPct = 42;
+    const multiSize = estimateDetectedFontSize({
+      text: "暮色葡萄紫，\n织就冬日东方暖意",
+      widthPct: boxWidthPct,
+      heightPct: 10,
+      imageWidth: 1200,
+      imageHeight: 1600,
+    });
+    const boxPxW = (boxWidthPct / 100) * 1200;
+    expect(8 * multiSize).toBeLessThanOrEqual(boxPxW);
   });
 });

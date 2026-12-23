@@ -458,15 +458,121 @@ def parse_color_rgba(raw: str | None, fallback: tuple[int, int, int, int]) -> tu
     return fallback
 
 
+def _smooth_curve(values: list[float], radius: int) -> list[float]:
+    n = len(values)
+    if n <= 2 or radius <= 0:
+        return values
+    out = []
+    for i in range(n):
+        lo = max(0, i - radius)
+        hi = min(n - 1, i + radius)
+        seg = values[lo : hi + 1]
+        out.append(sum(seg) / len(seg))
+    return out
+
+
+def _build_coons_patch(canvas_rgb: Image.Image, orig_box: dict) -> tuple[Image.Image, int, int] | None:
+    """基于四边外环 RGB 中位数平滑曲线的双线性插值（Coons Patch + smoothstep 羽化）生成无痕修补补丁。"""
+    width, height = canvas_rgb.size
+    pixels = canvas_rgb.load()
+    pad_x = max(3, round(0.005 * width))
+    pad_y = max(2, round(0.003 * height))
+    x0 = max(0, min(width - 2, round((float(orig_box.get("x") or 0) / 100.0) * width) - pad_x))
+    y0 = max(0, min(height - 2, round((float(orig_box.get("y") or 0) / 100.0) * height) - pad_y))
+    x1 = max(x0 + 1, min(width - 1, round(((float(orig_box.get("x") or 0) + float(orig_box.get("width") or 20)) / 100.0) * width) + pad_x))
+    y1 = max(y0 + 1, min(height - 1, round(((float(orig_box.get("y") or 0) + float(orig_box.get("height") or 6)) / 100.0) * height) + pad_y))
+    pw = x1 - x0 + 1
+    ph = y1 - y0 + 1
+    if pw < 2 or ph < 2:
+        return None
+
+    ring = max(4, min(10, round(min(width, height) * 0.012)))
+
+    def read_median(cx0: int, cy0: int, cx1: int, cy1: int):
+        rs, gs, bs = [], [], []
+        sx0, sy0 = max(0, cx0), max(0, cy0)
+        sx1, sy1 = min(width - 1, cx1), min(height - 1, cy1)
+        for py in range(sy0, sy1 + 1):
+            for px in range(sx0, sx1 + 1):
+                r, g, b = pixels[px, py]
+                rs.append(r)
+                gs.append(g)
+                bs.append(b)
+        if not rs:
+            return None
+        rs.sort()
+        gs.sort()
+        bs.sort()
+        mid = len(rs) // 2
+        return (float(rs[mid]), float(gs[mid]), float(bs[mid]))
+
+    top_raw = [read_median(x0 + ix - 2, y0 - ring, x0 + ix + 2, y0 - 2) for ix in range(pw)]
+    bot_raw = [read_median(x0 + ix - 2, y1 + 1, x0 + ix + 2, y1 + ring) for ix in range(pw)]
+    left_raw = [read_median(x0 - ring, y0 + iy - 2, x0 - 2, y0 + iy + 2) for iy in range(ph)]
+    right_raw = [read_median(x1 + 1, y0 + iy - 2, x1 + ring, y0 + iy + 2) for iy in range(ph)]
+
+    fb = (244.0, 241.0, 236.0)
+
+    def fill_pairs(primary, opposite):
+        ln = len(primary)
+        ra, ga, ba = [], [], []
+        for i in range(ln):
+            c = primary[i] if primary[i] is not None else (opposite[i] if opposite[i] is not None else fb)
+            ra.append(c[0])
+            ga.append(c[1])
+            ba.append(c[2])
+        rad = max(2, round(ln * 0.06))
+        return (_smooth_curve(ra, rad), _smooth_curve(ga, rad), _smooth_curve(ba, rad))
+
+    top = fill_pairs(top_raw, bot_raw)
+    bot = fill_pairs(bot_raw, top_raw)
+    left = fill_pairs(left_raw, right_raw)
+    right = fill_pairs(right_raw, left_raw)
+
+    c_tl = [(top[k][0] + left[k][0]) / 2.0 for k in range(3)]
+    c_tr = [(top[k][pw - 1] + right[k][0]) / 2.0 for k in range(3)]
+    c_bl = [(bot[k][0] + left[k][ph - 1]) / 2.0 for k in range(3)]
+    c_br = [(bot[k][pw - 1] + right[k][ph - 1]) / 2.0 for k in range(3)]
+
+    patch = Image.new("RGBA", (pw, ph), (0, 0, 0, 0))
+    out_px = patch.load()
+    feather = max(3, min(8, min(pw, ph) * 16 // 100))
+    for iy in range(ph):
+        v = iy / (ph - 1) if ph > 1 else 0.0
+        inv_v = 1.0 - v
+        for ix in range(pw):
+            u = ix / (pw - 1) if pw > 1 else 0.0
+            inv_u = 1.0 - u
+            rgb = []
+            for k in range(3):
+                val = (
+                    inv_v * top[k][ix]
+                    + v * bot[k][ix]
+                    + inv_u * left[k][iy]
+                    + u * right[k][iy]
+                    - (inv_u * inv_v * c_tl[k] + u * inv_v * c_tr[k] + inv_u * v * c_bl[k] + u * v * c_br[k])
+                )
+                rgb.append(max(0, min(255, round(val))))
+            d = min(ix, pw - 1 - ix, iy, ph - 1 - iy)
+            if d < feather:
+                t = (d + 1) / (feather + 1)
+                a = round(255 * t * t * (3 - 2 * t))
+            else:
+                a = 255
+            out_px[ix, iy] = (rgb[0], rgb[1], rgb[2], a)
+    return patch, x0, y0
+
+
 def draw_custom_elements(canvas: Image.Image, t: dict, elements: list) -> Image.Image:
-    """按用户自定义百分比坐标绘制元素，支持原图识别元素的无痕原位擦除与原图像素保留。"""
+    """按用户自定义百分比坐标绘制元素，支持四边光影无痕修补（auto）与自定义纯色擦除。"""
     width, height = canvas.size
     scale = width / 1200.0
+    canvas_rgb = canvas.convert("RGB")
     erase_layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     erase_draw = ImageDraw.Draw(erase_layer, "RGBA")
     has_erase = False
 
-    # 第一层：对已改动/隐藏/删除的 origBox 元素绘制羽化背景补丁擦除原图旧像素
+    # 第一层：对已改动/隐藏/删除的 origBox 元素执行光影无痕修补（auto）或纯色羽化补丁
     for el in elements:
         if not isinstance(el, dict):
             continue
@@ -475,8 +581,15 @@ def draw_custom_elements(canvas: Image.Image, t: dict, elements: list) -> Image.
             continue
         is_detected = el.get("source") == "detected"
         is_dirty = bool(el.get("deleted") or el.get("visible") is False or el.get("modified")) if is_detected else True
-        if not is_dirty or str(el.get("eraseBg") or "").strip().lower() == "transparent":
+        raw_erase = str(el.get("eraseBg") or "").strip().lower()
+        if not is_dirty or raw_erase == "transparent":
             continue
+        if not raw_erase or raw_erase == "auto":
+            built = _build_coons_patch(canvas_rgb, orig_box)
+            if built is not None:
+                patch_img, px0, py0 = built
+                canvas.alpha_composite(patch_img, dest=(px0, py0))
+                continue
         pad_x = max(4, round(0.006 * width))
         pad_y = max(3, round(0.0035 * height))
         ex = max(0, round((float(orig_box.get("x") or 0) / 100.0) * width) - pad_x)

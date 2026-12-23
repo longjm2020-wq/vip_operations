@@ -2144,7 +2144,8 @@
   color: var(--app-text);
 }
 
-.dst-erase-none-btn.is-active {
+.dst-erase-none-btn.is-active,
+.dst-erase-auto-btn.is-active {
   border-color: var(--app-accent);
   background: var(--app-accent-soft);
   color: var(--app-text);
@@ -2434,6 +2435,12 @@
   border-radius: 4px;
   pointer-events: none;
   z-index: 2;
+}
+
+.dst-overlay-erase-patch.is-seamless {
+  border-radius: 0;
+  display: block;
+  object-fit: fill;
 }
 
 .dst-overlay-pristine-hit {

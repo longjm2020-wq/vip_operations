@@ -277,7 +277,7 @@ export function resolveModuleOverlayElements(mod, project, themeOverride) {
 /**
  * 元素识别缓存与字体排版算法版本号（递增后前端对无脏编辑的旧缓存自动静默升级）。
  */
-export const OVERLAY_ELEMENTS_SCHEMA_VERSION = 2;
+export const OVERLAY_ELEMENTS_SCHEMA_VERSION = 3;
 
 /**
  * 前后端同源的中文字体栈（无衬线黑体 / 衬线宋体），确保预览与导出字体观感一致。
@@ -323,11 +323,8 @@ export function estimateDetectedFontSize({ text, widthPct, heightPct, imageWidth
   const boxPxH = (Math.max(1, Number(heightPct) || 4) / 100) * normH;
   const byHeight =
     lineCount === 1 ? boxPxH / 1.12 : boxPxH / (lineCount * 1.35 - 0.25);
-  const byWidth = (boxPxW / maxUnits) * 0.94;
-  const raw =
-    lineCount === 1 && maxUnits >= 2.5
-      ? Math.min(byHeight, byWidth)
-      : Math.min(byHeight, byWidth * 1.05);
+  const byWidth = (boxPxW / maxUnits) * 0.92;
+  const raw = Math.min(byHeight, byWidth);
   return Math.round(Math.max(14, Math.min(96, raw)));
 }
 
@@ -354,7 +351,7 @@ export function fitElementBoxForText(el, nextText) {
   }
   const textPx = maxUnits * fontSize + Math.max(0, maxUnits - 1) * letterSpacing;
   const extraPx = el?.kind === "badge" ? fontSize * 2.0 : 12;
-  const neededW = ((textPx * 1.06 + extraPx) / 1200) * 100;
+  const neededW = ((textPx * 1.10 + extraPx) / 1200) * 100;
   if (neededW <= curW) {
     return { x: round2(curX), width: round2(curW) };
   }
