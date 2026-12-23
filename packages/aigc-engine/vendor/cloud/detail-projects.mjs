@@ -77,6 +77,9 @@ export function detailProjectAssetPaths(project) {
     for (const module of snapshot?.modules || []) {
       if (module?.selectedAssetId) paths.add(module.selectedAssetId);
       for (const ids of Object.values(module.asset_bindings || {})) for (const id of ids) paths.add(id);
+      for (const el of module?.overlay?.elements || []) {
+        if (el?.assetId) paths.add(el.assetId);
+      }
     }
   }
   for (const job of project.jobs || []) { if (job.outputAssetId) paths.add(job.outputAssetId); for (const id of job.unit?.bound_assets || []) paths.add(id); }

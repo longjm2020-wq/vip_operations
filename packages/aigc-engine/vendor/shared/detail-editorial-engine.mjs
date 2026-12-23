@@ -954,6 +954,8 @@ export function buildEditorialPromptUnit({
   truth,
   measurements,
   knowledgeSummary,
+  imageIndexLegend,
+  characterFaceLock,
 }) {
   const cfg = project?.editorialConfig || {};
   const stylePreset = resolveVisualStylePreset(cfg.visualStylePreset);
@@ -1012,6 +1014,13 @@ export function buildEditorialPromptUnit({
           .join("；")}。`
       : "";
 
+  const faceLockActive = Boolean(needsModel && characterFaceLock?.locked);
+  const faceRefTag = `<IMAGE_${characterFaceLock?.faceIndex || 1}>`;
+  const faceLockName = characterFaceLock?.characterName || project?.person?.name || "角色库固定模特";
+  const faceLockDirectiveLine = faceLockActive
+    ? `【角色库人脸强制锁定（最高优先级） | STRICT IDENTITY & FACE LOCK】本画面出镜模特「${faceLockName}」的人脸、五官比例（眉眼、鼻梁、唇形、下颌线）、脸型骨相、发际线与原生气质必须 1:1 严格锁定自 ${faceRefTag}（角色库人脸锁死主锚点）。STRICTLY preserve exact facial identity and bone structure from ${faceRefTag}; zero face-swap, zero face-blending, zero AI beauty distortion. 仅从 ${faceRefTag} 提取人脸与身份特征，严禁借用商品图、场景图或其他参考图中的任何他人脸部。`
+    : "";
+
   const headerLine = `【图片编号与规格】第 ${String(index).padStart(2, "0")} 张 / 共 ${total} 张 | 所属模块：${moduleSection} · ${module.name} | 图像宽高比：${ratio} | 画质：4K 最高画质 | 视觉风格：${styleKeywords}`;
   const compLine = `【画面构图与机位动作】${modeDirective}\n${QUIET_LUXURY_DIRECTIVE}\n${resolveModuleComposition(module, needsModel, role)}${craftTriggerLine ? `\n${craftTriggerLine}` : ""}`;
 
@@ -1031,7 +1040,9 @@ export function buildEditorialPromptUnit({
         ].filter(Boolean)
       : [
           `产品真值：${truth.join("；")}。`,
-          ...roleLegend.filter((line) => (needsModel ? true : !line.startsWith("[图C]"))),
+          ...(Array.isArray(imageIndexLegend) && imageIndexLegend.length
+            ? imageIndexLegend
+            : roleLegend.filter((line) => (needsModel ? true : !line.startsWith("[图C]")))),
           needsModel && project?.person?.name
             ? `固定模特姓名/人设：${project.person.name}${project.person.identityNotes ? `（${project.person.identityNotes}）` : ""}。`
             : "",
@@ -1068,6 +1079,11 @@ export function buildEditorialPromptUnit({
       : `【人像与摄影光影】${photoPreset}\n${PORTRAIT_REALISM_RULES}`;
 
   const modeNeg = [];
+  if (faceLockActive) {
+    modeNeg.push(
+      `严禁换脸、改脸、融合脸、平均脸、网红脸、AI假脸；严禁改变 ${faceRefTag} 角色库人脸五官比例或脸型骨相；严禁借用商品图、场景图或其他参考图中的他人脸部。`,
+    );
+  }
   if (isSpecSheet) {
     modeNeg.push("严禁在尺码表或规格参数页出现真人模特、全身人像、包袋配饰或杂乱室内实景。");
   } else if (productionMode === "model_retouch") {
@@ -1090,6 +1106,7 @@ export function buildEditorialPromptUnit({
 
   const positiveSections = [
     headerLine,
+    faceLockDirectiveLine,
     compLine,
     anchorLine,
     typoLine,

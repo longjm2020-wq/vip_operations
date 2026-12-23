@@ -137,39 +137,89 @@ export async function loadDigitalHumanCharactersByIds(
   return list.map(characterView);
 }
 
+/** 全项目角色库人脸锁定通用负面红线（统一事实源） */
+export const CHARACTER_FACE_LOCK_NEGATIVES =
+  "严禁换脸、改脸、融合脸、平均脸、网红脸、AI假脸、改变五官比例或脸型骨相；严禁借用商品图、场景图或其他参考图中的人脸替代角色库人脸。";
+
+/**
+ * 生成角色库人脸强制锁定指令（中英双语硬约束），
+ * 明确指定面部特写参考图编号作为最高优先级身份基准。
+ */
+export function buildCharacterFaceLockDirective(params: {
+  name?: string;
+  persona?: string;
+  faceRefLabel?: string;
+  extraRefLabels?: readonly string[];
+  angle?: WorkflowCharacterAngle;
+  firstFrameOnly?: boolean;
+}): string {
+  const nameText = params.name?.trim() ? `「${params.name.trim()}」` : "该角色";
+  const faceLabel = params.faceRefLabel || "<IMAGE_1>";
+  const personaText = params.persona?.trim()
+    ? `角色特征参考：${params.persona.trim()}。`
+    : "";
+  if (params.firstFrameOnly) {
+    return [
+      `【角色库人脸强制锁定（最高优先级） | STRICT IDENTITY & FACE LOCK】`,
+      `本镜头出镜人物${nameText}必须 100% 沿用并锁死已生成首帧中的真实面部五官、眉眼鼻唇比例、脸型骨相、发际线与原生气质；${personaText}`,
+      `严禁在动态运动、转身或光影变化中发生换脸、五官漂移、平均脸或脸部崩坏。`,
+    ]
+      .filter(Boolean)
+      .join(" ");
+  }
+  const extraHint =
+    params.extraRefLabels && params.extraRefLabels.length > 0
+      ? `辅助同人参考视图（${params.extraRefLabels.join("、")}）仅用于补充该角色的发型、侧背轮廓与身材比例；`
+      : "";
+  return [
+    `【角色库人脸强制锁定（最高优先级） | STRICT IDENTITY & FACE LOCK】`,
+    `本画面出镜人物${nameText}的人脸、五官比例（眉眼、鼻梁、唇形、下颌线）、脸型骨相、发际线与原生东方气质必须 1:1 严格锁定自 ${faceLabel}（角色库人脸锁死主锚点）。`,
+    `STRICTLY preserve exact facial identity, bone structure, eyes, nose, lips, and natural skin texture from ${faceLabel}; zero face-swap, zero face-blending, zero beautification distortion.`,
+    extraHint,
+    personaText,
+    `仅从 ${faceLabel} 提取人脸与身份特征，绝不继承原图无关衣物；严禁借用商品图、场景图或其他参考图中的任何他人脸部。`,
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
 /**
  * 按分镜出镜视角智能挑选该数字人角色的最优视图参考组合（面部 + 对应正/背/侧三视图），
- * 保障跨角度、跨场景出镜时面部特征与身形穿搭高度一致。
+ * 无论何种机位视角，只要存在面部特写（faceAssetId），始终强制排在第 0 位作为最高优先级锁脸锚点。
  */
 export function pickCharacterViewAssetIds(
   character: DigitalHumanCharacter,
   angle: WorkflowCharacterAngle = "auto",
 ): string[] {
   const { faceAssetId, frontAssetId, backAssetId, sideAssetId } = character;
-  let ordered: Array<string | undefined>;
+  let angleOrdered: Array<string | undefined>;
   switch (angle) {
     case "back_turn":
-      ordered = [backAssetId, faceAssetId, sideAssetId, frontAssetId];
+      angleOrdered = [backAssetId, sideAssetId, frontAssetId];
       break;
     case "side_profile":
-      ordered = [sideAssetId, faceAssetId, frontAssetId, backAssetId];
+      angleOrdered = [sideAssetId, frontAssetId, backAssetId];
       break;
     case "front_closeup":
-      ordered = [faceAssetId, frontAssetId, sideAssetId];
+      angleOrdered = [frontAssetId, sideAssetId];
       break;
     case "walking_full":
-      ordered = [frontAssetId, faceAssetId, sideAssetId, backAssetId];
+      angleOrdered = [frontAssetId, sideAssetId, backAssetId];
       break;
     case "over_shoulder":
-      ordered = [sideAssetId, backAssetId, faceAssetId, frontAssetId];
+      angleOrdered = [sideAssetId, backAssetId, frontAssetId];
       break;
     case "front_medium":
     case "auto":
     default:
-      ordered = [faceAssetId, frontAssetId, sideAssetId, backAssetId];
+      angleOrdered = [frontAssetId, sideAssetId, backAssetId];
       break;
   }
-  return [...new Set(ordered.filter((id): id is string => Boolean(id)))];
+  return [
+    ...new Set(
+      [faceAssetId, ...angleOrdered].filter((id): id is string => Boolean(id)),
+    ),
+  ];
 }
 
 /** 将出镜视角枚举转换为精准的影视机位与人物朝向提示词 */

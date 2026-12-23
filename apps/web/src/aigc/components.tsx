@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Alert,
   App,
@@ -29,6 +29,7 @@ import {
   stateText,
   type Item,
 } from "./api";
+import { useClipboardPasteUpload } from "./clipboard-upload";
 
 export function AssetInput({
   label,
@@ -57,6 +58,13 @@ export function AssetInput({
 }) {
   const { message } = App.useApp();
   const [uploading, setUploading] = useState(false);
+  const [isHovered, setIsHovered] = useState(false);
+  const [isFocused, setIsFocused] = useState(false);
+  const filesRef = useRef<Item[]>(files);
+  useEffect(() => {
+    filesRef.current = files;
+  }, [files]);
+
   const accept = ["video", "referenceVideo"].includes(kind)
     ? ".mp4,.webm,.mov"
     : kind === "referenceAudio"
@@ -64,8 +72,80 @@ export function AssetInput({
       : ["template", "text"].includes(kind)
         ? ".txt,.json,.md,.csv"
         : ".jpg,.jpeg,.png,.webp";
+
+  /** 统一上传单个或多个文件（点击上传与 Ctrl+V 粘贴复用同一路径，避免闭包丢图）。 */
+  const uploadFiles = async (incoming: File[], fromPaste = false) => {
+    const list = incoming.filter(Boolean);
+    if (!list.length || disabled) return;
+    const valid: File[] = [];
+    for (const file of list) {
+      if (file.size > maximum * 1024 * 1024) {
+        message.error(`文件须小于 ${maximum} MB`);
+        continue;
+      }
+      valid.push(file);
+    }
+    if (!valid.length) return;
+
+    setUploading(true);
+    onUploading?.(true);
+    const uploadedList: Item[] = [];
+    try {
+      const targets = single ? [valid[0]] : valid;
+      for (const file of targets) {
+        const form = new FormData();
+        form.set("file", file);
+        form.set("kind", kind);
+        if (projectId) form.set("projectId", projectId);
+        const uploaded = await studioApi("/assets", "POST", form);
+        uploadedList.push(uploaded);
+      }
+      if (uploadedList.length > 0) {
+        if (single) {
+          const next = [uploadedList[uploadedList.length - 1]];
+          filesRef.current = next;
+          onChange(next);
+        } else {
+          const next = [...filesRef.current, ...uploadedList];
+          filesRef.current = next;
+          onChange(next);
+        }
+        if (fromPaste) {
+          message.success(`已粘贴上传 ${uploadedList.length} 张素材`);
+        }
+      }
+    } catch (e: any) {
+      message.error(e.message);
+    } finally {
+      setUploading(false);
+      onUploading?.(false);
+    }
+  };
+
+  useClipboardPasteUpload({
+    accept,
+    disabled: disabled || uploading,
+    isHovered,
+    isFocused,
+    priority: "normal",
+    onFiles: (pasted) => {
+      void uploadFiles(pasted, true);
+    },
+  });
+
   return (
-    <div className="aigc-asset-input">
+    <div
+      className={`aigc-asset-input${isHovered || isFocused ? " is-paste-ready" : ""}`}
+      tabIndex={0}
+      onMouseEnter={() => setIsHovered(true)}
+      onMouseLeave={() => setIsHovered(false)}
+      onFocus={() => setIsFocused(true)}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setIsFocused(false);
+        }
+      }}
+    >
       {headerExtra ? (
         <div className="aigc-field-head">
           <div className="aigc-field-label">{label}</div>
@@ -101,26 +181,8 @@ export function AssetInput({
         accept={accept}
         showUploadList={false}
         disabled={disabled || uploading}
-        beforeUpload={async (file) => {
-          if (file.size > maximum * 1024 * 1024) {
-            message.error(`文件须小于 ${maximum} MB`);
-            return false;
-          }
-          setUploading(true);
-          onUploading?.(true);
-          try {
-            const form = new FormData();
-            form.set("file", file);
-            form.set("kind", kind);
-            if (projectId) form.set("projectId", projectId);
-            const uploaded = await studioApi("/assets", "POST", form);
-            onChange(single ? [uploaded] : [...files, uploaded]);
-          } catch (e: any) {
-            message.error(e.message);
-          } finally {
-            setUploading(false);
-            onUploading?.(false);
-          }
+        beforeUpload={(file) => {
+          void uploadFiles([file], false);
           return false;
         }}
       >
@@ -133,7 +195,7 @@ export function AssetInput({
         </Button>
       </Upload>
       <small>
-        支持 {accept.replaceAll(".", "")} · 单个文件最多 {maximum} MB
+        支持 {accept.replaceAll(".", "")} · 单个文件最多 {maximum} MB · 支持 Ctrl+V 粘贴上传
       </small>
     </div>
   );

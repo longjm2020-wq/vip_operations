@@ -182,26 +182,40 @@ async function ownedEpisode(
   return row;
 }
 
-function toWorkflowShots(shots: readonly DramaShot[]): WorkflowShot[] {
-  return shots.slice(0, 24).map((shot, idx) => ({
-    id: shot.id,
-    order: idx + 1,
-    title: shot.title || `第 ${idx + 1} 镜`,
-    type: shot.characterId ? "talking_head" : "broll_video",
-    caption: (shot.dialogue || shot.action || "").slice(0, 180),
-    camera: shot.camera || "",
-    action: shot.action || "",
-    props: "",
-    scene: shot.scene || "",
-    characterNames: shot.speaker ? [shot.speaker] : [],
-    ...(shot.characterId ? { characterId: shot.characterId } : {}),
-    durationSec: Math.max(2, Math.min(30, Math.round(shot.durationSec || 4))),
-    storyboardPrompt: [shot.scene, shot.camera, shot.action].filter(Boolean).join("，"),
-    ...(shot.firstFrameAssetId ? { firstFrameAssetId: shot.firstFrameAssetId } : {}),
-    ...(shot.lastFrameAssetId ? { lastFrameAssetId: shot.lastFrameAssetId } : {}),
-    ...(shot.clipAssetId ? { clipAssetId: shot.clipAssetId } : {}),
-    status: "pending",
-  }));
+function toWorkflowShots(
+  shots: readonly DramaShot[],
+  bible?: DramaBible,
+): WorkflowShot[] {
+  const bibleCharMap = new Map<string, string>();
+  for (const ch of bible?.characters || []) {
+    if (ch.name?.trim() && ch.characterId) {
+      bibleCharMap.set(ch.name.trim(), ch.characterId);
+    }
+  }
+  return shots.slice(0, 24).map((shot, idx) => {
+    const resolvedCharId =
+      shot.characterId ||
+      (shot.speaker?.trim() ? bibleCharMap.get(shot.speaker.trim()) : undefined);
+    return {
+      id: shot.id,
+      order: idx + 1,
+      title: shot.title || `第 ${idx + 1} 镜`,
+      type: resolvedCharId ? "talking_head" : "broll_video",
+      caption: (shot.dialogue || shot.action || "").slice(0, 180),
+      camera: shot.camera || "",
+      action: shot.action || "",
+      props: "",
+      scene: shot.scene || "",
+      characterNames: shot.speaker ? [shot.speaker] : [],
+      ...(resolvedCharId ? { characterId: resolvedCharId } : {}),
+      durationSec: Math.max(2, Math.min(30, Math.round(shot.durationSec || 4))),
+      storyboardPrompt: [shot.scene, shot.camera, shot.action].filter(Boolean).join("，"),
+      ...(shot.firstFrameAssetId ? { firstFrameAssetId: shot.firstFrameAssetId } : {}),
+      ...(shot.lastFrameAssetId ? { lastFrameAssetId: shot.lastFrameAssetId } : {}),
+      ...(shot.clipAssetId ? { clipAssetId: shot.clipAssetId } : {}),
+      status: "pending",
+    };
+  });
 }
 
 /**
@@ -300,7 +314,14 @@ export async function createDramaProjectWithEpisodes(
     let wfHref: string | undefined;
     if (i === 0 && input.autoCreateWorkflow && shots.length > 0) {
       wfId = randomUUID();
-      const wfShots = toWorkflowShots(shots);
+      const wfShots = toWorkflowShots(shots, bible);
+      const characterLibraryIds = bible.characters
+        .map((c) => c.characterId)
+        .filter((cid): cid is string => Boolean(cid))
+        .slice(0, 6);
+      const faceLockNote = characterLibraryIds.length
+        ? "全剧严格锁定角色库引用人物面部五官与骨相，跨镜严禁换脸。"
+        : "";
       const assetsConfig = {
         aspectRatio: input.aspectRatio,
         renderQuality: "1080p",
@@ -313,13 +334,10 @@ export async function createDramaProjectWithEpisodes(
             ),
           ),
         ),
-        creativeBrief: `${input.genre}短剧《${input.title}》第${episodeNo}集：${input.visualStyle}。${bible.styleRules || ""}`
+        creativeBrief: `${input.genre}短剧《${input.title}》第${episodeNo}集：${input.visualStyle}。${bible.styleRules || ""}${faceLockNote}`
           .trim()
           .slice(0, 1800),
-        characterLibraryIds: bible.characters
-          .map((c) => c.characterId)
-          .filter((cid): cid is string => Boolean(cid))
-          .slice(0, 6),
+        characterLibraryIds,
       };
       await db.$executeRawUnsafe(
         `INSERT INTO public.commerce_talk_workflows
@@ -1136,8 +1154,15 @@ export async function handleDramaStudio(
       fail("SHOTS_REQUIRED", "请先拆分分镜后再送入智能成片渲染", 400);
     }
     const wfId = randomUUID();
-    const wfShots = toWorkflowShots(shots);
     const bible = normalizeBible(sRow.bible);
+    const wfShots = toWorkflowShots(shots, bible);
+    const characterLibraryIds = bible.characters
+      .map((c) => c.characterId)
+      .filter((id): id is string => Boolean(id))
+      .slice(0, 6);
+    const faceLockNote = characterLibraryIds.length
+      ? "全剧严格锁定角色库引用人物面部五官与骨相，跨镜严禁换脸。"
+      : "";
     const assetsConfig = {
       aspectRatio: String(sRow.aspect_ratio || "9:16"),
       renderQuality: "1080p",
@@ -1145,11 +1170,8 @@ export async function handleDramaStudio(
         5,
         Math.min(300, Math.round(shots.reduce((s, sh) => s + (sh.durationSec || 4), 0))),
       ),
-      creativeBrief: `${sRow.genre}短剧《${sRow.title}》第${epRow.episode_no}集：${sRow.visual_style}。${epRow.continuity_notes || ""} ${bible.styleRules || ""}`.trim().slice(0, 1800),
-      characterLibraryIds: bible.characters
-        .map((c) => c.characterId)
-        .filter((id): id is string => Boolean(id))
-        .slice(0, 6),
+      creativeBrief: `${sRow.genre}短剧《${sRow.title}》第${epRow.episode_no}集：${sRow.visual_style}。${epRow.continuity_notes || ""} ${bible.styleRules || ""} ${faceLockNote}`.trim().slice(0, 1800),
+      characterLibraryIds,
       knowledgeEnabled: bible.knowledgeEnabled ?? true,
       knowledgeNoteIds: bible.knowledgeNoteIds || [],
     };

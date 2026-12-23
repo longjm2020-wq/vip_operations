@@ -3,8 +3,9 @@
  * 对齐 packages/aigc-engine/vendor/shared/detail-editorial-engine.mjs
  */
 import type { Item } from "../api";
+export type { DetailOverlayElement } from "../../../../../packages/aigc-engine/vendor/shared/detail-overlay-layout.mjs";
 
-export type StudioStep = "setup" | "generate" | "compose";
+export type StudioStep = "setup" | "studio";
 export type ProductionMode = "model_retouch" | "flatlay_ai";
 export type FlatlaySlot = "front" | "back" | "side" | "detail";
 export type LibraryTab = "characters" | "scenes" | "knowledge" | "creative" | "groups";

@@ -29,6 +29,7 @@ import {
 } from "../../../../../packages/contracts/src/assistant-employees";
 import { useEmployeeDirectory } from "../../assistant-employees";
 import { studioApi } from "../api";
+import { useClipboardPasteUpload } from "../clipboard-upload";
 import {
   CommerceBailianVoice,
   bailianVoiceModelLabel,
@@ -373,8 +374,10 @@ function CharacterEditorModal({
   const [voiceBusy, setVoiceBusy] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [hoveredSlot, setHoveredSlot] = useState<ViewSlot | null>(null);
+  const [focusedSlot, setFocusedSlot] = useState<ViewSlot | null>(null);
 
-  const handleFilePick = (slot: ViewSlot, file?: File) => {
+  const handleFilePick = (slot: ViewSlot, file?: File, fromPaste = false) => {
     if (!file) return;
     if (file.size > 20 * 1024 * 1024) {
       setError("单张角色视图须小于 20 MB");
@@ -383,7 +386,25 @@ function CharacterEditorModal({
     setError("");
     setPendingFiles((prev) => ({ ...prev, [slot]: file }));
     setPreviewUrls((prev) => ({ ...prev, [slot]: URL.createObjectURL(file) }));
+    if (fromPaste) {
+      const slotLabel = viewSlots.find((item) => item.slot === slot)?.label || slot;
+      message.success(`已粘贴到「${slotLabel}」`);
+    }
   };
+
+  useClipboardPasteUpload({
+    accept: ".jpg,.jpeg,.png,.webp",
+    disabled: saving || (!hoveredSlot && !focusedSlot),
+    isHovered: Boolean(hoveredSlot),
+    isFocused: Boolean(focusedSlot),
+    priority: "normal",
+    onFiles: (files) => {
+      const targetSlot = focusedSlot || hoveredSlot;
+      if (targetSlot && files[0]) {
+        handleFilePick(targetSlot, files[0], true);
+      }
+    },
+  });
 
   const handleSave = async () => {
     if (!name.trim()) {
@@ -474,11 +495,19 @@ function CharacterEditorModal({
 
         <div>
           <div className="wf-char-modal-subtitle">
-            角色形象视图（上传面部特写 + 正面 / 背面 / 侧面三视图，实现跨角度一致出镜）
+            角色形象视图（上传面部特写 + 正面 / 背面 / 侧面三视图，悬停或聚焦槽位可 Ctrl+V 粘贴）
           </div>
           <div className="wf-char-upload-grid">
             {viewSlots.map(({ slot, label, hint }) => (
-              <label key={slot} className="wf-char-upload-slot">
+              <label
+                key={slot}
+                className={`wf-char-upload-slot${hoveredSlot === slot || focusedSlot === slot ? " is-paste-ready" : ""}`}
+                tabIndex={0}
+                onMouseEnter={() => setHoveredSlot(slot)}
+                onMouseLeave={() => setHoveredSlot((prev) => (prev === slot ? null : prev))}
+                onFocus={() => setFocusedSlot(slot)}
+                onBlur={() => setFocusedSlot((prev) => (prev === slot ? null : prev))}
+              >
                 <div className="wf-char-upload-preview">
                   {previewUrls[slot] ? (
                     <img src={previewUrls[slot]} alt={label} />

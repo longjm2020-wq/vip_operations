@@ -585,6 +585,14 @@ button.aigc-project-open:hover { background: var(--app-glass-surface-hover); }
   padding: 16px;
   margin-bottom: 12px;
   min-width: 0;
+  outline: none;
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+}
+.aigc-asset-input:focus-within,
+.aigc-asset-input.is-paste-ready {
+  border-color: var(--app-accent);
+  background: var(--app-accent-soft, rgba(59, 130, 246, 0.06));
+  box-shadow: 0 0 0 1px rgba(59, 130, 246, 0.25);
 }
 .aigc-field-label {
   font-weight: 600;

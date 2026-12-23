@@ -43,6 +43,7 @@ import {
   getBailianVoiceConnection,
   synthesizeBailianSystemSpeech,
 } from "../aigc/bailian-voice-provider.js";
+import { buildCharacterFaceLockDirective } from "../aigc/digital-human-characters.js";
 import { decryptSecret, encryptionReady } from "../analytics/secrets.js";
 import sharp from "sharp";
 import * as teamVideo from "./team-video.js";
@@ -56,6 +57,54 @@ import {
   agentaiReady,
   readAgentAiConnection,
 } from "./agentai-connection.js";
+
+/**
+ * 统一角色库参考图锁脸重排与提示词注入：
+ * - 只要传入的参考图中包含角色库视图（metadata.kind === "character" 或 characterViewSlot），
+ *   自动将面部特写（face）排在首位（<IMAGE_1>），其余角色视图紧随其后，再接其他参考图；
+ * - 并自动在 prompt 前部追加显式 <IMAGE_1> 角色库人脸锁定硬约束指令。
+ */
+export function applyCharacterFaceLockToMediaInputs<T extends Record<string, any>>(
+  files: readonly T[],
+  prompt: string,
+): { files: T[]; prompt: string; locked: boolean; characterName?: string } {
+  if (!files.length) return { files: [...files], prompt, locked: false };
+  const readMeta = (f: T) =>
+    f.metadata && typeof f.metadata === "object"
+      ? (f.metadata as Record<string, unknown>)
+      : {};
+  const isCharFile = (f: T) => {
+    const meta = readMeta(f);
+    return meta.kind === "character" || Boolean(meta.characterViewSlot);
+  };
+  const isFaceFile = (f: T) => readMeta(f).characterViewSlot === "face";
+
+  const charFiles = files.filter(isCharFile);
+  if (!charFiles.length) return { files: [...files], prompt, locked: false };
+
+  const faceFiles = charFiles.filter(isFaceFile);
+  const otherCharFiles = charFiles.filter((f) => !isFaceFile(f));
+  const nonCharFiles = files.filter((f) => !isCharFile(f));
+  const ordered = [...faceFiles, ...otherCharFiles, ...nonCharFiles];
+
+  const primaryMeta = readMeta(ordered[0]);
+  const charName =
+    (typeof primaryMeta.characterName === "string" &&
+      primaryMeta.characterName.trim()) ||
+    undefined;
+  const extraRefLabels = ordered
+    .slice(1, faceFiles.length + otherCharFiles.length)
+    .map((_, idx) => `<IMAGE_${idx + 2}>`);
+  const directive = buildCharacterFaceLockDirective({
+    name: charName,
+    faceRefLabel: "<IMAGE_1>",
+    extraRefLabels,
+  });
+  const nextPrompt = prompt.includes("STRICT IDENTITY & FACE LOCK")
+    ? prompt
+    : `${directive}\n${prompt}`;
+  return { files: ordered, prompt: nextPrompt, locked: true, characterName: charName };
+}
 
 /** 将长篇语音稿按段落与标点切分为适合单次语音合成的自然短句片段 */
 export function splitSpeechText(text: string, maxChars = 420): string[] {
@@ -1057,6 +1106,24 @@ export async function runAgentJob(
       job.input.audioMixMode === "mix" ? "mix" : "replace";
     const minNeeded = Number(job.input.minRequiredImages) || 0;
 
+    const rawVideoRefFiles = rawRefIds.length
+      ? await ownedAgentFiles(c, rawRefIds, true).catch(() => [])
+      : [];
+    const lockedVideoInputs = applyCharacterFaceLockToMediaInputs(
+      rawVideoRefFiles,
+      String(job.input.prompt || ""),
+    );
+    const effectiveJob: Row = lockedVideoInputs.locked
+      ? {
+          ...job,
+          input: {
+            ...job.input,
+            referenceIds: lockedVideoInputs.files.map((f) => f.id),
+            prompt: lockedVideoInputs.prompt,
+          },
+        }
+      : job;
+
     if (
       !hasRemoteReceipt &&
       (videoReferenceId || (minNeeded > 0 && rawRefIds.length < minNeeded))
@@ -1070,7 +1137,7 @@ export async function runAgentJob(
         storyboardImageModel,
         minRequiredImages: _mri,
         ...rawVideoInput
-      } = job.input;
+      } = effectiveJob.input;
       const parsedVideoInput = parse(videoGenerationSchema, rawVideoInput);
       const effectiveMin = Math.max(1, minNeeded);
       if (parsedVideoInput.videoReferenceId) {
@@ -1125,7 +1192,9 @@ export async function runAgentJob(
           const refForBoard = seedBuffers.length ? [seedBuffers[0]] : [];
           const boardPrompt =
             refForBoard.length > 0
-              ? `严格保持参考图主体人物、服装材质与环境光影一致，呈现以下视频分镜的连贯镜头视角：${parsedVideoInput.prompt}`
+              ? lockedVideoInputs.locked
+                ? `${buildCharacterFaceLockDirective({ name: lockedVideoInputs.characterName, faceRefLabel: "<IMAGE_1>" })}\n严格保持参考图主体人物面部五官与骨相、服装材质与环境光影一致，呈现以下视频分镜的连贯镜头视角：${parsedVideoInput.prompt}`
+                : `严格保持参考图主体人物、服装材质与环境光影一致，呈现以下视频分镜的连贯镜头视角：${parsedVideoInput.prompt}`
               : `电影级高清实拍视频首帧分镜画面，构图完整、细节清晰、无文字水印：${parsedVideoInput.prompt}`;
           const boardBuf = await renderAgentImageBuffer(
             {
@@ -1147,12 +1216,12 @@ export async function runAgentJob(
     content = extraReferenceBuffers.length
       ? await teamVideo.generateTeamVideo(
           c,
-          job,
+          effectiveJob,
           progress,
           signal,
           extraReferenceBuffers,
         )
-      : await teamVideo.generateTeamVideo(c, job, progress, signal);
+      : await teamVideo.generateTeamVideo(c, effectiveJob, progress, signal);
     if (audioFileId) {
       await progress(92, "合成视频配音音轨");
       const [audioFile] = await ownedAgentFiles(c, [audioFileId], true);
@@ -1212,17 +1281,18 @@ export async function runAgentJob(
   } else if (job.kind === "image") {
     const { model, ...raw } = job.input,
       input = parse(imageJobSchema, raw);
-    const files = input.referenceIds.length
+    const rawFiles = input.referenceIds.length
       ? await ownedAgentFiles(c, input.referenceIds, true)
       : [];
+    const locked = applyCharacterFaceLockToMediaInputs(rawFiles, input.prompt);
     await progress(20, "图像创作中");
     content = await renderAgentImageBuffer(
       {
         model: String(model || ""),
-        prompt: input.prompt,
+        prompt: locked.prompt,
         aspectRatio: input.aspectRatio,
         resolution: input.resolution,
-        referenceBuffers: files.map((f) => Buffer.from(f.content)),
+        referenceBuffers: locked.files.map((f) => Buffer.from(f.content)),
       },
       progress,
       signal,

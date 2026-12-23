@@ -310,7 +310,8 @@ describe("电商详情页高定重构与 MD 视觉工作流引擎", () => {
     const heroUnit = res.payload.stages
       .flatMap((s: any) => s.units)
       .find((u: any) => u.moduleId === "DP-01");
-    expect(heroUnit.bound_assets[0]).toBe(parseSheetRef);
+    expect(heroUnit.bound_assets[0]).toBe(modelRef);
+    expect(heroUnit.bound_assets[1]).toBe(parseSheetRef);
     expect(heroUnit.positive_prompt).toContain("【图片编号与规格】");
     expect(heroUnit.positive_prompt).toContain("【全局一致性锚点】");
     expect(heroUnit.positive_prompt).toContain("RAW 级真实影像");

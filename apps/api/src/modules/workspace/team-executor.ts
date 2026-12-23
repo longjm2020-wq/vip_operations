@@ -3534,7 +3534,7 @@ export async function runTeamExecution(
                       assets: creativeAssets.assets,
                     },
                     instruction:
-                      "以上是已明确授权给本员工的公司创作资产库（形象库/音频库/服饰库/道具库/场景库）。生图（generate_image）或生视频（generate_video）需要对应人物形象、配音音色、穿搭、道具或场景参考时，可直接把上述角色 views（face/front/back/side）或素材中的真实 fileId 填入 referenceIds，并在提示词或口播脚本中结合人设、克隆音色、服装材质与场景描述以保持高度一致。",
+                      "以上是已明确授权给本员工的公司创作资产库（形象库/音频库/服饰库/道具库/场景库）。生图（generate_image）或生视频（generate_video）需要对应人物形象、配音音色、穿搭、道具或场景参考时，凡引用角色库人物出镜，必须包含该角色 views.face（面部特写）并置于 referenceIds 首位，全任务严格锁定角色库人脸、五官与骨相，严禁换脸或借用他人脸部；其余辅助视图或素材 fileId 紧随其后。",
                   }),
                 },
               ]

@@ -130,18 +130,44 @@ async function bridgeAigcAssetToAgentFile(
   c: Context,
   aigcAssetId: string,
   displayName: string,
-  meta: { kind: string; label: string },
+  meta: {
+    kind: string;
+    label: string;
+    characterId?: string;
+    characterName?: string;
+    characterViewSlot?: "face" | "front" | "back" | "side";
+  },
 ): Promise<string | undefined> {
   if (!/^[0-9a-f-]{36}$/i.test(aigcAssetId)) return undefined;
   const existing = await one(
     db,
-    `SELECT id FROM public.personal_assistant_files
+    `SELECT id, metadata FROM public.personal_assistant_files
      WHERE user_id=$1::bigint AND metadata->>'aigcAssetId'=$2
      ORDER BY created_at DESC LIMIT 1`,
     c.actor.id,
     aigcAssetId,
   );
-  if (existing?.id) return String(existing.id);
+  if (existing?.id) {
+    // 兼容历史桥接记录：若缺少角色锁脸槽位元数据则原地补齐
+    const existingMeta = (existing.metadata || {}) as Record<string, unknown>;
+    if (meta.characterViewSlot && !existingMeta.characterViewSlot) {
+      await db
+        .$executeRawUnsafe(
+          `UPDATE public.personal_assistant_files
+           SET metadata = COALESCE(metadata, '{}'::jsonb) || $3::jsonb
+           WHERE id=$1::uuid AND user_id=$2::bigint`,
+          String(existing.id),
+          c.actor.id,
+          JSON.stringify({
+            ...(meta.characterId ? { characterId: meta.characterId } : {}),
+            ...(meta.characterName ? { characterName: meta.characterName } : {}),
+            characterViewSlot: meta.characterViewSlot,
+          }),
+        )
+        .catch(() => {});
+    }
+    return String(existing.id);
+  }
 
   const buffer = await readAigcBlobBuffer(aigcAssetId);
   if (!buffer || !buffer.length) return undefined;
@@ -158,6 +184,9 @@ async function bridgeAigcAssetToAgentFile(
       aigcAssetId,
       kind: meta.kind,
       label: meta.label,
+      ...(meta.characterId ? { characterId: meta.characterId } : {}),
+      ...(meta.characterName ? { characterName: meta.characterName } : {}),
+      ...(meta.characterViewSlot ? { characterViewSlot: meta.characterViewSlot } : {}),
     },
   );
   return saved.id;
@@ -284,7 +313,13 @@ export async function resolveEmployeeCreativeAssets(
             c,
             assetId,
             `${String(ch.name)}-${slot.label}`,
-            { kind: "character", label: `${String(ch.name)}·${slot.label}` },
+            {
+              kind: "character",
+              label: `${String(ch.name)}·${slot.label}`,
+              characterId: String(ch.id),
+              characterName: String(ch.name),
+              characterViewSlot: slot.key,
+            },
           );
           if (fid) {
             views[slot.key] = fid;
@@ -465,7 +500,13 @@ export async function resolveExplicitCreativeAssets(
             c,
             assetId,
             `${String(ch.name)}-${slot.label}`,
-            { kind: "character", label: `${String(ch.name)}·${slot.label}` },
+            {
+              kind: "character",
+              label: `${String(ch.name)}·${slot.label}`,
+              characterId: String(ch.id),
+              characterName: String(ch.name),
+              characterViewSlot: slot.key,
+            },
           );
           if (fid) {
             views[slot.key] = fid;

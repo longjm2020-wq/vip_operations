@@ -145,6 +145,8 @@ import {
 import type { Context } from "../../core.js";
 import { commerceProduct, commerceProductImage } from "./commerce-products.js";
 import {
+  CHARACTER_FACE_LOCK_NEGATIVES,
+  buildCharacterFaceLockDirective,
   characterAnglePromptHint,
   listDigitalHumanCharacters,
   loadDigitalHumanCharactersByIds,
@@ -378,14 +380,15 @@ export function buildWorkflowVideoModelMaterialSpec(params: {
   };
 }
 
-/** 构造严格单幅全画幅电影实拍首帧提示词，杜绝多宫格拼图与烧录字幕 */
+/** 构造严格单幅全画幅电影实拍首帧提示词，杜绝多宫格拼图与烧录字幕，并强制锁定角色库人脸 */
 export function buildSingleFrameStoryboardPrompt(params: {
   shot: WorkflowShot;
   assetsConfig: Partial<WorkflowAssetsConfig>;
-  shotChar?: { persona?: string };
+  shotChar?: { name?: string; persona?: string; hasFaceAnchor?: boolean };
   hasRefs: boolean;
+  charRefCount?: number;
 }): string {
-  const { shot, assetsConfig, shotChar, hasRefs } = params;
+  const { shot, assetsConfig, shotChar, hasRefs, charRefCount = 0 } = params;
   const ratioOrientation =
     assetsConfig.aspectRatio === "16:9" || assetsConfig.aspectRatio === "4:3"
       ? "横屏"
@@ -397,14 +400,30 @@ export function buildSingleFrameStoryboardPrompt(params: {
     : "";
   const coreScene =
     shot.storyboardPrompt || `${shot.camera}，${shot.action}，${shot.scene}`;
+  const extraCharRefLabels =
+    charRefCount > 1
+      ? Array.from({ length: charRefCount - 1 }, (_, i) => `<IMAGE_${i + 2}>`)
+      : [];
+  const faceLockBlock =
+    hasRefs && shotChar && charRefCount > 0
+      ? buildCharacterFaceLockDirective({
+          name: shotChar.name,
+          persona: shotChar.persona,
+          faceRefLabel: "<IMAGE_1>",
+          extraRefLabels: extraCharRefLabels,
+          angle: shot.characterAngle,
+        })
+      : "";
   return [
+    faceLockBlock,
     `单幅全画幅${ratioOrientation}电影级实拍首帧静帧画面（Single Full-Frame Cinematic Still，单镜头唯一画面）：${coreScene}。`,
     assetsConfig.creativeBrief
       ? `视觉基调：${assetsConfig.creativeBrief.slice(0, 180)}。`
       : "",
     angleHint ? `机位与视角：${angleHint}。` : "",
-    shotChar?.persona ? `出镜人物特征：${shotChar.persona}。` : "",
-    hasRefs ? "严格保持参考人物面部五官与服装材质一致。" : "",
+    !faceLockBlock && shotChar?.persona ? `出镜人物特征：${shotChar.persona}。` : "",
+    !faceLockBlock && hasRefs ? "严格保持参考人物面部五官与服装材质一致。" : "",
+    faceLockBlock ? CHARACTER_FACE_LOCK_NEGATIVES : "",
     "电影级自然光影与细腻真实材质，画面铺满全屏，绝对禁止多宫格/分栏/故事板拼图/上下黑边白边，绝对禁止任何文字、字幕、对白框或水印。",
   ]
     .filter(Boolean)
@@ -4045,8 +4064,15 @@ export async function processCommerceTalkWorkflow(
                 const prompt = buildSingleFrameStoryboardPrompt({
                   shot,
                   assetsConfig,
-                  shotChar,
+                  shotChar: shotChar
+                    ? {
+                        name: shotChar.name,
+                        persona: shotChar.persona,
+                        hasFaceAnchor: Boolean(shotChar.faceAssetId),
+                      }
+                    : undefined,
                   hasRefs: shotImages.length > 0,
+                  charRefCount: charViewUris.length,
                 });
                 const body = keyframeImageBody(imgRoute, {
                   prompt,
@@ -4340,6 +4366,7 @@ export async function processCommerceTalkWorkflow(
             const shotChar =
               (shot.characterId ? characterMap.get(shot.characterId) : undefined) ||
               boundCharacters[0];
+            let injectedCharViewCount = 0;
             if (!lastBuf && shotChar) {
               const viewIds = pickCharacterViewAssetIds(
                 shotChar,
@@ -4347,7 +4374,10 @@ export async function processCommerceTalkWorkflow(
               ).slice(0, 3);
               for (const vid of viewIds) {
                 const loaded = await studio.store.readAsset(vid);
-                if (loaded?.buffer) primaryBuffers.push(loaded.buffer);
+                if (loaded?.buffer) {
+                  primaryBuffers.push(loaded.buffer);
+                  injectedCharViewCount += 1;
+                }
               }
             }
 
@@ -4524,13 +4554,36 @@ export async function processCommerceTalkWorkflow(
               : matSpec.aspects.includes("9:16")
                 ? "9:16"
                 : matSpec.aspects[0];
+            const videoFaceIndex = firstBuf ? 2 : 1;
+            const videoFaceTag =
+              route.protocol === "agentai"
+                ? `@图片${videoFaceIndex}`
+                : `<IMAGE_${videoFaceIndex}>`;
+            const videoFaceLock =
+              shotChar &&
+              (preferredMode === "first-frame" || preferredMode === "first-last"
+                ? buildCharacterFaceLockDirective({
+                    name: shotChar.name,
+                    persona: shotChar.persona,
+                    angle: shot.characterAngle,
+                    firstFrameOnly: true,
+                  })
+                : injectedCharViewCount > 0 && finalRefImages.length >= videoFaceIndex
+                  ? buildCharacterFaceLockDirective({
+                      name: shotChar.name,
+                      persona: shotChar.persona,
+                      faceRefLabel: videoFaceTag,
+                      angle: shot.characterAngle,
+                    })
+                  : "");
             const basePrompt = [
+              videoFaceLock,
               shot.type === "previs_video"
                 ? "严格遵循三维预演灰模机位、运镜节奏与人物走位。"
                 : "",
               safeAspect !== desiredAspect ? `原构图意图：${desiredAspect}。` : "",
               `出镜视角：${angleHint}。`,
-              shotChar?.persona ? `出镜数字人特征：${shotChar.persona}。` : "",
+              !videoFaceLock && shotChar?.persona ? `出镜数字人特征：${shotChar.persona}。` : "",
               shot.camera,
               shot.action,
               shot.props ? `道具细节：${shot.props}` : "",

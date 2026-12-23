@@ -40,8 +40,7 @@ import { studioApi, type Item } from "./api";
 import { AigcKnowledgeBar } from "./knowledge-bridge";
 import type { AigcKnowledgeHitSummary } from "../../../../packages/contracts/src/aigc-knowledge";
 import { SetupStep } from "./detail-studio/SetupStep";
-import { GenerateStep } from "./detail-studio/GenerateStep";
-import { ComposeStep } from "./detail-studio/ComposeStep";
+import { StudioWorkspaceStep } from "./detail-studio/StudioWorkspaceStep";
 import { LibraryModals } from "./detail-studio/LibraryModals";
 import {
   EMPTY_FLATLAY,
@@ -100,11 +99,7 @@ export function DetailStudio({
     },
   }));
   const [step, setStep] = useState<StudioStep>(() =>
-    initial.modules?.some((m: Item) => m.composedAssetId)
-      ? "compose"
-      : initial.modules?.length
-        ? "generate"
-        : "setup",
+    initial.modules?.length ? "studio" : "setup",
   );
   const [outputs, setOutputs] = useState<Item[]>(initial.jobs || []);
   const [selectedModuleId, setSelectedModuleId] = useState<string>(
@@ -945,6 +940,7 @@ export function DetailStudio({
             productionMode,
             platformPreset: targetPlatform,
             outputRatios: draft.outputRatios,
+            editorialConfig: draft.editorialConfig,
             brand: draft.brand,
             product: draft.product,
           },
@@ -957,7 +953,7 @@ export function DetailStudio({
       setLocalComposedPreviews(previewObjectUrls);
       setLocalComposeResult(result);
       setPreviewMode("composed");
-      setStep("compose");
+      setStep("studio");
       message.success(
         `本机精修排版与切片已完成（${result.fileCount} 个文件，耗时 ${result.durationSec}s）`,
       );
@@ -1160,7 +1156,7 @@ export function DetailStudio({
         {},
       ).catch(() => undefined)) as EditorialPackPayload | undefined;
       if (pack) setEditorialPack(pack);
-      setStep("generate");
+      setStep("studio");
       message.success("已生成高定策划方案与分阶段独立提示词");
       refresh();
     } catch (e: unknown) {
@@ -1183,7 +1179,7 @@ export function DetailStudio({
         setOutputs(res.project.jobs || []);
       }
       setPreviewMode("composed");
-      setStep("compose");
+      setStep("studio");
       onDirty(false);
       message.success("已完成全套棚拍精修与杂志矢量排版");
       refresh();
@@ -1218,12 +1214,38 @@ export function DetailStudio({
     }
   };
 
-  const exportZip = (platform: string) => {
-    window.open(
-      `/api/v1/aigc/detail-projects/${encodeURIComponent(draft.id)}/export-zip?platform=${encodeURIComponent(platform)}`,
-      "_blank",
-      "noopener,noreferrer",
-    );
+  const exportZip = async (platform: string) => {
+    setBusy("export");
+    try {
+      const saved = await save();
+      const hasCustomElements = (saved.modules || []).some(
+        (m: Item) => m.enabled !== false && m.type !== "parse_sheet" && Array.isArray(m.overlay?.elements),
+      );
+      if (hasCustomElements) {
+        const composedRes = await studioApi(`/detail-projects/${saved.id}/compose`, "POST", {
+          theme: globalTheme,
+          autoRetouch: isModelRetouch ? autoRetouch : false,
+        });
+        if (composedRes?.project) {
+          setDraft(composedRes.project);
+          setOutputs(composedRes.project.jobs || []);
+        }
+      }
+      const gap = Math.max(0, Math.min(120, Math.round(Number(saved.editorialConfig?.screenGapPx ?? 0))));
+      const gapColor = String(saved.editorialConfig?.screenGapColor || "").trim();
+      const params = new URLSearchParams({ platform });
+      if (gap > 0) params.set("gap", String(gap));
+      if (/^#[0-9a-fA-F]{6}$/.test(gapColor)) params.set("gapColor", gapColor);
+      window.open(
+        `/api/v1/aigc/detail-projects/${encodeURIComponent(saved.id)}/export-zip?${params.toString()}`,
+        "_blank",
+        "noopener,noreferrer",
+      );
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : "导出准备失败");
+    } finally {
+      setBusy("");
+    }
   };
 
   const primaryAction =
@@ -1243,11 +1265,11 @@ export function DetailStudio({
           loading={busy === "plan-go"}
           onClick={() => void goPlanAndGenerate()}
         >
-          生成高定策划方案
+          生成策划并进入工作台
         </Button>
       </Space>
-    ) : step === "generate" ? (
-      <Space size={8}>
+    ) : (
+      <Space size={6} wrap>
         <Button
           size="small"
           loading={busy === "qa"}
@@ -1258,30 +1280,14 @@ export function DetailStudio({
         </Button>
         {isModelRetouch && (
           <Button
+            size="small"
             loading={busy === "compose"}
             disabled={!enabledModules.length}
             onClick={() => void goQuickRetouchCompose()}
           >
-            直接棚拍精修排版
+            棚拍精修排版
           </Button>
         )}
-        <Button
-          type="primary"
-          icon={<ArrowRightOutlined />}
-          onClick={() => setStep("compose")}
-        >
-          去排版导出
-        </Button>
-      </Space>
-    ) : (
-      <Space size={8}>
-        <Button
-          loading={busy === "qa"}
-          disabled={!enabledModules.length}
-          onClick={() => void runQa()}
-        >
-          自动质检
-        </Button>
         {localFolder && (
           <Dropdown
             menu={{
@@ -1297,14 +1303,16 @@ export function DetailStudio({
             }}
           >
             <Button
+              size="small"
               loading={busy === "local-compose"}
               icon={<FolderOpenOutlined />}
             >
-              本机刷新导出（0 上传）
+              本机导出
             </Button>
           </Dropdown>
         )}
         <Button
+          size="small"
           loading={busy === "compose"}
           onClick={() =>
             void runAction(
@@ -1330,10 +1338,15 @@ export function DetailStudio({
               { key: "overseas", label: "Amazon / Shopify（1464px + 4:5）" },
               { key: "original", label: "原图 + 图层包 + 提示词 MD" },
             ],
-            onClick: ({ key }) => exportZip(key),
+            onClick: ({ key }) => void exportZip(key),
           }}
         >
-          <Button type="primary" icon={<DownloadOutlined />}>
+          <Button
+            size="small"
+            type="primary"
+            icon={<DownloadOutlined />}
+            loading={busy === "export"}
+          >
             导出全平台切片包
           </Button>
         </Dropdown>
@@ -1347,8 +1360,7 @@ export function DetailStudio({
           {(
             [
               ["setup", "1", "选款填料"],
-              ["generate", "2", "分镜生图 & 提示词"],
-              ["compose", "3", "杂志排版与导出"],
+              ["studio", "2", "生图排版与导出"],
             ] as const
           ).map(([key, idx, label]) => (
             <button
@@ -1562,7 +1574,7 @@ export function DetailStudio({
         </div>
       )}
 
-      {step === "generate" && (
+      {step === "studio" && (
         <>
           <AigcKnowledgeBar
             domain="detail"
@@ -1591,52 +1603,40 @@ export function DetailStudio({
               </Button>
             }
           />
-          <GenerateStep
-          draft={draft}
-          modules={modules}
-          outputs={outputs}
-          selectedModule={selectedModule}
-          setSelectedModuleId={setSelectedModuleId}
-          patchModule={patchModule}
-          reorderModules={reorderModules}
-          isModelRetouch={isModelRetouch}
-          imageModelConfigured={Boolean(imageModel?.configured)}
-          stats={stats}
-          busy={busy}
-          compiled={compiled}
-          setCompiled={setCompiled}
-          editorialPack={editorialPack}
-          loadEditorialPack={loadEditorialPack}
-          runAction={runAction}
-          onSuccess={(msg) => message.success(msg)}
-          onError={(msg) => message.error(msg)}
-        />
+          <StudioWorkspaceStep
+            draft={draft}
+            patch={patch}
+            modules={modules}
+            enabledModules={enabledModules}
+            outputs={outputs}
+            selectedModule={selectedModule}
+            setSelectedModuleId={setSelectedModuleId}
+            patchModule={patchModule}
+            reorderModules={reorderModules}
+            previewMode={previewMode}
+            setPreviewMode={setPreviewMode}
+            globalTheme={globalTheme}
+            setGlobalTheme={setGlobalTheme}
+            isModelRetouch={isModelRetouch}
+            autoRetouch={autoRetouch}
+            setAutoRetouch={setAutoRetouch}
+            imageModelConfigured={Boolean(imageModel?.configured)}
+            stats={stats}
+            busy={busy}
+            compiled={compiled}
+            setCompiled={setCompiled}
+            editorialPack={editorialPack}
+            loadEditorialPack={loadEditorialPack}
+            qaResult={qaResult}
+            qaOnlyIssues={qaOnlyIssues}
+            localFolderConnected={Boolean(localFolder)}
+            localComposedPreviews={localComposedPreviews}
+            replaceModuleImage={replaceModuleImage}
+            runAction={runAction}
+            onSuccess={(msg) => message.success(msg)}
+            onError={(msg) => message.error(msg)}
+          />
         </>
-      )}
-
-      {step === "compose" && (
-        <ComposeStep
-          enabledModules={enabledModules}
-          outputs={outputs}
-          selectedModule={selectedModule}
-          setSelectedModuleId={setSelectedModuleId}
-          patchModule={patchModule}
-          previewMode={previewMode}
-          setPreviewMode={setPreviewMode}
-          globalTheme={globalTheme}
-          setGlobalTheme={setGlobalTheme}
-          isModelRetouch={isModelRetouch}
-          autoRetouch={autoRetouch}
-          setAutoRetouch={setAutoRetouch}
-          imageModelConfigured={Boolean(imageModel?.configured)}
-          busy={busy}
-          qaResult={qaResult}
-          qaOnlyIssues={qaOnlyIssues}
-          localFolderConnected={Boolean(localFolder)}
-          localComposedPreviews={localComposedPreviews}
-          replaceModuleImage={replaceModuleImage}
-          runAction={runAction}
-        />
       )}
 
       <LibraryModals

@@ -4,7 +4,7 @@
  * - 仅默认露出 4 个高频核心输入，实时反馈非遗/天然纤维触发徽章
  * - 右栏 9 大平台快选 + 输出规格 + 实时国标尺码推算与衣长落点预览
  */
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import {
   Button,
   Checkbox,
@@ -32,6 +32,7 @@ import {
   UserOutlined,
 } from "@ant-design/icons";
 import { AssetInput } from "../components";
+import { useClipboardPasteUpload } from "../clipboard-upload";
 import { assetPreviewUrl, assetUrl, studioApi, type Item } from "../api";
 import type { DetailLocalFolderSession } from "../../desktop-client";
 import {
@@ -246,9 +247,62 @@ export function SetupStep(props: SetupStepProps) {
   );
   const activeSlotMeta =
     FLATLAY_SLOT_CONFIG.find((s) => s.key === activeFlatlaySlot) || FLATLAY_SLOT_CONFIG[0];
+  const [flatlayHovered, setFlatlayHovered] = useState(false);
+  const [flatlayFocused, setFlatlayFocused] = useState(false);
+
+  /** 统一上传平铺/挂拍图（拖拽、点击多选与 Ctrl+V 粘贴复用同一路径）。 */
+  const uploadFlatlayFiles = async (incoming: File[], fromPaste = false) => {
+    const targetSlot = activeFlatlaySlot;
+    const valid = incoming.filter((file) => {
+      if (file.size > 20 * 1024 * 1024) {
+        onError("单个文件须小于 20 MB");
+        return false;
+      }
+      return true;
+    });
+    if (!valid.length) return;
+    setFlatlayUploading((n) => n + valid.length);
+    let okCount = 0;
+    try {
+      for (const file of valid) {
+        try {
+          const form = new FormData();
+          form.set("file", file);
+          form.set("kind", "product");
+          const uploaded = await studioApi("/assets", "POST", form);
+          appendFlatlayAsset(targetSlot, uploaded.path);
+          okCount += 1;
+        } catch (e: unknown) {
+          onError(e instanceof Error ? e.message : "上传失败");
+        } finally {
+          setFlatlayUploading((n) => Math.max(0, n - 1));
+        }
+      }
+      if (fromPaste && okCount > 0) {
+        onSuccess(`已粘贴上传 ${okCount} 张「${activeSlotMeta.shortLabel}」实拍图`);
+      }
+    } finally {
+      // 计数已在逐张 finally 中递减
+    }
+  };
+
+  useClipboardPasteUpload({
+    accept: ".jpg,.jpeg,.png,.webp",
+    disabled: isModelRetouch || Boolean(busy),
+    isHovered: flatlayHovered,
+    isFocused: flatlayFocused,
+    priority: "fallback",
+    onFiles: (files) => {
+      void uploadFlatlayFiles(files, true);
+    },
+  });
+
   const brandIds: string[] = draft.assets?.brand || [];
   const sceneIds: string[] = draft.assets?.scene || [];
   const personIds: string[] = draft.assets?.person || [];
+  const linkedCharacter = draft.linkedLibraries?.character;
+  const lockedFaceAssetId: string | undefined =
+    linkedCharacter?.faceAssetId || (linkedCharacter?.id ? personIds[0] : undefined);
   const canSaveBrandGroup =
     brandIds.length > 0 ||
     Boolean(draft.brand?.name || draft.brand?.tone || draft.brand?.intro || draft.brand?.story) ||
@@ -401,7 +455,18 @@ export function SetupStep(props: SetupStepProps) {
           {/* 主次分层：图D 产品实拍通栏为主，图C/图B/图A 紧凑三列置于下方 */}
           <div style={{ marginBottom: 14 }}>
             {!isModelRetouch ? (
-              <div className="aigc-asset-input dst-primary-dropzone">
+              <div
+                className={`aigc-asset-input dst-primary-dropzone${flatlayHovered || flatlayFocused ? " is-paste-ready" : ""}`}
+                tabIndex={0}
+                onMouseEnter={() => setFlatlayHovered(true)}
+                onMouseLeave={() => setFlatlayHovered(false)}
+                onFocus={() => setFlatlayFocused(true)}
+                onBlur={(e) => {
+                  if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                    setFlatlayFocused(false);
+                  }
+                }}
+              >
                 <div className="aigc-field-head">
                   <div className="aigc-field-label">
                     <span className="dst-ref-tag">图D</span> 产品实拍（主素材 · 支持一次多选拖入）
@@ -521,24 +586,8 @@ export function SetupStep(props: SetupStepProps) {
                   accept=".jpg,.jpeg,.png,.webp"
                   showUploadList={false}
                   style={{ padding: "8px 0", background: "rgba(255,255,255,0.02)", borderColor: "var(--app-glass-border-strong)" }}
-                  beforeUpload={async (file) => {
-                    if (file.size > 20 * 1024 * 1024) {
-                      onError("单个文件须小于 20 MB");
-                      return false;
-                    }
-                    const targetSlot = activeFlatlaySlot;
-                    setFlatlayUploading((n) => n + 1);
-                    try {
-                      const form = new FormData();
-                      form.set("file", file);
-                      form.set("kind", "product");
-                      const uploaded = await studioApi("/assets", "POST", form);
-                      appendFlatlayAsset(targetSlot, uploaded.path);
-                    } catch (e: unknown) {
-                      onError(e instanceof Error ? e.message : "上传失败");
-                    } finally {
-                      setFlatlayUploading((n) => Math.max(0, n - 1));
-                    }
+                  beforeUpload={(file) => {
+                    void uploadFlatlayFiles([file], false);
                     return false;
                   }}
                 >
@@ -547,11 +596,11 @@ export function SetupStep(props: SetupStepProps) {
                     <span style={{ fontSize: 13 }}>
                       {flatlayUploading > 0
                         ? `正在上传 ${flatlayUploading} 张…`
-                        : `拖拽或点击上传「${activeSlotMeta.shortLabel}」实拍图（支持多选）`}
+                        : `拖拽、点击或 Ctrl+V 粘贴上传「${activeSlotMeta.shortLabel}」实拍图（支持多选）`}
                     </span>
                   </div>
                   <small style={{ display: "block", marginTop: 4, opacity: 0.65 }}>
-                    点击图片角标可切换 正面 / 背面 / 侧面 / 细节 · 单个 ≤ 20 MB
+                    点击图片角标可切换 正面 / 背面 / 侧面 / 细节 · 单个 ≤ 20 MB · 支持复制粘贴上传
                   </small>
                 </Upload.Dragger>
               </div>
@@ -612,7 +661,9 @@ export function SetupStep(props: SetupStepProps) {
                     </strong>
                     <span className="dst-lib-meta-text">
                       {personIds.length || localBindings.person.length
-                        ? "锁骨相 · 禁原图运动内搭"
+                        ? linkedCharacter?.id
+                          ? "已锁定角色库人脸 · 锁骨相 · 禁原图运动内搭"
+                          : "锁骨相 · 禁原图运动内搭"
                         : "选角色后自动切换虚拟试穿"}
                     </span>
                   </div>
@@ -621,7 +672,12 @@ export function SetupStep(props: SetupStepProps) {
               }
               files={personIds.map((id: string) => ({
                 path: id,
-                name: "固定模特",
+                name:
+                  lockedFaceAssetId && id === lockedFaceAssetId
+                    ? "🔒 人脸锁死基准"
+                    : linkedCharacter?.id
+                      ? "固定模特视图"
+                      : "固定模特",
                 mime: "image/jpeg",
               }))}
               onChange={(files) =>

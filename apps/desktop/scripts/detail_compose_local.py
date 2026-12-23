@@ -35,6 +35,18 @@ PROGRESS_LOCK = threading.Lock()
 
 # 与 apps/api/src/modules/aigc/detail-commerce.ts 完全对齐的 4 套商业视觉主题令牌
 THEME_TOKENS = {
+    "morandi_orient": {
+        "canvas_bg": (244, 241, 236, 255),
+        "panel_bg": (251, 249, 245, 240),
+        "panel_border": (140, 90, 60, 56),
+        "text_primary": (36, 33, 30, 255),
+        "text_secondary": (108, 102, 95, 255),
+        "accent": (140, 90, 60, 255),
+        "accent_text": (251, 249, 245, 255),
+        "row_alt": (235, 229, 220, 255),
+        "grad_rgb": (244, 241, 236),
+        "divider": (140, 90, 60, 46),
+    },
     "editorial_light": {
         "canvas_bg": (247, 245, 242, 255),
         "panel_bg": (255, 255, 255, 235),
@@ -387,6 +399,83 @@ def draw_data_card(width: int, height: int, theme_key: str, mod: dict, project: 
     return canvas.convert("RGB")
 
 
+def parse_color_rgba(raw: str | None, fallback: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
+    """解析 #RGB/#RRGGBB 或 rgba(...) 为 Pillow RGBA 四元组。"""
+    if not raw or not isinstance(raw, str):
+        return fallback
+    s = raw.strip()
+    m = re.match(r"^#([0-9a-fA-F]{6})$", s)
+    if m:
+        hx = m.group(1)
+        return (int(hx[0:2], 16), int(hx[2:4], 16), int(hx[4:6], 16), 255)
+    m3 = re.match(r"^#([0-9a-fA-F]{3})$", s)
+    if m3:
+        hx = m3.group(1)
+        return (int(hx[0] * 2, 16), int(hx[1] * 2, 16), int(hx[2] * 2, 16), 255)
+    mr = re.match(r"^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*(?:,\s*([0-9.]+)\s*)?\)$", s)
+    if mr:
+        r, g, b = min(255, int(mr.group(1))), min(255, int(mr.group(2))), min(255, int(mr.group(3)))
+        a = int(round(max(0.0, min(1.0, float(mr.group(4)))) * 255)) if mr.group(4) is not None else 255
+        return (r, g, b, a)
+    return fallback
+
+
+def draw_custom_elements(canvas: Image.Image, t: dict, elements: list) -> Image.Image:
+    """按用户自定义百分比坐标逐一绘制文本与角标元素（与云端 SVG 渲染 1:1 对齐）。"""
+    width, height = canvas.size
+    scale = width / 1200.0
+    overlay_layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay_layer, "RGBA")
+    for el in elements:
+        if not isinstance(el, dict) or el.get("visible") is False:
+            continue
+        kind = str(el.get("kind") or "text")
+        if kind == "logo":
+            continue
+        text = str(el.get("text") or "").strip()
+        if not text:
+            continue
+        px_x = round((float(el.get("x") or 0) / 100.0) * width)
+        px_y = round((float(el.get("y") or 0) / 100.0) * height)
+        default_w = 28 if kind == "badge" else 80
+        px_w = max(40, round((float(el.get("width") if el.get("width") is not None else default_w) / 100.0) * width))
+        font_size = max(12, round(float(el.get("fontSize") or 32) * scale))
+        weight = str(el.get("fontWeight") or ("600" if el.get("role") == "headline" else "500"))
+        font = load_font(font_size, bold=weight in ("600", "700"))
+        align = str(el.get("align") or "left")
+        fg = parse_color_rgba(el.get("color"), t["accent_text"] if kind == "badge" else t["text_primary"])
+
+        if kind == "badge":
+            bg = parse_color_rgba(el.get("bgColor"), t["accent"])
+            line_h = round(font_size * 1.9)
+            est_w = max(round(font_size * 2.5), min(px_w, round(len(text) * font_size * 1.1 + font_size * 1.6)))
+            box_x = round(px_x + (px_w - est_w) / 2) if align == "center" else (px_x + px_w - est_w if align == "right" else px_x)
+            draw.rounded_rectangle([box_x, px_y, box_x + est_w, px_y + line_h], radius=max(4, round(6 * scale)), fill=bg)
+            draw.text((box_x + est_w // 2, px_y + line_h // 2), text, font=font, fill=fg, anchor="mm")
+            continue
+
+        line_h = round(font_size * 1.32)
+        max_units = max(2.0, (px_w - 12) / font_size)
+        lines = wrap_cjk_text(text, max_units, 8)
+        if not lines:
+            continue
+        if el.get("bgColor"):
+            bg = parse_color_rgba(el.get("bgColor"), (0, 0, 0, 0))
+            pad = round(12 * scale)
+            bg_h = len(lines) * line_h + pad * 2
+            draw.rounded_rectangle(
+                [max(0, px_x - pad), max(0, px_y - pad), min(width, px_x + px_w + pad), px_y + bg_h - pad],
+                radius=max(4, round(8 * scale)),
+                fill=bg,
+            )
+        tx = round(px_x + px_w / 2) if align == "center" else (px_x + px_w if align == "right" else px_x)
+        anchor = "ma" if align == "center" else ("ra" if align == "right" else "la")
+        for idx, line in enumerate(lines):
+            draw.text((tx, px_y + idx * line_h), line, font=font, fill=fg, anchor=anchor)
+
+    return Image.alpha_composite(canvas, overlay_layer).convert("RGB")
+
+
 def draw_visual_module(
     width: int,
     height: int,
@@ -395,7 +484,7 @@ def draw_visual_module(
     project: dict,
     base_image: Image.Image | None,
 ) -> Image.Image:
-    """将底图/实拍图智能居中铺满并叠加商业渐层面板、标题、卖点与价格贴片。"""
+    """将底图/实拍图智能居中铺满并叠加商业渐层面板或用户自定义矢量元素。"""
     t = THEME_TOKENS.get(theme_key, THEME_TOKENS["editorial_light"])
     if base_image is not None:
         canvas = ImageOps.fit(base_image.convert("RGB"), (width, height), method=Image.Resampling.LANCZOS, centering=(0.5, 0.35)).convert("RGBA")
@@ -405,6 +494,9 @@ def draw_visual_module(
     overlay = mod.get("overlay") or {}
     if overlay.get("enabled") is False:
         return canvas.convert("RGB")
+
+    if isinstance(overlay.get("elements"), list):
+        return draw_custom_elements(canvas, t, overlay["elements"])
 
     content = mod.get("content") or {}
     headline = str(content.get("headline") or "").strip()
@@ -514,13 +606,24 @@ def run_job(config_path: Path) -> None:
     if platform not in PLATFORM_SPECS:
         platform = "taobao"
     spec = PLATFORM_SPECS[platform]
-    global_theme = str(config.get("theme") or "editorial_light")
+    global_theme = str(config.get("theme") or "morandi_orient")
     if global_theme not in THEME_TOKENS:
         global_theme = "editorial_light"
     auto_retouch = config.get("autoRetouch", True) is not False
+    editorial_cfg = project.get("editorialConfig") or {}
+    raw_gap = editorial_cfg.get("screenGapPx", 0)
+    try:
+        screen_gap_px = max(0, min(120, int(round(float(raw_gap or 0)))))
+    except Exception:
+        screen_gap_px = 0
+    raw_gap_color = str(editorial_cfg.get("screenGapColor") or "").strip()
+    theme_canvas_rgba = THEME_TOKENS[global_theme]["canvas_bg"]
+    gap_rgba = parse_color_rgba(raw_gap_color, theme_canvas_rgba)
+    gap_hex = "#{:02X}{:02X}{:02X}".format(gap_rgba[0], gap_rgba[1], gap_rgba[2])
     modules = [m for m in (config.get("modules") or []) if isinstance(m, dict) and m.get("enabled") is not False]
     if not modules:
         raise ValueError("没有可排版的启用模块")
+    total_detail_count = sum(1 for m in modules if not is_main_module(m) and str(m.get("type") or "") != "parse_sheet")
 
     output_dir = build_output_dir(input_dir, safe_slug(project_name), platform)
     detail_dir = output_dir / "detail"
@@ -588,16 +691,22 @@ def run_job(config_path: Path) -> None:
             }
         )
 
-        # 按目标平台规范导出与自动切片
+        # 按目标平台规范导出与自动切片（非末屏详情图支持底部物理间距扩展）
         if platform == "original":
             if is_main:
                 main_idx += 1
                 rel_out = f"main/{main_idx:02d}_{safe_slug(mod_id)}.png"
+                composed.save(output_dir / rel_out, format="PNG")
             else:
                 detail_idx += 1
                 rel_out = f"detail/{detail_idx:02d}_{safe_slug(mod_id)}.png"
+                out_img = composed
+                if mod_type != "parse_sheet" and screen_gap_px > 0 and detail_idx < total_detail_count:
+                    padded = Image.new("RGB", (out_img.width, out_img.height + screen_gap_px), gap_rgba[:3])
+                    padded.paste(out_img, (0, 0))
+                    out_img = padded
+                out_img.save(output_dir / rel_out, format="PNG")
                 detail_html_imgs.append(rel_out)
-            composed.save(output_dir / rel_out, format="PNG")
             file_count += 1
             continue
 
@@ -613,8 +722,18 @@ def run_job(config_path: Path) -> None:
 
         detail_idx += 1
         target_w = spec["detail_width"]
-        target_h = max(1, round((composed.height * target_w) / composed.width))
-        norm = composed.resize((target_w, target_h), Image.Resampling.LANCZOS)
+        base_target_h = max(1, round((composed.height * target_w) / composed.width))
+        norm = composed.resize((target_w, base_target_h), Image.Resampling.LANCZOS)
+        export_gap_px = (
+            max(1, round((screen_gap_px * target_w) / 750.0))
+            if mod_type != "parse_sheet" and screen_gap_px > 0 and detail_idx < total_detail_count
+            else 0
+        )
+        if export_gap_px > 0:
+            padded = Image.new("RGB", (target_w, base_target_h + export_gap_px), gap_rgba[:3])
+            padded.paste(norm, (0, 0))
+            norm = padded
+        target_h = base_target_h + export_gap_px
         max_slice_h = spec["max_slice_height"]
         if max_slice_h > 0 and target_h > max_slice_h:
             slice_count = (target_h + max_slice_h - 1) // max_slice_h
@@ -643,6 +762,8 @@ def run_job(config_path: Path) -> None:
         "exportedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "renderMode": project.get("renderMode") or "layered",
         "productionMode": project.get("productionMode") or "flatlay_ai",
+        "screenGapPx": screen_gap_px,
+        "screenGapColor": gap_hex,
         "product": project.get("product") or {},
         "modules": [
             {
@@ -673,7 +794,7 @@ def run_job(config_path: Path) -> None:
 <style>
   body {{ margin: 0; background: #141416; color: #f4f4f5; font-family: "Microsoft YaHei", sans-serif; display: flex; flex-direction: column; align-items: center; padding: 24px 12px; }}
   header {{ width: 100%; max-width: 420px; margin-bottom: 12px; font-size: 13px; color: #a1a1aa; display: flex; justify-content: space-between; }}
-  main {{ width: 100%; max-width: 420px; background: #fff; border-radius: 14px; overflow: hidden; box-shadow: 0 24px 48px rgba(0,0,0,0.45); }}
+  main {{ width: 100%; max-width: 420px; background: {gap_hex}; border-radius: 14px; overflow: hidden; box-shadow: 0 24px 48px rgba(0,0,0,0.45); }}
   img {{ display: block; width: 100%; height: auto; }}
 </style>
 </head>

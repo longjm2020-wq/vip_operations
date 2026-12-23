@@ -20,6 +20,7 @@ import {
   evaluateCraftTriggers,
   inferSizeChart,
   resolveCategoryTemplate,
+  resolveModuleVisualRole,
 } from "../shared/detail-editorial-engine.mjs";
 
 const now = () => new Date().toISOString();
@@ -157,6 +158,12 @@ function cleanEditorialConfig(raw, previousConfig) {
   const str = (v, max = 600) => (typeof v === "string" ? v.slice(0, max) : "");
   const batch = Number(src.stageBatchSize);
   const modelShotCount = Number(src.modelShotCount);
+  const rawGap = src.screenGapPx !== undefined && src.screenGapPx !== null && src.screenGapPx !== ""
+    ? Math.round(Number(src.screenGapPx))
+    : 0;
+  const screenGapPx = Number.isFinite(rawGap) ? Math.max(0, Math.min(120, rawGap)) : 0;
+  const rawGapColor = typeof src.screenGapColor === "string" ? src.screenGapColor.trim() : "";
+  const screenGapColor = /^#[0-9a-fA-F]{6}$/.test(rawGapColor) ? rawGapColor.toUpperCase() : "";
   return {
     productCategory: DETAIL_CATEGORY_TEMPLATES[src.productCategory] ? src.productCategory : "apparel",
     visualStylePreset: ALLOWED_STYLE_PRESETS.has(src.visualStylePreset) ? src.visualStylePreset : "morandi_orient",
@@ -175,6 +182,8 @@ function cleanEditorialConfig(raw, previousConfig) {
     ...(Number.isInteger(modelShotCount) && modelShotCount >= 0 && modelShotCount <= 10 ? { modelShotCount } : {}),
     targetAudience: str(src.targetAudience, 300),
     copyLanguage: str(src.copyLanguage, 40) || "简体中文",
+    screenGapPx,
+    ...(screenGapColor ? { screenGapColor } : {}),
   };
 }
 
@@ -189,7 +198,66 @@ function collectFlatlayIds(flatlayAssets) {
   return merged;
 }
 
-function cleanOverlay(raw, previousOverlay) {
+const ALLOWED_ELEMENT_KINDS = new Set(["text", "badge", "logo"]);
+const ALLOWED_ELEMENT_ROLES = new Set(["logo", "brand", "eyebrow", "badge", "headline", "subheadline", "body", "price", "custom"]);
+const ALLOWED_ELEMENT_WEIGHTS = new Set(["400", "500", "600", "700"]);
+const ALLOWED_ELEMENT_ALIGNS = new Set(["left", "center", "right"]);
+const SAFE_COLOR_RE = /^(#[0-9a-fA-F]{3,8}|rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*(,\s*(0|1|0?\.\d+)\s*)?\))$/;
+
+function clampNumber(raw, min, max, fallback) {
+  const n = typeof raw === "number" ? raw : Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.round(Math.max(min, Math.min(max, n)) * 100) / 100;
+}
+
+function cleanOverlayElements(rawElements, store, user) {
+  if (!Array.isArray(rawElements)) return undefined;
+  const out = [];
+  const seen = new Set();
+  for (const item of rawElements.slice(0, 24)) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const id = typeof item.id === "string" ? item.id.trim().slice(0, 40) : "";
+    if (!id || seen.has(id)) continue;
+    const kind = ALLOWED_ELEMENT_KINDS.has(item.kind) ? item.kind : "text";
+    let assetId;
+    if (kind === "logo") {
+      if (
+        typeof item.assetId === "string" &&
+        item.assetId.trim() &&
+        (!store || store.data?.assets?.[item.assetId.trim()]?.ownerId === user?.id)
+      ) {
+        assetId = item.assetId.trim().slice(0, 80);
+      } else {
+        continue;
+      }
+    }
+    const role = ALLOWED_ELEMENT_ROLES.has(item.role) ? item.role : "custom";
+    const textVal = typeof item.text === "string" ? item.text.slice(0, 400) : "";
+    const color = typeof item.color === "string" && SAFE_COLOR_RE.test(item.color.trim()) ? item.color.trim() : "";
+    const bgColor = typeof item.bgColor === "string" && SAFE_COLOR_RE.test(item.bgColor.trim()) ? item.bgColor.trim() : "";
+    seen.add(id);
+    out.push({
+      id,
+      kind,
+      role,
+      ...(kind !== "logo" ? { text: textVal } : {}),
+      ...(assetId ? { assetId } : {}),
+      x: clampNumber(item.x, 0, 96, 5.5),
+      y: clampNumber(item.y, 0, 96, 5.5),
+      width: clampNumber(item.width, 4, 96, kind === "logo" ? 18 : kind === "badge" ? 28 : 80),
+      fontSize: clampNumber(item.fontSize, 12, 140, 32),
+      fontWeight: ALLOWED_ELEMENT_WEIGHTS.has(String(item.fontWeight || "")) ? String(item.fontWeight) : "500",
+      ...(color ? { color } : {}),
+      ...(bgColor ? { bgColor } : {}),
+      align: ALLOWED_ELEMENT_ALIGNS.has(item.align) ? item.align : "left",
+      letterSpacing: clampNumber(item.letterSpacing, 0, 16, 0),
+      visible: item.visible !== false,
+    });
+  }
+  return out;
+}
+
+function cleanOverlay(raw, previousOverlay, store, user) {
   const src = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : previousOverlay;
   if (!src || typeof src !== "object") return undefined;
   const text = (v, max = 120) => typeof v === "string" ? v.slice(0, max) : "";
@@ -202,6 +270,11 @@ function cleanOverlay(raw, previousOverlay) {
   const tableMatrix = Array.isArray(src.tableMatrix)
     ? src.tableMatrix.slice(0, 12).filter(Array.isArray).map(row => row.slice(0, 10).map(cell => text(String(cell ?? ""), 32)))
     : undefined;
+  const elements = src.elements !== undefined
+    ? cleanOverlayElements(src.elements, store, user)
+    : Array.isArray(previousOverlay?.elements)
+      ? cleanOverlayElements(previousOverlay.elements, store, user)
+      : undefined;
   return {
     enabled: src.enabled !== false,
     theme: ALLOWED_OVERLAY_THEMES.has(src.theme) ? src.theme : "editorial_light",
@@ -211,6 +284,7 @@ function cleanOverlay(raw, previousOverlay) {
     ...(tableRows ? { tableRows } : {}),
     ...(tableColumns?.length ? { tableColumns } : {}),
     ...(tableMatrix?.length ? { tableMatrix } : {}),
+    ...(elements !== undefined ? { elements } : {}),
   };
 }
 
@@ -305,7 +379,31 @@ function cleanProject(store, user, input, previous) {
     const allowedAssetKinds = new Set(["garment", "prop", "scene"]);
     const allowedTargetKinds = new Set(["product", "brand", "scene"]);
     const allowedDocKinds = new Set(["brand", "product", "scene", "person"]);
-    const character = cleanPair(rawLib.character);
+    const rawChar = rawLib.character;
+    const ownsAsset = (id) => typeof id === "string" && id.trim() && store.data.assets?.[id.trim()]?.ownerId === user.id;
+    let character = cleanPair(rawChar);
+    if (character) {
+      const personSet = new Set(project.assets?.person || []);
+      const rawFaceId = typeof rawChar?.faceAssetId === "string" ? rawChar.faceAssetId.trim() : "";
+      const faceAssetId = ownsAsset(rawFaceId) && (!personSet.size || personSet.has(rawFaceId))
+        ? rawFaceId
+        : project.assets?.person?.[0] && ownsAsset(project.assets.person[0])
+          ? project.assets.person[0]
+          : undefined;
+      const viewAssetIds = Array.isArray(rawChar?.viewAssetIds)
+        ? [...new Set(rawChar.viewAssetIds.map(id => typeof id === "string" ? id.trim() : "").filter(id => ownsAsset(id) && (!personSet.size || personSet.has(id))))].slice(0, 4)
+        : undefined;
+      if (faceAssetId) {
+        character = {
+          ...character,
+          faceAssetId,
+          ...(viewAssetIds?.length ? { viewAssetIds } : {}),
+          lockedFace: rawChar?.lockedFace !== false,
+        };
+      } else if (!project.assets?.person?.length) {
+        character = undefined;
+      }
+    }
     const scene = cleanPair(rawLib.scene);
     const creativeAssets = Array.isArray(rawLib.creativeAssets)
       ? rawLib.creativeAssets
@@ -346,7 +444,7 @@ function cleanProject(store, user, input, previous) {
       ids.forEach(id => assetOwned(store, user, id));
     }
     const prevMod = prevModules.get(module.id);
-    const cleanedOverlay = cleanOverlay(module.overlay, prevMod?.overlay);
+    const cleanedOverlay = cleanOverlay(module.overlay, prevMod?.overlay, store, user);
     if (cleanedOverlay) module.overlay = cleanedOverlay;
     else delete module.overlay;
     if (typeof module.composedAssetId === "string" && store.data.assets[module.composedAssetId]?.ownerId === user.id) {
@@ -707,6 +805,36 @@ export function compileDetailPrompts(project, rules = defaultKeywords) {
     ...(product.truthFields || []).map(item => `${item.name}：${item.value}`),
   ].filter(Boolean);
 
+  const categoryTplForLock = resolveCategoryTemplate(project.editorialConfig?.productCategory);
+  const isNonApparelForLock = categoryTplForLock.id !== "apparel";
+  const linkedChar = project.linkedLibraries?.character;
+  const candidateFaceId =
+    (typeof linkedChar?.faceAssetId === "string" && linkedChar.faceAssetId.trim()) ||
+    (project.assets?.person?.[0] || "");
+  const characterFaceAssetId =
+    candidateFaceId && (project.assets?.person?.includes(candidateFaceId) || linkedChar?.faceAssetId === candidateFaceId)
+      ? candidateFaceId
+      : undefined;
+  const characterLockEnabled = Boolean(
+    hasPersonAssets &&
+    characterFaceAssetId &&
+    (linkedChar?.lockedFace !== false),
+  );
+
+  /** 当总参考图超过模型上限时，保底保全「角色人脸锁脸锚点 + 产品解析图 + 至少 1~2 张产品实拍图」 */
+  const trimBoundAssetsPreservingAnchors = (list, maxCount, protectedIds = []) => {
+    const unique = [...new Set(list.filter(Boolean))];
+    if (!Number.isInteger(maxCount) || maxCount <= 0 || unique.length <= maxCount) return unique;
+    const mustKeep = [...new Set(protectedIds.filter(id => unique.includes(id)))];
+    const kept = [...mustKeep.slice(0, maxCount)];
+    for (const id of unique) {
+      if (kept.length >= maxCount) break;
+      if (!kept.includes(id)) kept.push(id);
+    }
+    // 严格保持 mustKeep 中的顺序（确保人脸锚点始终为 index 0）
+    return kept;
+  };
+
   let detailIndex = 0, mainIndex = 0;
   const totalCount = enabledModules.length;
   const units = enabledModules.map((module, idx) => {
@@ -722,6 +850,111 @@ export function compileDetailPrompts(project, rules = defaultKeywords) {
 
     const layered = project.renderMode === "layered" && !isParseSheet;
     const pureDataModule = layered && PURE_DATA_MODULE_TYPES.has(module.type);
+    const visualRole = resolveModuleVisualRole(module);
+    const needsModel =
+      hasPersonAssets &&
+      !isNonApparelForLock &&
+      !isParseSheet &&
+      visualRole !== "spec_sheet" &&
+      visualRole !== "macro_still" &&
+      visualRole !== "ending";
+
+    const bindings = module.asset_bindings || {};
+    const pick = (key, fallback) => bindings[key]?.length ? bindings[key] : fallback;
+    const isSpecOrEnding = PURE_DATA_MODULE_TYPES.has(module.type) || module.type === "ending";
+    const includeStyleAnchor = Boolean(
+      styleAnchorAssetId &&
+      !isParseSheet &&
+      !isSpecOrEnding &&
+      module.selectedAssetId !== styleAnchorAssetId,
+    );
+    const isSpecInLayered = pureDataModule;
+    const isSpecInDirect = !layered && PURE_DATA_MODULE_TYPES.has(module.type);
+
+    const moduleProducts = pick("product_asset_ids", allProductAssets);
+    const moduleScenes = !isParseSheet && !PURE_DATA_MODULE_TYPES.has(module.type) ? pick("scene_asset_ids", project.assets?.scene || []) : [];
+    const moduleBrands = !isParseSheet && !PURE_DATA_MODULE_TYPES.has(module.type) && !layered && logoAllowed ? pick("brand_asset_ids", project.assets?.brand || []) : [];
+    const modulePersonsRaw = pick("person_asset_ids", project.assets?.person || []);
+
+    // 为绑定角色库的出镜模块强制将面部特写（faceAssetId）置顶在 <IMAGE_1>（boundAssets[0]）
+    const lockThisModule = Boolean(needsModel && characterLockEnabled && characterFaceAssetId);
+    let orderedPersonAssets = modulePersonsRaw;
+    if (lockThisModule) {
+      orderedPersonAssets = [
+        characterFaceAssetId,
+        ...modulePersonsRaw.filter(id => id !== characterFaceAssetId),
+        ...(project.assets?.person || []).filter(id => id !== characterFaceAssetId),
+      ];
+      orderedPersonAssets = [...new Set(orderedPersonAssets)].slice(0, 2);
+    }
+
+    let boundAssets = [...new Set([
+      ...(lockThisModule ? [characterFaceAssetId] : []),
+      ...(isSpecInLayered
+        ? []
+        : isSpecInDirect
+          // 直出模式下规格表仅附带最多 2 张商品材质图满足模型最小参考图校验，严禁带人物图与光影基准图
+          ? allProductAssets.slice(0, 2)
+          : isParseSheet
+            ? pick("product_asset_ids", allProductAssets)
+            : productionMode === "model_retouch"
+              ? [...(lockThisModule ? orderedPersonAssets : modulePersonsRaw), ...(parseSheetAssetId ? [parseSheetAssetId] : []), ...(includeStyleAnchor ? [styleAnchorAssetId] : []), ...moduleProducts]
+              : [...(lockThisModule ? orderedPersonAssets : []), ...(parseSheetAssetId ? [parseSheetAssetId] : []), ...(includeStyleAnchor ? [styleAnchorAssetId] : []), ...moduleProducts, ...(!lockThisModule && needsModel ? modulePersonsRaw : [])]),
+      ...moduleScenes,
+      ...moduleBrands,
+    ])];
+
+    if (productionMode === "model_retouch" && boundAssets.length === 1 && !isParseSheet) {
+      for (const fallbackId of [...(project.assets?.scene || []), ...allRealPhotos]) {
+        if (fallbackId && !boundAssets.includes(fallbackId)) {
+          boundAssets.push(fallbackId);
+          if (boundAssets.length >= 2) break;
+        }
+      }
+      if (boundAssets.length < 2 && !pureDataModule) {
+        issues.push({ level: "warning", field: `modules.${module.id}.assets`, message: `${module.name} 当前仅 1 张参考图；AI 深度精修建议至少 2 张参考图，也可直接前往第 3 步使用免费棚拍精修排版。` });
+      }
+    }
+
+    // 超出模型最大参考图张数时，保底保留人脸锚点、产品解析图和前 2 张商品实拍图
+    const protectedIds = [
+      ...(lockThisModule ? [characterFaceAssetId] : []),
+      ...(!isParseSheet && !isSpecInLayered && !isSpecInDirect && parseSheetAssetId ? [parseSheetAssetId] : []),
+      ...(!isSpecInLayered ? moduleProducts.slice(0, 2) : []),
+    ];
+    boundAssets = trimBoundAssetsPreservingAnchors(boundAssets, model.maxImages, protectedIds);
+
+    // 构造精确到 <IMAGE_N> 的参考图索引角色说明
+    const personAuxSet = new Set(orderedPersonAssets.filter(id => id !== characterFaceAssetId));
+    const productSet = new Set(moduleProducts);
+    const sceneSet = new Set(moduleScenes);
+    const brandSet = new Set(moduleBrands);
+    const charNameForLegend = linkedChar?.name || person.name || "角色库固定模特";
+    const imageIndexLegend = boundAssets.map((id, i) => {
+      const tag = `<IMAGE_${i + 1}>`;
+      if (lockThisModule && id === characterFaceAssetId) {
+        return `${tag}：【最高优先级 · 角色库人脸锁死主锚点】[图C·人脸基准] 角色「${charNameForLegend}」面部特写——1:1 严格锁定五官比例、脸型骨相与原生气质，严禁换脸/改脸/网红脸，仅取人脸身份不继承原图无关衣物`;
+      }
+      if (needsModel && personAuxSet.has(id)) {
+        return `${tag}：[图C·角色同人辅助视图] 同一角色「${charNameForLegend}」发型/侧背轮廓/体态参考，不可借用其无关衣物`;
+      }
+      if (!isParseSheet && id === parseSheetAssetId) {
+        return `${tag}：[产品解析图] 最高优先级服装结构、版型与工艺微距锚点，严禁改款融合`;
+      }
+      if (includeStyleAnchor && id === styleAnchorAssetId) {
+        return `${tag}：[光影与色调基准图] 整套画册色温、影调与光感统一基准`;
+      }
+      if (brandSet.has(id)) {
+        return `${tag}：[图A·品牌 LOGO] 禁止重绘变形，仅允许单色反差适配`;
+      }
+      if (sceneSet.has(id)) {
+        return `${tag}：[图B·参考场景] 仅锁定空间结构、建筑材质与光线方向，严禁借用场景中任何人物脸部`;
+      }
+      if (productSet.has(id) || allProductAssets.includes(id)) {
+        return `${tag}：[图D·产品实拍] 仅提取商品主色、版型、辅料与织物纹理；若图中含他人脸部绝对禁止借用！`;
+      }
+      return `${tag}：参考素材`;
+    });
 
     const editorialUnit = buildEditorialPromptUnit({
       index: idx + 1,
@@ -744,48 +977,16 @@ export function compileDetailPrompts(project, rules = defaultKeywords) {
       truth,
       measurements,
       knowledgeSummary,
+      imageIndexLegend,
+      characterFaceLock: lockThisModule
+        ? {
+            locked: true,
+            characterName: charNameForLegend,
+            faceIndex: Math.max(1, boundAssets.indexOf(characterFaceAssetId) + 1),
+          }
+        : undefined,
     });
 
-    const bindings = module.asset_bindings || {};
-    const pick = (key, fallback) => bindings[key]?.length ? bindings[key] : fallback;
-    const isSpecOrEnding = PURE_DATA_MODULE_TYPES.has(module.type) || module.type === "ending";
-    const includeStyleAnchor = Boolean(
-      styleAnchorAssetId &&
-      !isParseSheet &&
-      !isSpecOrEnding &&
-      module.selectedAssetId !== styleAnchorAssetId,
-    );
-    const isSpecInLayered = pureDataModule;
-    const isSpecInDirect = !layered && PURE_DATA_MODULE_TYPES.has(module.type);
-    let boundAssets = [...new Set([
-      // 产品解析图完成后自动置顶作为最高优先级结构锚点
-      ...(!isParseSheet && !pureDataModule && !isSpecInDirect && parseSheetAssetId ? [parseSheetAssetId] : []),
-      // 光影基准图紧随其后锁死整套画册色温与影调（绝不污染规格表）
-      ...(includeStyleAnchor ? [styleAnchorAssetId] : []),
-      ...(isSpecInLayered
-        ? []
-        : isSpecInDirect
-          // 直出模式下规格表仅附带最多 2 张商品材质图满足模型最小参考图校验，严禁带人物图与光影基准图
-          ? allProductAssets.slice(0, 2)
-          : isParseSheet
-            ? pick("product_asset_ids", allProductAssets)
-            : productionMode === "model_retouch"
-              ? [...pick("person_asset_ids", project.assets?.person || []), ...pick("product_asset_ids", project.assets?.product || [])]
-              : [...pick("product_asset_ids", allProductAssets), ...pick("person_asset_ids", project.assets?.person || [])]),
-      ...(!isParseSheet && !PURE_DATA_MODULE_TYPES.has(module.type) ? pick("scene_asset_ids", project.assets?.scene || []) : []),
-      ...(!isParseSheet && !PURE_DATA_MODULE_TYPES.has(module.type) && !layered && logoAllowed ? pick("brand_asset_ids", project.assets?.brand || []) : []),
-    ])];
-    if (productionMode === "model_retouch" && boundAssets.length === 1 && !isParseSheet) {
-      for (const fallbackId of [...(project.assets?.scene || []), ...allRealPhotos]) {
-        if (fallbackId && !boundAssets.includes(fallbackId)) {
-          boundAssets.push(fallbackId);
-          if (boundAssets.length >= 2) break;
-        }
-      }
-      if (boundAssets.length < 2 && !pureDataModule) {
-        issues.push({ level: "warning", field: `modules.${module.id}.assets`, message: `${module.name} 当前仅 1 张参考图；AI 深度精修建议至少 2 张参考图，也可直接前往第 3 步使用免费棚拍精修排版。` });
-      }
-    }
     const unitId = isParseSheet
       ? "PARSE-001"
       : main
