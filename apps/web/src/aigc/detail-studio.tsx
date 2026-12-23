@@ -13,16 +13,20 @@ import {
   Dropdown,
   Input,
   Modal,
+  Popover,
   Progress,
   Select,
   Space,
+  Tooltip,
 } from "antd";
 import {
   ArrowRightOutlined,
   BookOutlined,
   DownloadOutlined,
   FolderOpenOutlined,
+  ReloadOutlined,
   SaveOutlined,
+  SettingOutlined,
 } from "@ant-design/icons";
 import { queryClient } from "../api";
 import {
@@ -66,6 +70,9 @@ export interface DetailStudioProps {
   tasks: Item[];
   refresh: () => void;
   onDirty: (value: boolean) => void;
+  onRefreshAll?: () => void;
+  onOpenSettings?: () => void;
+  settingsLabel?: string;
 }
 
 export function DetailStudio({
@@ -74,6 +81,9 @@ export function DetailStudio({
   status,
   refresh,
   onDirty,
+  onRefreshAll,
+  onOpenSettings,
+  settingsLabel,
 }: DetailStudioProps) {
   const { message } = App.useApp();
   const [draft, setDraft] = useState<Item>(() => ({
@@ -1378,10 +1388,66 @@ export function DetailStudio({
         </div>
 
         <div className="dst-topbar-actions">
+          {step === "studio" && (
+            <Popover
+              trigger="click"
+              placement="bottomRight"
+              content={
+                <div className="dst-kb-popover-body">
+                  <AigcKnowledgeBar
+                    domain="detail"
+                    enabled={kbConfig.knowledgeEnabled}
+                    noteIds={kbConfig.knowledgeNoteIds}
+                    hits={kbHits}
+                    onChange={(next) => {
+                      setKbConfig(next);
+                      patch({
+                        knowledgeConfig: {
+                          ...(draft.knowledgeConfig || {}),
+                          enabled: next.knowledgeEnabled,
+                          noteIds: next.knowledgeNoteIds,
+                        },
+                      });
+                    }}
+                    extra={
+                      <Button
+                        size="small"
+                        type="primary"
+                        icon={<BookOutlined />}
+                        loading={kbEnhancing}
+                        onClick={() => void runKnowledgeEnhance()}
+                      >
+                        重新应用知识库策划
+                      </Button>
+                    }
+                  />
+                  <Input
+                    size="small"
+                    value={kbFocus}
+                    placeholder="可选：输入本次详情页策划重点（回车重新应用）"
+                    allowClear
+                    onChange={(e) => setKbFocus(e.target.value)}
+                    onPressEnter={() => void runKnowledgeEnhance()}
+                  />
+                </div>
+              }
+            >
+              <Button size="small" icon={<BookOutlined />}>
+                知识库
+                {kbConfig.knowledgeEnabled ? (
+                  <span className="dst-kb-trigger-dot" title="知识库增强已开启">
+                    {kbConfig.knowledgeNoteIds.length > 0
+                      ? kbConfig.knowledgeNoteIds.length
+                      : ""}
+                  </span>
+                ) : null}
+              </Button>
+            </Popover>
+          )}
           <Select<number>
             size="small"
             placeholder="历史版本"
-            style={{ width: 140 }}
+            style={{ width: 132 }}
             value={undefined}
             options={(draft.versions || []).map((v: Item) => ({
               value: v.version,
@@ -1412,6 +1478,28 @@ export function DetailStudio({
             保存
           </Button>
           {primaryAction}
+          {onRefreshAll && (
+            <Tooltip title="刷新">
+              <Button
+                size="small"
+                type="text"
+                icon={<ReloadOutlined />}
+                aria-label="刷新"
+                onClick={onRefreshAll}
+              />
+            </Tooltip>
+          )}
+          {onOpenSettings && (
+            <Tooltip title={settingsLabel || "AI 模型与连接"}>
+              <Button
+                size="small"
+                type="text"
+                icon={<SettingOutlined />}
+                aria-label={settingsLabel || "AI 模型与连接"}
+                onClick={onOpenSettings}
+              />
+            </Tooltip>
+          )}
         </div>
       </div>
 
@@ -1495,7 +1583,7 @@ export function DetailStudio({
               </Button>
             }
           />
-          <div className="aigc-kb-assist-panel" style={{ marginTop: 8 }}>
+          <div className="aigc-kb-assist-panel" style={{ marginTop: 0, marginBottom: 0 }}>
             <div className="aigc-kb-assist-row">
               <Input
                 size="small"
@@ -1575,68 +1663,39 @@ export function DetailStudio({
       )}
 
       {step === "studio" && (
-        <>
-          <AigcKnowledgeBar
-            domain="detail"
-            compact
-            enabled={kbConfig.knowledgeEnabled}
-            noteIds={kbConfig.knowledgeNoteIds}
-            hits={kbHits}
-            onChange={(next) => {
-              setKbConfig(next);
-              patch({
-                knowledgeConfig: {
-                  ...(draft.knowledgeConfig || {}),
-                  enabled: next.knowledgeEnabled,
-                  noteIds: next.knowledgeNoteIds,
-                },
-              });
-            }}
-            extra={
-              <Button
-                size="small"
-                icon={<BookOutlined />}
-                loading={kbEnhancing}
-                onClick={() => void runKnowledgeEnhance()}
-              >
-                重新应用知识库策划
-              </Button>
-            }
-          />
-          <StudioWorkspaceStep
-            draft={draft}
-            patch={patch}
-            modules={modules}
-            enabledModules={enabledModules}
-            outputs={outputs}
-            selectedModule={selectedModule}
-            setSelectedModuleId={setSelectedModuleId}
-            patchModule={patchModule}
-            reorderModules={reorderModules}
-            previewMode={previewMode}
-            setPreviewMode={setPreviewMode}
-            globalTheme={globalTheme}
-            setGlobalTheme={setGlobalTheme}
-            isModelRetouch={isModelRetouch}
-            autoRetouch={autoRetouch}
-            setAutoRetouch={setAutoRetouch}
-            imageModelConfigured={Boolean(imageModel?.configured)}
-            stats={stats}
-            busy={busy}
-            compiled={compiled}
-            setCompiled={setCompiled}
-            editorialPack={editorialPack}
-            loadEditorialPack={loadEditorialPack}
-            qaResult={qaResult}
-            qaOnlyIssues={qaOnlyIssues}
-            localFolderConnected={Boolean(localFolder)}
-            localComposedPreviews={localComposedPreviews}
-            replaceModuleImage={replaceModuleImage}
-            runAction={runAction}
-            onSuccess={(msg) => message.success(msg)}
-            onError={(msg) => message.error(msg)}
-          />
-        </>
+        <StudioWorkspaceStep
+          draft={draft}
+          patch={patch}
+          modules={modules}
+          enabledModules={enabledModules}
+          outputs={outputs}
+          selectedModule={selectedModule}
+          setSelectedModuleId={setSelectedModuleId}
+          patchModule={patchModule}
+          reorderModules={reorderModules}
+          previewMode={previewMode}
+          setPreviewMode={setPreviewMode}
+          globalTheme={globalTheme}
+          setGlobalTheme={setGlobalTheme}
+          isModelRetouch={isModelRetouch}
+          autoRetouch={autoRetouch}
+          setAutoRetouch={setAutoRetouch}
+          imageModelConfigured={Boolean(imageModel?.configured)}
+          stats={stats}
+          busy={busy}
+          compiled={compiled}
+          setCompiled={setCompiled}
+          editorialPack={editorialPack}
+          loadEditorialPack={loadEditorialPack}
+          qaResult={qaResult}
+          qaOnlyIssues={qaOnlyIssues}
+          localFolderConnected={Boolean(localFolder)}
+          localComposedPreviews={localComposedPreviews}
+          replaceModuleImage={replaceModuleImage}
+          runAction={runAction}
+          onSuccess={(msg) => message.success(msg)}
+          onError={(msg) => message.error(msg)}
+        />
       )}
 
       <LibraryModals

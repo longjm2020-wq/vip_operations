@@ -785,7 +785,9 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
               )}
             </div>
 
-            <div className="dst-long-preview-scroll">
+            <div
+              className={`dst-long-preview-scroll${viewScope === "detail" ? " is-detail-scroll" : ""}`}
+            >
               <div
                 className={
                   viewScope === "main"

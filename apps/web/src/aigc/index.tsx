@@ -390,40 +390,43 @@ function AigcStudio() {
       description: "剧集圣经、分集拆镜与尾帧接力",
     },
   ];
+  const hidePageHeader = Boolean(projectId && kind === "detail");
   return (
     <div className={`aigc-page${!projectId && view === "home" ? " aigc-home" : ""}`}>
-      <header className="aigc-page-header">
-        <h1>
-          {projectId ? tools.find((t) => t.kind === kind)?.title : "AIGC 创作空间"}
-        </h1>
-        <Space size={6}>
-          <Button
-            type="text"
-            icon={<ReloadOutlined />}
-            onClick={() => {
-              void reload();
-              void loadCatalog().catch((e) => message.error(e.message));
-            }}
-          >
-            刷新
-          </Button>
-          {status.manage && (
+      {!hidePageHeader && (
+        <header className="aigc-page-header">
+          <h1>
+            {projectId ? tools.find((t) => t.kind === kind)?.title : "AIGC 创作空间"}
+          </h1>
+          <Space size={6}>
             <Button
               type="text"
-              icon={<SettingOutlined />}
+              icon={<ReloadOutlined />}
               onClick={() => {
-                if (canOpenUnifiedAiSettings) {
-                  routerNavigate("/settings/ai?tab=connections&provider=specialized");
-                } else {
-                  setSettings(true);
-                }
+                void reload();
+                void loadCatalog().catch((e) => message.error(e.message));
               }}
             >
-              {canOpenUnifiedAiSettings ? "AI 模型与连接" : "服务设置"}
+              刷新
             </Button>
-          )}
-        </Space>
-      </header>
+            {status.manage && (
+              <Button
+                type="text"
+                icon={<SettingOutlined />}
+                onClick={() => {
+                  if (canOpenUnifiedAiSettings) {
+                    routerNavigate("/settings/ai?tab=connections&provider=specialized");
+                  } else {
+                    setSettings(true);
+                  }
+                }}
+              >
+                {canOpenUnifiedAiSettings ? "AI 模型与连接" : "服务设置"}
+              </Button>
+            )}
+          </Space>
+        </header>
+      )}
       {error && (
         <Alert
           style={{ marginBottom: 20 }}
@@ -468,6 +471,22 @@ function AigcStudio() {
                     onDirty={(v) => {
                       dirty.current = v;
                     }}
+                    onRefreshAll={() => {
+                      void reload();
+                      void loadCatalog().catch((e) => message.error(e.message));
+                    }}
+                    onOpenSettings={
+                      status.manage
+                        ? () => {
+                            if (canOpenUnifiedAiSettings) {
+                              routerNavigate("/settings/ai?tab=connections&provider=specialized");
+                            } else {
+                              setSettings(true);
+                            }
+                          }
+                        : undefined
+                    }
+                    settingsLabel={canOpenUnifiedAiSettings ? "AI 模型与连接" : "服务设置"}
                   />
                 ) : (
                   <DigitalEditor

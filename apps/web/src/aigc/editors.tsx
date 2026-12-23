@@ -37,6 +37,9 @@ type EditorProps = {
   tasks: Item[];
   refresh: () => void;
   onDirty: (value: boolean) => void;
+  onRefreshAll?: () => void;
+  onOpenSettings?: () => void;
+  settingsLabel?: string;
 };
 export function VideoEditor({
   initial,
