@@ -36,9 +36,12 @@ import {
   DeleteOutlined,
   DownloadOutlined,
   ExpandOutlined,
+  EyeInvisibleOutlined,
+  EyeOutlined,
   HolderOutlined,
   PlusOutlined,
   ReloadOutlined,
+  ScissorOutlined,
   SunOutlined,
   UndoOutlined,
   UploadOutlined,
@@ -79,6 +82,8 @@ export interface StudioWorkspaceStepProps {
   commitModuleChange: (id: string, updater: (m: Item) => Item) => void;
   extractModuleElements: (moduleId: string, force?: boolean) => Promise<void>;
   extractingModuleIds: Record<string, boolean>;
+  splitModuleLayers: (moduleId: string) => Promise<void>;
+  splittingModuleId: string;
   preloadStats: { ready: number; total: number };
   autoSyncState: "idle" | "saving" | "saved";
   reorderModules: (sourceId: string, targetId: string) => void;
@@ -143,6 +148,8 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
     commitModuleChange,
     extractModuleElements,
     extractingModuleIds,
+    splitModuleLayers,
+    splittingModuleId,
     preloadStats,
     autoSyncState,
     reorderModules,
@@ -340,6 +347,16 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
   const isExtractingCurrent = Boolean(
     selectedModule && extractingModuleIds[selectedModule.id],
   );
+  const isSplittingCurrent = Boolean(
+    selectedModule && splittingModuleId === selectedModule.id,
+  );
+  const isLayeredModule = Boolean(
+    selectedModule &&
+      (draft.renderMode === "layered" ||
+        selectedModule.overlay?.cleanBaseAssetId ||
+        selectedElements.some((el) => el.source === "layered")),
+  );
+  const brandAssetIdForLayer = draft.assets?.brand?.[0];
   const currentModuleAnalyzed = Boolean(
     selectedModule &&
       selectedRawAsset &&
@@ -425,8 +442,86 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
     setSelectedElementId("");
   };
 
+  const addTransparentLayer = (kind: "text" | "divider" | "logo") => {
+    if (!selectedModule) return;
+    const id = `layer-${Date.now().toString(36).slice(-5)}`;
+    let nextEl: DetailOverlayElement;
+    if (kind === "logo") {
+      if (!brandAssetIdForLayer) return;
+      nextEl = {
+        id,
+        kind: "logo",
+        role: "logo",
+        source: "layered",
+        label: "品牌 LOGO",
+        assetId: brandAssetIdForLayer,
+        x: 6,
+        y: 5,
+        width: 18,
+        fontSize: 22,
+        fontWeight: "500",
+        align: "left",
+        letterSpacing: 0,
+        modified: true,
+        visible: true,
+      };
+    } else if (kind === "divider") {
+      nextEl = {
+        id,
+        kind: "divider",
+        role: "divider",
+        source: "layered",
+        label: "装饰细线",
+        x: 42,
+        y: 26,
+        width: 16,
+        height: 0.25,
+        color: themeTokens.divider,
+        align: "left",
+        modified: true,
+        visible: true,
+      };
+    } else {
+      nextEl = {
+        id,
+        kind: "text",
+        role: "custom",
+        source: "layered",
+        label: "新文字",
+        text: "点击双击修改文字",
+        x: 20,
+        y: 20,
+        width: 56,
+        fontSize: 34,
+        fontWeight: "500",
+        fontFamily: globalTheme === "promo_bold" ? "sans" : "serif",
+        color: themeTokens.textPrimary,
+        align: "left",
+        letterSpacing: 1,
+        modified: true,
+        visible: true,
+      };
+    }
+    updateElementsForModule(selectedModule.id, [...selectedElements, nextEl], true);
+    setSelectedElementId(id);
+  };
+
   const resetAllElementsToOriginal = () => {
     if (!selectedModule) return;
+    if (selectedModule.overlay?.cleanBaseAssetId) {
+      commitModuleChange(selectedModule.id, (m) => ({
+        ...m,
+        overlay: {
+          ...m.overlay,
+          cleanBaseAssetId: "",
+          elements: [],
+          elementsSourceAssetId: "",
+        },
+      }));
+      setSelectedElementId("");
+      onSuccess("已解除拆层并恢复原始底图");
+      return;
+    }
     const next = selectedElements
       .filter((el) => el.source === "detected" && el.origBox)
       .map((el) => ({
@@ -778,19 +873,23 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                     previewMode === "composed" &&
                     !isParse &&
                     Boolean(rawId || mod.composedAssetId);
-                  const baseUrlForCanvas = rawId
-                    ? assetPreviewUrl(rawId)
-                    : localPreviewUrl
-                      ? localPreviewUrl
-                      : mod.composedAssetId
-                        ? assetPreviewUrl(mod.composedAssetId)
-                        : "";
+                  const cleanBaseId = mod.overlay?.cleanBaseAssetId;
+                  const baseUrlForCanvas = cleanBaseId
+                    ? assetPreviewUrl(cleanBaseId)
+                    : rawId
+                      ? assetPreviewUrl(rawId)
+                      : localPreviewUrl
+                        ? localPreviewUrl
+                        : mod.composedAssetId
+                          ? assetPreviewUrl(mod.composedAssetId)
+                          : "";
                   const hasModifiedElements =
-                    Array.isArray(mod.overlay?.elements) &&
-                    mod.overlay.elements.some(
-                      (el: DetailOverlayElement) =>
-                        isDetectedElementDirty(el) || el.source !== "detected",
-                    );
+                    Boolean(cleanBaseId) ||
+                    (Array.isArray(mod.overlay?.elements) &&
+                      mod.overlay.elements.some(
+                        (el: DetailOverlayElement) =>
+                          isDetectedElementDirty(el) || el.source !== "detected",
+                      ));
                   const mountInteractiveCanvas =
                     canInteractive && Boolean(baseUrlForCanvas) && (isSel || hasModifiedElements);
                   const modTheme = mod.overlay?.theme || globalTheme;
@@ -980,6 +1079,16 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                       </Button>
                     </Upload>
                   </span>
+                  {selectedPreviewAsset && !selectedIsPureData && (
+                    <Tooltip title="下载本屏多图层 PSD（可用 Photoshop 编辑）">
+                      <Button
+                        size="small"
+                        href={`/api/v1/aigc/detail-projects/${encodeURIComponent(draft.id)}/export-psd?moduleId=${encodeURIComponent(selectedModule.id)}`}
+                      >
+                        PSD
+                      </Button>
+                    </Tooltip>
+                  )}
                   {selectedPreviewAsset && (
                     <Tooltip title="下载单屏">
                       <Button
@@ -1032,7 +1141,17 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                         {selectedHasVisualImage ? (
                           <div className="dst-el-manager">
                             <div className="dst-el-toolbar-row">
-                              {isExtractingCurrent ? (
+                              {isSplittingCurrent ? (
+                                <span className="dst-el-status-pill is-loading">
+                                  <Spin size="small" />
+                                  拆分图层中…
+                                </span>
+                              ) : isLayeredModule ? (
+                                <span className="dst-el-status-pill is-layered">
+                                  <span className="dst-el-status-dot" />
+                                  真透明分层 · {selectedElements.filter((el) => el.deleted !== true).length} 层
+                                </span>
+                              ) : isExtractingCurrent ? (
                                 <span className="dst-el-status-pill is-loading">
                                   <Spin size="small" />
                                   解析文字中…
@@ -1056,23 +1175,39 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                                   重试识别
                                 </Button>
                               )}
-                              {preloadStats.total > 1 && preloadStats.ready < preloadStats.total && (
+                              {!isLayeredModule && draft.renderMode !== "layered" && (
+                                <Tooltip title="用光影无痕修补剥离背景，将 LOGO/文字拆分为真正独立的透明图层（可导出 PSD）">
+                                  <Button
+                                    size="small"
+                                    type="primary"
+                                    ghost
+                                    icon={<ScissorOutlined />}
+                                    loading={isSplittingCurrent}
+                                    onClick={() => void splitModuleLayers(selectedModule.id)}
+                                  >
+                                    拆成透明图层
+                                  </Button>
+                                </Tooltip>
+                              )}
+                              {!isLayeredModule && preloadStats.total > 1 && preloadStats.ready < preloadStats.total && (
                                 <span className="dst-el-preload-meta">
                                   预热 {preloadStats.ready}/{preloadStats.total}
                                 </span>
                               )}
-                              <Tooltip title="重新识别本屏图中元素">
-                                <Button
-                                  size="small"
-                                  type="text"
-                                  icon={<ReloadOutlined />}
-                                  loading={isExtractingCurrent}
-                                  aria-label="重新识别本屏图中元素"
-                                  onClick={() =>
-                                    void extractModuleElements(selectedModule.id, true)
-                                  }
-                                />
-                              </Tooltip>
+                              {!selectedModule.overlay?.cleanBaseAssetId && (
+                                <Tooltip title="重新识别本屏图中元素">
+                                  <Button
+                                    size="small"
+                                    type="text"
+                                    icon={<ReloadOutlined />}
+                                    loading={isExtractingCurrent}
+                                    aria-label="重新识别本屏图中元素"
+                                    onClick={() =>
+                                      void extractModuleElements(selectedModule.id, true)
+                                    }
+                                  />
+                                </Tooltip>
+                              )}
                               <Button
                                 size="small"
                                 type={marqueeMode ? "primary" : "default"}
@@ -1081,8 +1216,8 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                               >
                                 {marqueeMode ? "拖拽框选中…" : "框选局部改字"}
                               </Button>
-                              {hasDirtyElements && (
-                                <Tooltip title="撤销本屏全部局部改动，恢复原图">
+                              {(hasDirtyElements || Boolean(selectedModule.overlay?.cleanBaseAssetId)) && (
+                                <Tooltip title={selectedModule.overlay?.cleanBaseAssetId ? "解除拆层并恢复原始底图" : "撤销本屏全部局部改动，恢复原图"}>
                                   <Button
                                     size="small"
                                     type="text"
@@ -1092,6 +1227,21 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                                     恢复原图
                                   </Button>
                                 </Tooltip>
+                              )}
+                            </div>
+
+                            <div className="dst-el-add-row">
+                              <span className="dst-gap-label">添加透明层</span>
+                              <Button size="small" icon={<PlusOutlined />} onClick={() => addTransparentLayer("text")}>
+                                文字
+                              </Button>
+                              <Button size="small" icon={<PlusOutlined />} onClick={() => addTransparentLayer("divider")}>
+                                细线
+                              </Button>
+                              {brandAssetIdForLayer && (
+                                <Button size="small" icon={<PlusOutlined />} onClick={() => addTransparentLayer("logo")}>
+                                  LOGO
+                                </Button>
                               )}
                             </div>
 
@@ -1129,7 +1279,7 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
 
                             {activeElement && activeElement.deleted !== true ? (
                               <div className="dst-el-props">
-                                {activeElement.kind !== "logo" && (
+                                {activeElement.kind !== "logo" && activeElement.kind !== "divider" && (
                                   <Input.TextArea
                                     rows={3}
                                     placeholder="修改元素文字内容（即改即刷新）"
@@ -1139,8 +1289,8 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                                     }
                                   />
                                 )}
+                                {activeElement.kind !== "logo" && activeElement.kind !== "divider" && (
                                 <div className="dst-el-props-row">
-                                  {activeElement.kind !== "logo" && (
                                     <InputNumber
                                       size="small"
                                       min={12}
@@ -1152,8 +1302,6 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                                         updateActiveElement({ fontSize: Number(v || 24) })
                                       }
                                     />
-                                  )}
-                                  {activeElement.kind !== "logo" && (
                                     <Space.Compact size="small">
                                       <Button
                                         type={activeElement.align === "left" ? "primary" : "default"}
@@ -1171,8 +1319,6 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                                         onClick={() => updateActiveElement({ align: "right" })}
                                       />
                                     </Space.Compact>
-                                  )}
-                                  {activeElement.kind !== "logo" && (
                                     <Space.Compact size="small">
                                       <Button
                                         type={(activeElement.fontFamily || "sans") === "sans" ? "primary" : "default"}
@@ -1187,8 +1333,6 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                                         宋体
                                       </Button>
                                     </Space.Compact>
-                                  )}
-                                  {activeElement.kind !== "logo" && (
                                     <Button
                                       size="small"
                                       type={
@@ -1207,8 +1351,8 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                                     >
                                       加粗
                                     </Button>
-                                  )}
                                 </div>
+                                )}
                                 {activeElement.kind !== "logo" && (
                                   <div className="dst-el-props-row">
                                     <span className="dst-gap-label">字色</span>
@@ -1281,6 +1425,18 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                                   </div>
                                 )}
                                 <Space size={6}>
+                                  <Button
+                                    size="small"
+                                    icon={activeElement.visible === false ? <EyeOutlined /> : <EyeInvisibleOutlined />}
+                                    onClick={() =>
+                                      updateActiveElement(
+                                        { visible: activeElement.visible === false },
+                                        activeElement.source === "detected",
+                                      )
+                                    }
+                                  >
+                                    {activeElement.visible === false ? "显示" : "隐藏"}
+                                  </Button>
                                   {activeElement.source === "detected" &&
                                     activeElement.modified && (
                                       <Button

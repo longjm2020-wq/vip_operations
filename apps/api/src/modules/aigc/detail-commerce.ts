@@ -35,8 +35,10 @@ import {
   estimateDetectedFontSize,
   isDetectedElementDirty,
   measureCjkTextUnits,
+  resolveModuleOverlayElements,
   type DetailOverlayElement,
 } from "../../../../../packages/aigc-engine/vendor/shared/detail-overlay-layout.mjs";
+import { encodeLayeredPsd, type PsdLayerInput } from "./psd-writer.js";
 import { extractJsonObject, extractMessageText } from "../../ai-chat-response.js";
 import { executeChatWithQuotaFallback } from "../../ai-quota-router.js";
 import { canUsePersonalAssistant } from "../../../../../packages/contracts/src/personal-assistant.js";
@@ -97,6 +99,7 @@ export interface DetailModuleOverlay {
   tableMatrix?: string[][];
   elements?: DetailOverlayElement[];
   elementsSourceAssetId?: string;
+  cleanBaseAssetId?: string;
   elementsVersion?: number;
 }
 
@@ -1231,6 +1234,17 @@ function buildCustomElementsOverlaySvg(params: {
   for (const el of elements) {
     if (!el || el.deleted === true || el.visible === false || el.kind === "logo") continue;
     if (el.source === "detected" && !el.modified) continue;
+    if (el.kind === "divider") {
+      const pxX = Math.round((Number(el.x || 0) / 100) * width);
+      const pxY = Math.round((Number(el.y || 0) / 100) * height);
+      const pxW = Math.max(16, Math.round((Number(el.width ?? 14) / 100) * width));
+      const lineThick = Math.max(2, Math.round(2.5 * scale));
+      const color = el.color || t.divider;
+      parts.push(
+        `<rect x="${pxX}" y="${pxY}" width="${pxW}" height="${lineThick}" rx="${Math.round(lineThick / 2)}" fill="${escapeXml(color)}"/>`,
+      );
+      continue;
+    }
     const text = String(el.text || "").trim();
     if (!text) continue;
     const pxX = Math.round((Number(el.x || 0) / 100) * width);
@@ -1293,6 +1307,205 @@ function buildCustomElementsOverlaySvg(params: {
   return parts.join("");
 }
 
+/**
+ * 将单个元素渲染为与整屏画布同尺寸的透明底 RGBA 与 PNG 缓冲（供分层导出与 PSD 打包）。
+ */
+async function renderSingleElementLayerRgba(params: {
+  width: number;
+  height: number;
+  theme: DetailOverlayTheme;
+  el: DetailOverlayElement;
+  readAssetBuffer?: (assetId: string) => Promise<Buffer | undefined>;
+}): Promise<{ rgba: Buffer; png: Buffer } | null> {
+  const { width, height, theme, el, readAssetBuffer } = params;
+  if (!el || el.deleted === true) return null;
+
+  if (el.kind === "logo" && el.assetId && readAssetBuffer) {
+    const logoRaw = await readAssetBuffer(el.assetId).catch(() => undefined);
+    if (!logoRaw?.length) return null;
+    try {
+      const targetW = Math.max(24, Math.min(width, Math.round(((el.width ?? 18) / 100) * width)));
+      const left = Math.max(0, Math.min(width - 8, Math.round((Number(el.x || 0) / 100) * width)));
+      const top = Math.max(0, Math.min(height - 8, Math.round((Number(el.y || 0) / 100) * height)));
+      const logoBuf = await sharp(logoRaw, { limitInputPixels: 32_000_000 })
+        .rotate()
+        .resize({ width: targetW, height: Math.round(height * 0.4), fit: "inside", withoutEnlargement: false })
+        .png()
+        .toBuffer();
+      const canvasPipe = sharp({
+        create: { width, height, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } },
+      }).composite([{ input: logoBuf, left, top }]);
+      const [rgba, png] = await Promise.all([
+        canvasPipe.clone().ensureAlpha().raw().toBuffer(),
+        canvasPipe.clone().png({ compressionLevel: 8 }).toBuffer(),
+      ]);
+      return { rgba, png };
+    } catch {
+      return null;
+    }
+  }
+
+  const singleSvg = buildCustomElementsOverlaySvg({
+    width,
+    height,
+    theme,
+    elements: [{ ...el, source: el.source === "detected" ? "layered" : el.source, visible: true, deleted: false, origBox: undefined, eraseBg: "transparent" }],
+  });
+  const canvasPipe = sharp({
+    create: { width, height, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } },
+  }).composite([{ input: Buffer.from(singleSvg), left: 0, top: 0 }]);
+  const [rgba, png] = await Promise.all([
+    canvasPipe.clone().ensureAlpha().raw().toBuffer(),
+    canvasPipe.clone().png({ compressionLevel: 8 }).toBuffer(),
+  ]);
+  return { rgba, png };
+}
+
+/**
+ * 清理图层文件名，确保 ZIP 路径安全跨平台且可读。
+ */
+function sanitizeLayerFileName(raw: string, fallback: string): string {
+  const cleaned = String(raw || "")
+    .replace(/[\\/:*?"<>|\r\n\t]+/g, "_")
+    .replace(/\s+/g, "_")
+    .replace(/_+/g, "_")
+    .replace(/^_|_$/g, "")
+    .slice(0, 24);
+  return cleaned || fallback;
+}
+
+/**
+ * 为单屏生成完整透明分层包：纯净底图 PNG/RGBA + 各独立透明元素 PNG/RGBA + 合成图 + 标准多图层 PSD。
+ */
+export async function renderModuleLayerPackage(params: {
+  module: DetailModuleInput;
+  project: DetailProjectLike;
+  baseImage?: Buffer;
+  cleanBaseImage?: Buffer;
+  themeOverride?: DetailOverlayTheme;
+  readAssetBuffer?: (assetId: string) => Promise<Buffer | undefined>;
+}): Promise<{
+  width: number;
+  height: number;
+  basePng: Buffer;
+  baseRgba: Buffer;
+  elementLayers: Array<{ index: number; id: string; name: string; png: Buffer; rgba: Buffer; visible: boolean }>;
+  compositePng: Buffer;
+  compositeRgba: Buffer;
+  psdBuffer: Buffer;
+}> {
+  const { module, project, baseImage, cleanBaseImage, readAssetBuffer } = params;
+  const main = isMainModule(module);
+  const ratio = main
+    ? project.outputRatios?.main_image || "1:1"
+    : project.outputRatios?.detail_page || "3:4";
+  const { width, height } = resolveCanvasSize(ratio, main);
+  const theme: DetailOverlayTheme =
+    params.themeOverride || module.overlay?.theme || "morandi_orient";
+
+  let effectiveBase = cleanBaseImage || baseImage;
+  if (!effectiveBase && module.overlay?.cleanBaseAssetId && readAssetBuffer) {
+    effectiveBase = await readAssetBuffer(module.overlay.cleanBaseAssetId).catch(() => undefined);
+  }
+
+  const resolvedElements: DetailOverlayElement[] = Array.isArray(module.overlay?.elements)
+    ? module.overlay.elements
+    : resolveModuleOverlayElements(module, project, theme);
+
+  // 构造纯净无字底图 RGBA
+  const baseSharp = effectiveBase
+    ? sharp(effectiveBase, { limitInputPixels: 64_000_000 })
+        .rotate()
+        .resize(width, height, { fit: "cover", position: "attention" })
+        .toColourspace("srgb")
+        .ensureAlpha()
+    : sharp({
+        create: { width, height, channels: 4, background: THEME_TOKENS[theme].canvasBg },
+      });
+  const baseRawObj = await baseSharp.clone().raw().toBuffer({ resolveWithObject: true });
+  let baseRgba = baseRawObj.data;
+
+  // 若无现成 cleanBase 且存在带 origBox 的原图元素，自动在导出时执行 Coons 无痕修补得到干净底图
+  const needCleanBoxes =
+    !cleanBaseImage && !module.overlay?.cleanBaseAssetId
+      ? resolvedElements.filter((el) => el?.origBox && el.eraseBg !== "transparent")
+      : [];
+  if (effectiveBase && needCleanBoxes.length) {
+    let working = sharp(baseRgba, { raw: { width, height, channels: 4 } });
+    const patches: OverlayOptions[] = [];
+    for (const el of needCleanBoxes) {
+      const p = buildCoonsPatchRgba(baseRgba, width, height, 4, el.origBox!);
+      if (!p) continue;
+      const patchPng = await sharp(p.rgba, {
+        raw: { width: p.width, height: p.height, channels: 4 },
+      })
+        .png()
+        .toBuffer();
+      patches.push({ input: patchPng, left: p.left, top: p.top });
+    }
+    if (patches.length) {
+      working = working.composite(patches);
+      baseRgba = await working.ensureAlpha().raw().toBuffer();
+    }
+  }
+  const basePng = await sharp(baseRgba, { raw: { width, height, channels: 4 } })
+    .png({ compressionLevel: 8 })
+    .toBuffer();
+
+  // 逐个渲染独立透明元素图层
+  const elementLayers: Array<{ index: number; id: string; name: string; png: Buffer; rgba: Buffer; visible: boolean }> = [];
+  const composites: OverlayOptions[] = [];
+  let layerIdx = 0;
+  for (const el of resolvedElements) {
+    if (!el || el.deleted === true) continue;
+    const rendered = await renderSingleElementLayerRgba({
+      width,
+      height,
+      theme,
+      el,
+      readAssetBuffer,
+    });
+    if (!rendered) continue;
+    layerIdx++;
+    const displayName =
+      el.label ||
+      (el.kind === "logo" ? "品牌LOGO" : el.kind === "divider" ? "装饰细线" : (el.text || "文字层").slice(0, 12));
+    const visible = el.visible !== false;
+    elementLayers.push({
+      index: layerIdx,
+      id: el.id,
+      name: sanitizeLayerFileName(displayName, `layer_${layerIdx}`),
+      png: rendered.png,
+      rgba: rendered.rgba,
+      visible,
+    });
+    if (visible) {
+      composites.push({ input: rendered.png, left: 0, top: 0 });
+    }
+  }
+
+  const compPipe = sharp(baseRgba, { raw: { width, height, channels: 4 } });
+  const compWithLayers = composites.length ? compPipe.composite(composites) : compPipe;
+  const [compositeRgba, compositePng] = await Promise.all([
+    compWithLayers.clone().ensureAlpha().raw().toBuffer(),
+    compWithLayers.clone().png({ compressionLevel: 8 }).toBuffer(),
+  ]);
+
+  const psdLayers: PsdLayerInput[] = [
+    { name: "00_纯净底图", rgba: baseRgba, width, height, visible: true },
+    ...elementLayers.map((l) => ({
+      name: `${String(l.index).padStart(2, "0")}_${l.name}`,
+      rgba: l.rgba,
+      width,
+      height,
+      visible: l.visible,
+    })),
+  ];
+  const psdBuffer = encodeLayeredPsd({ width, height, compositeRgba, layers: psdLayers });
+
+  return { width, height, basePng, baseRgba, elementLayers, compositePng, compositeRgba, psdBuffer };
+}
+
 /** 确定性合成单屏详情页或主图 PNG（纯服务端 SVG + Sharp，零错字可秒改，支持自定义元素与图A LOGO） */
 export async function composeDetailModuleImage(params: {
   module: DetailModuleInput;
@@ -1301,7 +1514,11 @@ export async function composeDetailModuleImage(params: {
   themeOverride?: DetailOverlayTheme;
   readAssetBuffer?: (assetId: string) => Promise<Buffer | undefined>;
 }): Promise<{ buffer: Buffer; width: number; height: number }> {
-  const { module, project, baseImage, readAssetBuffer } = params;
+  const { module, project, readAssetBuffer } = params;
+  let { baseImage } = params;
+  if (!baseImage && module.overlay?.cleanBaseAssetId && readAssetBuffer) {
+    baseImage = await readAssetBuffer(module.overlay.cleanBaseAssetId).catch(() => undefined);
+  }
   const main = isMainModule(module);
   const ratio = main
     ? project.outputRatios?.main_image || "1:1"
@@ -1442,9 +1659,15 @@ async function encodeBoundedJpeg(
 export async function buildDetailPlatformExportZip(params: {
   project: DetailProjectLike;
   platform: DetailPlatformPreset;
-  assets: Array<{ module: DetailModuleInput; buffer: Buffer }>;
+  assets: Array<{
+    module: DetailModuleInput;
+    buffer: Buffer;
+    rawBaseBuffer?: Buffer;
+    cleanBaseBuffer?: Buffer;
+  }>;
   screenGapPx?: number;
   screenGapColor?: string;
+  readAssetBuffer?: (assetId: string) => Promise<Buffer | undefined>;
 }): Promise<{ buffer: Buffer; fileName: string; fileCount: number }> {
   const spec = PLATFORM_SPECS[params.platform] || PLATFORM_SPECS.taobao;
   const zip = new JSZip();
@@ -1472,12 +1695,13 @@ export async function buildDetailPlatformExportZip(params: {
     (item) => !isMainModule(item.module) && item.module.type !== "parse_sheet",
   ).length;
 
-  for (const { module, buffer } of params.assets) {
+  for (const { module, buffer, rawBaseBuffer, cleanBaseBuffer } of params.assets) {
     const main = isMainModule(module);
     if (params.platform === "original") {
       const folder = main ? "main" : "detail";
       const curDetailIdx = main ? 0 : ++detailIdx;
-      const file = `${folder}/${String(main ? ++mainIdx : curDetailIdx).padStart(2, "0")}_${module.id}.png`;
+      const curSeq = String(main ? ++mainIdx : curDetailIdx).padStart(2, "0");
+      const file = `${folder}/${curSeq}_${module.id}.png`;
       let pngPipe = sharp(buffer, { limitInputPixels: 64_000_000 });
       if (!main && module.type !== "parse_sheet" && screenGapPx > 0 && curDetailIdx < totalDetailCount) {
         pngPipe = pngPipe.extend({ bottom: screenGapPx, background: resolvedGapColor });
@@ -1486,6 +1710,30 @@ export async function buildDetailPlatformExportZip(params: {
       zip.file(file, png);
       if (!main) detailHtmlImgs.push(file);
       fileCount++;
+
+      // 对非解析图视觉屏同步附带透明分层 PNG 目录与标准多图层 .psd
+      if (module.type !== "parse_sheet" && (rawBaseBuffer || cleanBaseBuffer || Array.isArray(module.overlay?.elements))) {
+        try {
+          const pkg = await renderModuleLayerPackage({
+            module,
+            project: params.project,
+            baseImage: rawBaseBuffer || buffer,
+            cleanBaseImage: cleanBaseBuffer,
+            readAssetBuffer: params.readAssetBuffer,
+          });
+          const layerDir = `layers/${curSeq}_${module.id}`;
+          zip.file(`${layerDir}/00_base.png`, pkg.basePng);
+          fileCount++;
+          for (const layer of pkg.elementLayers) {
+            zip.file(`${layerDir}/${String(layer.index).padStart(2, "0")}_${layer.name}.png`, layer.png);
+            fileCount++;
+          }
+          zip.file(`psd/${curSeq}_${module.id}.psd`, pkg.psdBuffer);
+          fileCount++;
+        } catch {
+          // 单屏分层打包异常不阻断主成品图导出
+        }
+      }
       continue;
     }
 
@@ -2088,7 +2336,7 @@ export async function handleDetailCommerce(
   }
 
   const match =
-    /^\/detail-projects\/([^/]+)\/(import-product|import-library|sync-to-vault|compose|export-zip|qa|editorial-pack|apply-default-preset|vision-autofill|knowledge-enhance|extract-elements)$/.exec(
+    /^\/detail-projects\/([^/]+)\/(import-product|import-library|sync-to-vault|compose|export-zip|export-psd|qa|editorial-pack|apply-default-preset|vision-autofill|knowledge-enhance|extract-elements|split-layers)$/.exec(
       suffix,
     );
   if (!match) return false;
@@ -3409,6 +3657,323 @@ export async function handleDetailCommerce(
     return true;
   }
 
+  if (action === "split-layers" && req.method === "POST") {
+    const input = parse(
+      z
+        .object({
+          moduleId: z.string().min(1).max(64),
+          replaceLogoWithBrandAsset: z.boolean().optional(),
+        })
+        .strict(),
+      await readJson(),
+    );
+    const mod = (project.modules || []).find((m) => m.id === input.moduleId);
+    if (!mod) fail("NOT_FOUND", "未找到对应的详情页分镜模块", 404);
+    const selectedId =
+      mod.selectedAssetId && studio.store.data.assets[mod.selectedAssetId]?.ownerId === user.id
+        ? mod.selectedAssetId
+        : undefined;
+    const latestDoneId = latestDoneAssetForModule(project, mod.id);
+    const sourceId = selectedId || latestDoneId;
+    if (!sourceId) fail("NO_SOURCE_IMAGE", "当前屏尚未生成底图，无法拆分透明图层", 422);
+    const read = await studio.store.readAsset(sourceId);
+    if (!read?.buffer?.length) fail("NO_SOURCE_IMAGE", "读取当前屏底图失败", 422);
+
+    // 若当前屏尚无识别结果，先即时执行一次视觉识别
+    const sourceElements: DetailOverlayElement[] =
+      mod.overlay?.elementsSourceAssetId === sourceId && Array.isArray(mod.overlay?.elements)
+        ? mod.overlay.elements
+        : [];
+    if (!sourceElements.length) {
+      const [meta, sampler, thumb] = await Promise.all([
+        sharp(read.buffer, { limitInputPixels: 64_000_000 }).rotate().metadata(),
+        prepareBgSampler(read.buffer),
+        sharp(read.buffer, { limitInputPixels: 64_000_000 })
+          .rotate()
+          .resize({ width: 768, height: 768, fit: "inside", withoutEnlargement: true })
+          .jpeg({ quality: 74 })
+          .toBuffer(),
+      ]);
+      const routed = await executeChatWithQuotaFallback({
+        feature: "aigc_compile",
+        needsVision: true,
+        needsStructured: true,
+        preferCostEffective: true,
+        reasoningEffort: "none",
+        tier: "simple",
+        parallel: true,
+        maxTokens: 1200,
+        timeoutMs: 25000,
+        responseFormat: { type: "json_object" },
+        messages: [
+          {
+            role: "system",
+            content:
+              "你是精确的电商详情页 OCR 与版式分析引擎。只识别图中真实已有的文字块、品牌 LOGO 或角标（严禁臆造），坐标为相对整图左上角的百分比数字（0-100）。仅输出合法 JSON。",
+          },
+          {
+            role: "user",
+            content: [
+              {
+                type: "text",
+                text: `识别图中真实存在的独立文字区域/标题/副标题/角标/品牌LOGO（最多16个）。要求同属一行或一段合并为一个完整元素，框紧贴外接矩形，标注 align 与 fontFamily（衬线填 serif，无衬线填 sans）。返回严格 JSON：{"elements":[{"label":"<=10字标签","kind":"text|badge","text":"完整文字","x":0,"y":0,"width":20,"height":4,"color":"#24211E","fontWeight":"400|500|600|700","fontFamily":"serif|sans","align":"left|center|right"}]}`,
+              },
+              {
+                type: "image_url",
+                image_url: { url: `data:image/jpeg;base64,${thumb.toString("base64")}` },
+              },
+            ],
+          },
+        ],
+      });
+      const rawText = extractMessageText(routed.payload?.choices?.[0]?.message) || routed.rawText || "";
+      const parsed = extractJsonObject(rawText) as { elements?: unknown[] } | null;
+      const rawItems = Array.isArray(parsed?.elements) ? parsed.elements : [];
+      let maxCoord = 0;
+      for (const row of rawItems) {
+        if (!row || typeof row !== "object") continue;
+        const r = row as Record<string, unknown>;
+        for (const k of ["x", "y", "width", "height"]) {
+          const n = Number(r[k]);
+          if (Number.isFinite(n) && n > maxCoord) maxCoord = n;
+        }
+      }
+      const coordDiv = maxCoord > 100.5 ? 10 : 1;
+      const clampPct = (v: unknown, min: number, max: number, fb: number) => {
+        const n = Number(v) / coordDiv;
+        if (!Number.isFinite(n)) return fb;
+        return Math.round(Math.max(min, Math.min(max, n)) * 100) / 100;
+      };
+      for (const row of rawItems.slice(0, 16)) {
+        if (!row || typeof row !== "object" || Array.isArray(row)) continue;
+        const r = row as Record<string, unknown>;
+        const txt = String(r.text ?? "").trim().slice(0, 400);
+        if (!txt) continue;
+        const x = clampPct(r.x, 0, 96, 8);
+        const y = clampPct(r.y, 0, 96, 8);
+        const w = clampPct(r.width, 2, Math.max(4, 100 - x), 40);
+        const h = clampPct(r.height, 1.2, Math.max(2, 100 - y), 5);
+        if (w * h < 2) continue;
+        const origBox = { x, y, width: w, height: h };
+        const sampledBg = sampleSurroundingBgColor(sampler, origBox);
+        const estFont = estimateDetectedFontSize({
+          text: txt,
+          widthPct: w,
+          heightPct: h,
+          imageWidth: meta.width,
+          imageHeight: meta.height,
+        });
+        const rawColor = String(r.color || "").trim();
+        const color = /^#[0-9a-fA-F]{6}$/.test(rawColor) ? rawColor.toUpperCase() : contrastTextColorForBg(sampledBg);
+        const rawWeight = String(r.fontWeight || "").trim();
+        const weight = ["400", "500", "600", "700"].includes(rawWeight) ? rawWeight : estFont >= 42 ? "600" : "500";
+        const rawFamily = String(r.fontFamily || "").trim();
+        const fontFamily = /serif|song|ming|kai|fang|宋|明|楷|仿宋|衬线/i.test(rawFamily) ? "serif" : "sans";
+        const align = r.align === "center" ? "center" : r.align === "right" ? "right" : "left";
+        sourceElements.push({
+          id: `det-${sourceElements.length + 1}`,
+          kind: r.kind === "badge" ? "badge" : "text",
+          role: "custom",
+          source: "detected",
+          label: String(r.label || txt.slice(0, 8)).trim().slice(0, 24),
+          text: txt,
+          origText: txt,
+          x,
+          y,
+          width: w,
+          height: h,
+          origBox,
+          eraseBg: "auto",
+          modified: false,
+          deleted: false,
+          fontSize: estFont,
+          fontWeight: weight,
+          fontFamily,
+          color,
+          align,
+          letterSpacing: 0,
+          visible: true,
+        });
+      }
+    }
+
+    // 在原图完整尺寸上对所有识别框运行 Coons 光影修补生成纯净无字底图
+    const baseObj = await sharp(read.buffer, { limitInputPixels: 64_000_000 })
+      .rotate()
+      .toColourspace("srgb")
+      .ensureAlpha()
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    let cleanSharp = sharp(baseObj.data, {
+      raw: { width: baseObj.info.width, height: baseObj.info.height, channels: 4 },
+    });
+    const erasePatches: OverlayOptions[] = [];
+    for (const el of sourceElements) {
+      const box = el.origBox || (el.source === "detected" ? { x: el.x, y: el.y, width: el.width ?? 20, height: el.height ?? 6 } : undefined);
+      if (!box) continue;
+      const patch = buildCoonsPatchRgba(baseObj.data, baseObj.info.width, baseObj.info.height, 4, box);
+      if (!patch) continue;
+      const patchPng = await sharp(patch.rgba, {
+        raw: { width: patch.width, height: patch.height, channels: 4 },
+      })
+        .png()
+        .toBuffer();
+      erasePatches.push({ input: patchPng, left: patch.left, top: patch.top });
+    }
+    if (erasePatches.length) cleanSharp = cleanSharp.composite(erasePatches);
+    const cleanBaseBuffer = await cleanSharp.png({ compressionLevel: 8 }).toBuffer();
+    const storedCleanBase = await studio.store.putAsset({
+      buffer: cleanBaseBuffer,
+      name: `${mod.id}-clean-base.png`,
+      kind: "output",
+      mime: "image/png",
+      ownerId: user.id,
+      source: "detail-clean-base",
+    });
+
+    // 将元素转化为独立透明前景层（不含 origBox / eraseBg）；若命中品牌 LOGO 且存在图A 则自动替换
+    const brandAssetId =
+      project.assets?.brand?.[0] && studio.store.data.assets[project.assets.brand[0]]?.ownerId === user.id
+        ? project.assets.brand[0]
+        : undefined;
+    const brandNameNorm = String(project.brand?.name || "").trim().toLowerCase();
+    const layeredElements: DetailOverlayElement[] = [];
+    let logoReplaced = false;
+    for (const el of sourceElements) {
+      if (!el || el.deleted === true) continue;
+      const labelStr = String(el.label || "");
+      const textStr = String(el.text || "").trim().toLowerCase();
+      const isLogoMatch =
+        !logoReplaced &&
+        Boolean(brandAssetId) &&
+        input.replaceLogoWithBrandAsset !== false &&
+        (/logo|品牌|标识/i.test(labelStr) || (brandNameNorm && textStr.includes(brandNameNorm)));
+      if (isLogoMatch && brandAssetId) {
+        logoReplaced = true;
+        layeredElements.push({
+          id: `layer-${layeredElements.length + 1}`,
+          kind: "logo",
+          role: "logo",
+          source: "layered",
+          label: "品牌 LOGO",
+          assetId: brandAssetId,
+          x: el.x,
+          y: el.y,
+          width: el.width ?? 18,
+          fontSize: 22,
+          fontWeight: "500",
+          align: "left",
+          letterSpacing: 0,
+          modified: true,
+          deleted: false,
+          visible: true,
+        });
+        continue;
+      }
+      const { origBox: _ob, eraseBg: _eb, origText: _ot, ...rest } = el;
+      layeredElements.push({
+        ...rest,
+        id: `layer-${layeredElements.length + 1}`,
+        source: "layered",
+        modified: true,
+        deleted: false,
+        visible: el.visible !== false,
+      });
+    }
+
+    const updatedMod: DetailModuleInput = {
+      ...mod,
+      overlay: {
+        ...mod.overlay,
+        enabled: true,
+        elements: layeredElements,
+        elementsSourceAssetId: sourceId,
+        cleanBaseAssetId: storedCleanBase.path,
+        elementsVersion: OVERLAY_ELEMENTS_SCHEMA_VERSION,
+      },
+    };
+    const composedOut = await composeDetailModuleImage({
+      module: updatedMod,
+      project,
+      baseImage: cleanBaseBuffer,
+      readAssetBuffer: async (assetId) => {
+        if (studio.store.data.assets[assetId]?.ownerId !== user.id) return undefined;
+        const loaded = await studio.store.readAsset(assetId).catch(() => undefined);
+        return loaded?.buffer;
+      },
+    });
+    const storedComposed = await studio.store.putAsset({
+      buffer: composedOut.buffer,
+      name: `${mod.id}-layered.png`,
+      kind: "output",
+      mime: "image/png",
+      ownerId: user.id,
+      source: "detail-composed",
+    });
+
+    await studio.store.mutate((data: Record<string, unknown>) => {
+      const projects = data.detailProjects as Record<string, Record<string, unknown>>;
+      const saved = projects[projectId];
+      if (!saved) return;
+      saved.modules = (saved.modules as DetailModuleInput[]).map((item) =>
+        item.id === mod.id
+          ? {
+              ...updatedMod,
+              composedAssetId: storedComposed.path,
+            }
+          : item,
+      );
+      saved.updatedAt = new Date().toISOString();
+      saved.version = Number(saved.version || 0) + 1;
+    });
+
+    res.json({
+      project: getDetailProject(studio.store, user, projectId),
+      moduleId: mod.id,
+      cleanBaseAssetId: storedCleanBase.path,
+      composedAssetId: storedComposed.path,
+      elements: layeredElements,
+    });
+    return true;
+  }
+
+  if (action === "export-psd" && req.method === "GET") {
+    const moduleId = String(req.query.moduleId || "").trim();
+    const mod = (project.modules || []).find((m) => m.id === moduleId);
+    if (!mod) fail("NOT_FOUND", "未找到对应的详情页分镜模块", 404);
+    const readAssetBuffer = async (assetId: string) => {
+      if (studio.store.data.assets[assetId]?.ownerId !== user.id) return undefined;
+      const loaded = await studio.store.readAsset(assetId).catch(() => undefined);
+      return loaded?.buffer;
+    };
+    const selectedId =
+      mod.selectedAssetId && studio.store.data.assets[mod.selectedAssetId]?.ownerId === user.id
+        ? mod.selectedAssetId
+        : undefined;
+    const rawId = selectedId || latestDoneAssetForModule(project, mod.id);
+    const cleanId =
+      mod.overlay?.cleanBaseAssetId && studio.store.data.assets[mod.overlay.cleanBaseAssetId]?.ownerId === user.id
+        ? mod.overlay.cleanBaseAssetId
+        : undefined;
+    const [rawBuf, cleanBuf] = await Promise.all([
+      rawId ? readAssetBuffer(rawId) : Promise.resolve(undefined),
+      cleanId ? readAssetBuffer(cleanId) : Promise.resolve(undefined),
+    ]);
+    const pkg = await renderModuleLayerPackage({
+      module: mod,
+      project,
+      baseImage: rawBuf,
+      cleanBaseImage: cleanBuf,
+      readAssetBuffer,
+    });
+    const fileName = `${sanitizeLayerFileName(project.name || "detail", "detail")}-${sanitizeLayerFileName(mod.name || mod.id, mod.id)}.psd`;
+    res.setHeader("Content-Type", "application/octet-stream");
+    res.setHeader("Content-Disposition", `attachment; filename*=UTF-8''${encodeURIComponent(fileName)}`);
+    res.setHeader("Content-Length", String(pkg.psdBuffer.byteLength));
+    res.end(pkg.psdBuffer);
+    return true;
+  }
+
   if (action === "compose" && req.method === "POST") {
     const input = parse(composeSchema, await readJson());
     const targets = (input.moduleId
@@ -3440,14 +4005,18 @@ export async function handleDetailCommerce(
       const fallbackId = !PURE_DATA_TYPES.has(mod.type)
         ? boundId || (pool.length ? pool[poolIndex++ % pool.length] : undefined)
         : undefined;
-      const sourceId = generatedId || fallbackId;
+      const cleanId =
+        mod.overlay?.cleanBaseAssetId && studio.store.data.assets[mod.overlay.cleanBaseAssetId]?.ownerId === user.id
+          ? mod.overlay.cleanBaseAssetId
+          : undefined;
+      const sourceId = cleanId || generatedId || fallbackId;
       let baseImage: Buffer | undefined;
       if (sourceId && studio.store.data.assets[sourceId]?.ownerId === user.id) {
         const read = await studio.store.readAsset(sourceId);
         if (read?.buffer) {
           // 仅对未经过 AI 底图生成的原始实拍图执行确定性商业棚拍精修
           baseImage =
-            !generatedId && shouldRetouchRaw && !PURE_DATA_TYPES.has(mod.type)
+            !cleanId && !generatedId && shouldRetouchRaw && !PURE_DATA_TYPES.has(mod.type)
               ? await retouchCommercialPhoto(read.buffer)
               : read.buffer;
         }
@@ -3522,16 +4091,40 @@ export async function handleDetailCommerce(
     )
       ? (rawPlatform as DetailPlatformPreset)
       : "taobao";
-    const assets: Array<{ module: DetailModuleInput; buffer: Buffer }> = [];
+    const readAssetBuffer = async (assetId: string) => {
+      if (studio.store.data.assets[assetId]?.ownerId !== user.id) return undefined;
+      const loaded = await studio.store.readAsset(assetId).catch(() => undefined);
+      return loaded?.buffer;
+    };
+    const assets: Array<{
+      module: DetailModuleInput;
+      buffer: Buffer;
+      rawBaseBuffer?: Buffer;
+      cleanBaseBuffer?: Buffer;
+    }> = [];
     for (const mod of project.modules.filter((m) => m.enabled !== false)) {
       const selectedId =
         mod.selectedAssetId && studio.store.data.assets[mod.selectedAssetId]?.ownerId === user.id
           ? mod.selectedAssetId
           : undefined;
-      const chosenId = mod.composedAssetId || selectedId || latestDoneAssetForModule(project, mod.id);
+      const rawId = selectedId || latestDoneAssetForModule(project, mod.id);
+      const cleanId =
+        mod.overlay?.cleanBaseAssetId && studio.store.data.assets[mod.overlay.cleanBaseAssetId]?.ownerId === user.id
+          ? mod.overlay.cleanBaseAssetId
+          : undefined;
+      const chosenId = mod.composedAssetId || rawId;
       if (!chosenId || studio.store.data.assets[chosenId]?.ownerId !== user.id) continue;
       const read = await studio.store.readAsset(chosenId);
-      if (read?.buffer) assets.push({ module: mod, buffer: read.buffer });
+      if (!read?.buffer) continue;
+      let rawBaseBuffer: Buffer | undefined;
+      let cleanBaseBuffer: Buffer | undefined;
+      if (platform === "original" && mod.type !== "parse_sheet") {
+        [rawBaseBuffer, cleanBaseBuffer] = await Promise.all([
+          rawId ? readAssetBuffer(rawId) : Promise.resolve(undefined),
+          cleanId ? readAssetBuffer(cleanId) : Promise.resolve(undefined),
+        ]);
+      }
+      assets.push({ module: mod, buffer: read.buffer, rawBaseBuffer, cleanBaseBuffer });
     }
     if (!assets.length) {
       fail("EMPTY_EXPORT", "暂无可导出的成品图，请先生成底图或点击「刷新排版」", 422);
@@ -3549,6 +4142,7 @@ export async function handleDetailCommerce(
       project,
       platform,
       assets,
+      readAssetBuffer,
       ...(screenGapPx !== undefined && Number.isFinite(screenGapPx) ? { screenGapPx } : {}),
       ...(screenGapColor ? { screenGapColor } : {}),
     });

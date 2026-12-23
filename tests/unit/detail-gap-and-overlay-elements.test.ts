@@ -5,8 +5,14 @@ import sharp from "sharp";
 import {
   buildDetailPlatformExportZip,
   composeDetailModuleImage,
+  renderModuleLayerPackage,
   type DetailProjectLike,
 } from "../../apps/api/src/modules/aigc/detail-commerce.js";
+import {
+  decodePackBits,
+  encodeLayeredPsd,
+  encodePackBits,
+} from "../../apps/api/src/modules/aigc/psd-writer.js";
 import { saveDetailProject } from "../../packages/aigc-engine/vendor/cloud/detail-workspace.mjs";
 import {
   OVERLAY_ELEMENTS_SCHEMA_VERSION,
@@ -90,7 +96,16 @@ describe("详情页屏间自定义间距与可视化元素编辑", () => {
     };
     const defaults = buildDefaultOverlayElements(mod, project, "morandi_orient");
     expect(defaults.map((e) => e.role)).toEqual(
-      expect.arrayContaining(["brand", "eyebrow", "badge", "headline", "subheadline", "price"]),
+      expect.arrayContaining(["brand", "badge", "headline", "divider", "subheadline", "price"]),
+    );
+    expect(defaults.every((e) => e.source === "layered")).toBe(true);
+    const stylingDefaults = buildDefaultOverlayElements(
+      { ...mod, id: "DP-02", type: "styling" },
+      project,
+      "morandi_orient",
+    );
+    expect(stylingDefaults.map((e) => e.role)).toEqual(
+      expect.arrayContaining(["eyebrow", "headline", "divider", "subheadline"]),
     );
     const custom = [{ id: "only", kind: "text" as const, text: "自定义", x: 30, y: 40 }];
     expect(
@@ -768,5 +783,204 @@ describe("详情页屏间自定义间距与可视化元素编辑", () => {
     });
     const boxPxW = (boxWidthPct / 100) * 1200;
     expect(8 * multiSize).toBeLessThanOrEqual(boxPxW);
+  });
+
+  it("PackBits RLE 编码解码往返无损（全零透明行/混合像素行/超长连续行）", () => {
+    const cases = [
+      new Uint8Array(64).fill(0),
+      new Uint8Array(300).fill(255),
+      Uint8Array.from({ length: 129 }, (_, i) => (i < 5 ? 7 : i % 251)),
+      Uint8Array.from([1, 2, 2, 3, 4, 4, 4, 4, 4, 5, 6]),
+    ];
+    for (const row of cases) {
+      const encoded = encodePackBits(row);
+      const decoded = decodePackBits(encoded, row.length);
+      expect(Buffer.from(decoded).equals(Buffer.from(row))).toBe(true);
+    }
+  });
+
+  it("encodeLayeredPsd 输出合规 PSD v1 二进制结构与 UTF-16BE 中文图层名", () => {
+    const w = 16;
+    const h = 12;
+    const bg = Buffer.alloc(w * h * 4, 0xff);
+    const fg = Buffer.alloc(w * h * 4, 0);
+    // 中心放置不透明色块
+    for (let y = 3; y < 9; y++) {
+      for (let x = 4; x < 12; x++) {
+        const idx = (y * w + x) * 4;
+        fg[idx] = 0x8c;
+        fg[idx + 1] = 0x5a;
+        fg[idx + 2] = 0x3c;
+        fg[idx + 3] = 0xff;
+      }
+    }
+    const psd = encodeLayeredPsd({
+      width: w,
+      height: h,
+      compositeRgba: bg,
+      layers: [
+        { name: "00_纯净底图", rgba: bg, width: w, height: h, visible: true },
+        { name: "01_主标题", rgba: fg, width: w, height: h, visible: true },
+      ],
+    });
+    expect(psd.toString("ascii", 0, 4)).toBe("8BPS");
+    expect(psd.readUInt16BE(4)).toBe(1);
+    expect(psd.readUInt16BE(12)).toBe(4);
+    expect(psd.readUInt32BE(14)).toBe(h);
+    expect(psd.readUInt32BE(18)).toBe(w);
+    expect(psd.readUInt16BE(22)).toBe(8);
+    expect(psd.readUInt16BE(24)).toBe(3);
+
+    // 校验 Layer Info 长度偶对齐与图层数量为 2
+    const layerMaskLen = psd.readUInt32BE(34);
+    expect(38 + layerMaskLen).toBeLessThan(psd.length);
+    const layerInfoLen = psd.readUInt32BE(38);
+    expect(layerInfoLen % 2).toBe(0);
+    expect(psd.readInt16BE(42)).toBe(2);
+
+    // 校验包含 UTF-16BE 中文图层名 "01_主标题" 与 luni 标识
+    const targetUtf16 = Buffer.alloc("01_主标题".length * 2);
+    for (let i = 0; i < "01_主标题".length; i++) {
+      targetUtf16.writeUInt16BE("01_主标题".charCodeAt(i), i * 2);
+    }
+    expect(psd.includes(Buffer.from("luni", "ascii"))).toBe(true);
+    expect(psd.includes(targetUtf16)).toBe(true);
+  });
+
+  it("saveDetailProject 放行 divider/layered/cleanBaseAssetId 并拦截越权底图引用", async () => {
+    const storeData: any = {
+      assets: {
+        "clean-own": { ownerId: "u1", mime: "image/png" },
+        "clean-other": { ownerId: "u2", mime: "image/png" },
+      },
+      detailProjects: {},
+    };
+    const store = {
+      data: storeData,
+      mutate: async (fn: (d: any) => any) => fn(storeData),
+    };
+    const saved = await saveDetailProject(store, { id: "u1", role: "operator" }, {
+      name: "真透明分层白名单测试",
+      mode: "autonomous",
+      outputTypes: ["detail_page"],
+      assets: { brand: [], person: [], product: [], scene: [], templates: [] },
+      modules: [
+        {
+          id: "DP-01",
+          name: "首屏",
+          type: "hero",
+          enabled: true,
+          overlay: {
+            enabled: true,
+            theme: "morandi_orient",
+            cleanBaseAssetId: "clean-own",
+            elements: [
+              { id: "d1", kind: "divider", role: "divider", source: "layered", x: 80, y: 24, width: 14, height: 0.25, color: "#8C5A3C" },
+            ],
+          },
+        },
+        {
+          id: "DP-02",
+          name: "次屏",
+          type: "styling",
+          enabled: true,
+          overlay: {
+            enabled: true,
+            theme: "morandi_orient",
+            cleanBaseAssetId: "clean-other",
+            elements: [],
+          },
+        },
+      ],
+    });
+    expect(saved.modules[0].overlay.cleanBaseAssetId).toBe("clean-own");
+    expect(saved.modules[0].overlay.elements[0]).toMatchObject({
+      kind: "divider",
+      role: "divider",
+      source: "layered",
+      height: 0.25,
+    });
+    expect(saved.modules[1].overlay.cleanBaseAssetId).toBeUndefined();
+  });
+
+  it("renderModuleLayerPackage 输出纯净底图、独立透明 PNG 元素层及包含分层目录与 PSD 的 original ZIP", async () => {
+    const base = await makeSolidPng(1200, 1600, "#E5E0D8");
+    const project: DetailProjectLike = {
+      id: "p-layered",
+      ownerId: "u1",
+      name: "透明分层导出测试",
+      renderMode: "layered",
+      outputRatios: { detail_page: "3:4" },
+      modules: [
+        {
+          id: "DP-01",
+          name: "首屏",
+          type: "hero",
+          enabled: true,
+          overlay: {
+            enabled: true,
+            theme: "morandi_orient",
+            elements: [
+              {
+                id: "hl",
+                kind: "text",
+                role: "headline",
+                source: "layered",
+                label: "主标题",
+                text: "暮色葡萄紫",
+                x: 42,
+                y: 12,
+                width: 52,
+                fontSize: 48,
+                fontFamily: "serif",
+                color: "#24211E",
+                align: "right",
+                visible: true,
+              },
+              {
+                id: "dv",
+                kind: "divider",
+                role: "divider",
+                source: "layered",
+                label: "装饰细线",
+                x: 80,
+                y: 25,
+                width: 14,
+                height: 0.25,
+                color: "#8C5A3C",
+                visible: true,
+              },
+            ],
+          },
+        },
+      ],
+    };
+
+    const pkg = await renderModuleLayerPackage({
+      module: project.modules[0],
+      project,
+      baseImage: base,
+    });
+    expect(pkg.elementLayers.length).toBe(2);
+    // 独立透明层空白角落像素 alpha 必须为 0（真透明）
+    const cornerAlpha = pkg.elementLayers[1].rgba[3];
+    expect(cornerAlpha).toBe(0);
+    // 装饰细线所在像素必须非透明
+    const linePixelIdx = (Math.round(0.25 * 1600) * 1200 + Math.round(0.85 * 1200)) * 4;
+    expect(pkg.elementLayers[1].rgba[linePixelIdx + 3]).toBeGreaterThan(200);
+    expect(pkg.psdBuffer.toString("ascii", 0, 4)).toBe("8BPS");
+
+    const zipRes = await buildDetailPlatformExportZip({
+      project,
+      platform: "original",
+      assets: [{ module: project.modules[0], buffer: pkg.compositePng, rawBaseBuffer: base }],
+    });
+    const zip = await JSZip.loadAsync(zipRes.buffer);
+    const names = Object.keys(zip.files);
+    expect(names).toContain("detail/01_DP-01.png");
+    expect(names).toContain("layers/01_DP-01/00_base.png");
+    expect(names.some((n) => n.startsWith("layers/01_DP-01/01_"))).toBe(true);
+    expect(names.some((n) => n.startsWith("layers/01_DP-01/02_"))).toBe(true);
+    expect(names).toContain("psd/01_DP-01.psd");
   });
 });

@@ -90,6 +90,7 @@ export const OVERLAY_ROLE_LABELS = {
   subheadline: "副标题",
   body: "正文",
   price: "价格",
+  divider: "装饰细线",
   custom: "自由文字",
 };
 
@@ -98,12 +99,14 @@ function isMainModule(mod) {
 }
 
 /**
- * 根据模块现有内容与项目品牌信息，生成可自由选中编辑与拖拽移动的默认矢量叠加元素列表。
+ * 根据模块现有内容与项目品牌信息，生成高定杂志级、100% 独立透明分层的默认矢量元素列表。
+ * 所有元素均标记 `source: "layered"` 且不带 `origBox`，拖动/改字/删隐零损底图。
  */
 export function buildDefaultOverlayElements(mod, project, themeOverride) {
   if (!mod || PURE_DATA_TYPES.has(mod.type)) return [];
   const themeKey = themeOverride || mod.overlay?.theme || "morandi_orient";
   const t = DETAIL_OVERLAY_THEME_TOKENS[themeKey] || DETAIL_OVERLAY_THEME_TOKENS.morandi_orient;
+  const defaultFontFamily = themeKey === "promo_bold" ? "sans" : "serif";
   const elements = [];
   const logoAllowed = isMainModule(mod) || mod.id === "DP-01" || mod.id === "DP-07";
   const brandAssetId = logoAllowed ? project?.assets?.brand?.[0] : undefined;
@@ -124,9 +127,11 @@ export function buildDefaultOverlayElements(mod, project, themeOverride) {
       id: "logo",
       kind: "logo",
       role: "logo",
+      source: "layered",
+      label: "品牌 LOGO",
       assetId: brandAssetId,
       x: 5.5,
-      y: 3.5,
+      y: 4.5,
       width: 18,
       fontSize: 22,
       fontWeight: "500",
@@ -139,12 +144,15 @@ export function buildDefaultOverlayElements(mod, project, themeOverride) {
       id: "brand",
       kind: "text",
       role: "brand",
+      source: "layered",
+      label: "品牌名",
       text: brandName,
       x: 5.5,
       y: 4.5,
-      width: 42,
-      fontSize: 22,
+      width: 36,
+      fontSize: 26,
       fontWeight: "500",
+      fontFamily: defaultFontFamily,
       color: t.textPrimary,
       align: "left",
       letterSpacing: 4,
@@ -152,17 +160,146 @@ export function buildDefaultOverlayElements(mod, project, themeOverride) {
     });
   }
 
+  // 封面首屏未显式指定靠底时，采用右侧杂志留白区构图（LOGO 左上 + 标题/细线/副标右上）
+  if (mod.type === "hero" && mod.overlay?.position !== "bottom") {
+    let curY = 12;
+    if (badge) {
+      elements.push({
+        id: "badge",
+        kind: "badge",
+        role: "badge",
+        source: "layered",
+        label: "角标",
+        text: badge,
+        x: 64,
+        y: curY,
+        width: 30,
+        fontSize: 20,
+        fontWeight: "500",
+        fontFamily: "sans",
+        color: t.accentText,
+        bgColor: t.accent,
+        align: "right",
+        letterSpacing: 2,
+        visible: true,
+      });
+      curY += 5.2;
+    }
+    if (headline) {
+      elements.push({
+        id: "headline",
+        kind: "text",
+        role: "headline",
+        source: "layered",
+        label: "主标题",
+        text: headline,
+        x: 42,
+        y: curY,
+        width: 52,
+        fontSize: 48,
+        fontWeight: "600",
+        fontFamily: defaultFontFamily,
+        color: t.textPrimary,
+        align: "right",
+        letterSpacing: 1,
+        visible: true,
+      });
+      curY += headline.length > 10 || headline.includes("\n") ? 10.5 : 5.6;
+      elements.push({
+        id: "divider-hero",
+        kind: "divider",
+        role: "divider",
+        source: "layered",
+        label: "装饰细线",
+        x: 80,
+        y: Math.round(curY * 10) / 10,
+        width: 14,
+        height: 0.25,
+        color: t.divider,
+        align: "right",
+        visible: true,
+      });
+      curY += 2.2;
+    }
+    if (subheadline) {
+      elements.push({
+        id: "subheadline",
+        kind: "text",
+        role: "subheadline",
+        source: "layered",
+        label: "副标题",
+        text: subheadline,
+        x: 42,
+        y: Math.round(curY * 10) / 10,
+        width: 52,
+        fontSize: 24,
+        fontWeight: "400",
+        fontFamily: defaultFontFamily,
+        color: t.textSecondary,
+        align: "right",
+        letterSpacing: 1,
+        visible: true,
+      });
+      curY += 4.2;
+    }
+    if (body) {
+      elements.push({
+        id: "body",
+        kind: "text",
+        role: "body",
+        source: "layered",
+        label: "正文",
+        text: body,
+        x: 44,
+        y: Math.round(curY * 10) / 10,
+        width: 50,
+        fontSize: 22,
+        fontWeight: "400",
+        fontFamily: defaultFontFamily,
+        color: t.textSecondary,
+        align: "right",
+        letterSpacing: 0,
+        visible: true,
+      });
+      curY += 5.0;
+    }
+    if (price) {
+      elements.push({
+        id: "price",
+        kind: "text",
+        role: "price",
+        source: "layered",
+        label: "价格",
+        text: price,
+        x: 54,
+        y: Math.round(curY * 10) / 10,
+        width: 40,
+        fontSize: 40,
+        fontWeight: "600",
+        fontFamily: defaultFontFamily,
+        color: t.accent,
+        align: "right",
+        letterSpacing: 0,
+        visible: true,
+      });
+    }
+    return elements;
+  }
+
   if (eyebrow && (brandName || brandAssetId || headline || subheadline)) {
     elements.push({
       id: "eyebrow",
       kind: "text",
       role: "eyebrow",
+      source: "layered",
+      label: "眉标",
       text: eyebrow,
       x: 52,
       y: 4.5,
       width: 42.5,
       fontSize: 18,
       fontWeight: "400",
+      fontFamily: "sans",
       color: t.accent,
       align: "right",
       letterSpacing: 3,
@@ -176,10 +313,13 @@ export function buildDefaultOverlayElements(mod, project, themeOverride) {
       id: "badge",
       kind: "badge",
       role: "badge",
+      source: "layered",
+      label: "角标",
       text: badge,
       width: 28,
       fontSize: 20,
       fontWeight: "500",
+      fontFamily: "sans",
       color: t.accentText,
       bgColor: t.accent,
       align: "center",
@@ -192,14 +332,29 @@ export function buildDefaultOverlayElements(mod, project, themeOverride) {
       id: "headline",
       kind: "text",
       role: "headline",
+      source: "layered",
+      label: "主标题",
       text: headline,
       width: 84,
-      fontSize: 54,
+      fontSize: 50,
       fontWeight: "600",
+      fontFamily: defaultFontFamily,
       color: t.textPrimary,
       align: "left",
       letterSpacing: 1,
-      estHeight: headline.length > 12 ? 9.5 : 5.5,
+      estHeight: headline.length > 12 || headline.includes("\n") ? 9.5 : 5.5,
+    });
+    stack.push({
+      id: `divider-${mod.id || "sec"}`,
+      kind: "divider",
+      role: "divider",
+      source: "layered",
+      label: "装饰细线",
+      width: 14,
+      height: 0.25,
+      color: t.divider,
+      align: "left",
+      estHeight: 1.6,
     });
   }
   if (subheadline) {
@@ -207,10 +362,13 @@ export function buildDefaultOverlayElements(mod, project, themeOverride) {
       id: "subheadline",
       kind: "text",
       role: "subheadline",
+      source: "layered",
+      label: "副标题",
       text: subheadline,
       width: 82,
-      fontSize: 27,
+      fontSize: 26,
       fontWeight: "400",
+      fontFamily: defaultFontFamily,
       color: t.textSecondary,
       align: "left",
       letterSpacing: 1,
@@ -222,10 +380,13 @@ export function buildDefaultOverlayElements(mod, project, themeOverride) {
       id: "body",
       kind: "text",
       role: "body",
+      source: "layered",
+      label: "正文",
       text: body,
       width: 84,
-      fontSize: 24,
+      fontSize: 23,
       fontWeight: "400",
+      fontFamily: defaultFontFamily,
       color: t.textSecondary,
       align: "left",
       letterSpacing: 0,
@@ -237,10 +398,13 @@ export function buildDefaultOverlayElements(mod, project, themeOverride) {
       id: "price",
       kind: "text",
       role: "price",
+      source: "layered",
+      label: "价格",
       text: price,
       width: 40,
-      fontSize: 42,
+      fontSize: 40,
       fontWeight: "600",
+      fontFamily: defaultFontFamily,
       color: t.accent,
       align: "left",
       letterSpacing: 0,
@@ -249,7 +413,7 @@ export function buildDefaultOverlayElements(mod, project, themeOverride) {
   }
 
   if (stack.length) {
-    const totalH = stack.reduce((sum, item) => sum + item.estHeight, 0) + (stack.length - 1) * 1.2;
+    const totalH = stack.reduce((sum, item) => sum + item.estHeight, 0) + (stack.length - 1) * 1.1;
     let curY = position === "top" ? 13 : Math.max(18, 94 - totalH);
     for (const item of stack) {
       const { estHeight, ...rest } = item;
@@ -259,7 +423,7 @@ export function buildDefaultOverlayElements(mod, project, themeOverride) {
         y: Math.round(curY * 10) / 10,
         visible: true,
       });
-      curY += estHeight + 1.2;
+      curY += estHeight + 1.1;
     }
   }
 

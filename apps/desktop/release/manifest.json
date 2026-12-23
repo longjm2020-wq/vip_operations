@@ -1,8 +1,8 @@
 {
   "version": "1.20.8",
   "platform": "win-x64",
-  "sha256": "e8a98badcd2f277cda0470a6674d042cbc648bd20f04e5809aee7199b6622cf9",
-  "setupSha256": "56e1888613180d04ede08259aceb63499be9c6860e5c798c9a85e9d8af355929",
+  "sha256": "3ed9a222dcef4f4087f816dc1750702b1563b9f393e87277e425fe7decb8003e",
+  "setupSha256": "275e859de70805270f6540e40ff50825d16434d692d4c040445e962448b119dc",
   "sources": {
     "apps/desktop/XutiDesktop.cs": "22df54ac66046a468cec4eeae6b7393218e2d15f8f5994aa358b6fc88bfb3c0a",
     "apps/desktop/DesktopCopilotEngine.cs": "07b43fac9bcca74d4da4a66d6037fdbb3a29e6e2a3c3ceb0d02444cde3d3551f",
@@ -38,7 +38,7 @@
     "apps/desktop/scripts/retouch_batch.py": "30ed418f356cede0a2907b48c4ce2c7eee737e52c1d265918a9cab45a5b901a6",
     "apps/desktop/scripts/video_edit_batch.py": "6cd585764809aee94279c97be123be63700f4cd1e081fba66fb52e1e00b38699",
     "apps/desktop/scripts/silent_data_batch.py": "deaffb4051d0fc7f03fb8b8d4a6d56a2761c870b32235ad86c3dc881e4461ca9",
-    "apps/desktop/scripts/detail_compose_local.py": "390f8ff070b4b228f1baeacfd3a57c7ec6682d7d2a1d1c712d3e2341be64a42d",
+    "apps/desktop/scripts/detail_compose_local.py": "d13684152aae3a846f30e0959b81d44148839d24571229238abd1b088e62d864",
     "apps/desktop/WeCom.cs": "fbf8f1f75a494dd258e3cce1096d168074ecc0b6770c5354829075ced69f1e87",
     "apps/desktop/CompetitorCollector.cs": "c9e2fd56c53907fb0ad6ef246f9a0e4d5daacda9784ab1d2c5df2fbef6097f1c",
     "apps/desktop/SplashOverlay.cs": "c7ea70caf282dfd94bbaec5a3b622c040556bb041c3fe5bee8804b946150e502",

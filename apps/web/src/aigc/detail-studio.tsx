@@ -52,6 +52,7 @@ import { AigcKnowledgeBar } from "./knowledge-bridge";
 import type { AigcKnowledgeHitSummary } from "../../../../packages/contracts/src/aigc-knowledge";
 import {
   OVERLAY_ELEMENTS_SCHEMA_VERSION,
+  buildDefaultOverlayElements,
   isDetectedElementDirty,
   type DetailOverlayElement,
 } from "../../../../packages/aigc-engine/vendor/shared/detail-overlay-layout.mjs";
@@ -238,6 +239,7 @@ export function DetailStudio({
   // 原图识别元素 & 即改即刷新静默同步状态
   const [anchorModalOpen, setAnchorModalOpen] = useState(false);
   const [extractingModuleIds, setExtractingModuleIds] = useState<Record<string, boolean>>({});
+  const [splittingModuleId, setSplittingModuleId] = useState("");
   const [autoSyncState, setAutoSyncState] = useState<"idle" | "saving" | "saved">("idle");
   const rootRef = useRef<HTMLDivElement | null>(null);
   const latestDraftRef = useRef<Item>(draft);
@@ -505,6 +507,51 @@ export function DetailStudio({
       }
     },
     [message],
+  );
+
+  /** 方案 B：将一体直出成图一键拆分为「纯净无字底图 + 独立透明前景图层」（LOGO 自动优先替换为图A 透明底）。 */
+  const splitModuleLayers = useCallback(
+    async (moduleId: string) => {
+      const targetProjId = latestDraftRef.current.id;
+      if (!targetProjId) return;
+      setSplittingModuleId(moduleId);
+      try {
+        const res = await studioApi(`/detail-projects/${targetProjId}/split-layers`, "POST", {
+          moduleId,
+          replaceLogoWithBrandAsset: true,
+        });
+        if (res?.project) {
+          setDraft(res.project);
+          latestDraftRef.current = res.project;
+        } else if (res && Array.isArray(res.elements)) {
+          setDraft((prev: Item) => ({
+            ...prev,
+            modules: (prev.modules || []).map((m: Item) =>
+              m.id === moduleId
+                ? {
+                    ...m,
+                    composedAssetId: res.composedAssetId || m.composedAssetId,
+                    overlay: {
+                      ...m.overlay,
+                      enabled: true,
+                      elements: res.elements,
+                      ...(res.cleanBaseAssetId ? { cleanBaseAssetId: res.cleanBaseAssetId } : {}),
+                      elementsVersion: OVERLAY_ELEMENTS_SCHEMA_VERSION,
+                    },
+                  }
+                : m,
+            ),
+          }));
+        }
+        onDirty(false);
+        message.success("已拆分为独立透明图层，底图与文字已完全分离");
+      } catch (e: unknown) {
+        message.error(e instanceof Error ? e.message : "拆分透明图层失败");
+      } finally {
+        setSplittingModuleId((cur) => (cur === moduleId ? "" : cur));
+      }
+    },
+    [message, onDirty],
   );
 
   const save = async (nextDraft = draft) => {
@@ -1025,9 +1072,44 @@ export function DetailStudio({
     return { ready, total };
   }, [enabledModules, outputs]);
 
-  // 优先级 2 并发后台预加载调度器：当前选中屏优先，其次按上下相邻距离依次静默预热其余已出图屏
+  // 原生分层模式（layered）0ms 自动注入高定透明图层；一体直出模式（direct）走 2 并发后台视觉识别预加载
   useEffect(() => {
     if (step !== "studio") return;
+    if (draft.renderMode === "layered") {
+      const updates = new Map<string, { rawId: string; elements: DetailOverlayElement[] }>();
+      for (const mod of enabledModules) {
+        if (mod.type === "parse_sheet" || PURE_DATA_TYPES.has(mod.type)) continue;
+        const rawId = activeRawAssetForModule(mod, outputs);
+        if (!rawId) continue;
+        if (Array.isArray(mod.overlay?.elements) && mod.overlay.elements.length > 0) continue;
+        const initElements = buildDefaultOverlayElements(mod, latestDraftRef.current, globalTheme);
+        if (initElements.length > 0) {
+          updates.set(mod.id, { rawId, elements: initElements });
+        }
+      }
+      if (updates.size > 0) {
+        setDraft((prev: Item) => ({
+          ...prev,
+          modules: (prev.modules || []).map((m: Item) => {
+            const hit = updates.get(m.id);
+            if (!hit) return m;
+            if (Array.isArray(m.overlay?.elements) && m.overlay.elements.length > 0) return m;
+            return {
+              ...m,
+              overlay: {
+                ...m.overlay,
+                enabled: true,
+                elements: hit.elements,
+                elementsSourceAssetId: hit.rawId,
+                elementsVersion: OVERLAY_ELEMENTS_SCHEMA_VERSION,
+              },
+            };
+          }),
+        }));
+      }
+      return;
+    }
+
     const epoch = ++preloadEpochRef.current;
     const selectedIdx = Math.max(
       0,
@@ -1036,6 +1118,7 @@ export function DetailStudio({
     const pending: Array<{ id: string; cacheKey: string; distance: number; upgradeLegacy: boolean }> = [];
     enabledModules.forEach((mod, idx) => {
       if (mod.type === "parse_sheet") return;
+      if (mod.overlay?.cleanBaseAssetId) return;
       const rawId = activeRawAssetForModule(mod, outputs);
       if (!rawId) return;
       const baseKey = `${mod.id}:${rawId}`;
@@ -1076,7 +1159,7 @@ export function DetailStudio({
         preloadEpochRef.current++;
       }
     };
-  }, [step, draft.id, enabledModules, outputs, selectedModule?.id, extractModuleElements]);
+  }, [step, draft.id, draft.renderMode, globalTheme, enabledModules, outputs, selectedModule?.id, extractModuleElements]);
 
   const imageModels: Item[] = catalog.image?.models || catalog.image || [];
   const imageModel = Array.isArray(imageModels)
@@ -1801,7 +1884,7 @@ export function DetailStudio({
               { key: "wechat", label: "微信小店 / 视频号（1080px）" },
               { key: "dewu", label: "得物（1080px + 1:1）" },
               { key: "overseas", label: "Amazon / Shopify（1464px + 4:5）" },
-              { key: "original", label: "原图 + 图层包 + 提示词 MD" },
+              { key: "original", label: "透明分层 PNG + PSD 图层包" },
             ],
             onClick: ({ key }) => void exportZip(key),
           }}
@@ -2065,6 +2148,8 @@ export function DetailStudio({
           commitModuleChange={commitModuleChange}
           extractModuleElements={extractModuleElements}
           extractingModuleIds={extractingModuleIds}
+          splitModuleLayers={splitModuleLayers}
+          splittingModuleId={splittingModuleId}
           preloadStats={preloadStats}
           autoSyncState={autoSyncState}
           reorderModules={reorderModules}

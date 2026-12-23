@@ -616,6 +616,14 @@ def draw_custom_elements(canvas: Image.Image, t: dict, elements: list) -> Image.
         kind = str(el.get("kind") or "text")
         if kind == "logo":
             continue
+        if kind == "divider":
+            px_x = round((float(el.get("x") or 0) / 100.0) * width)
+            px_y = round((float(el.get("y") or 0) / 100.0) * height)
+            px_w = max(16, round((float(el.get("width") if el.get("width") is not None else 14) / 100.0) * width))
+            line_thick = max(2, round(2.5 * scale))
+            fg = parse_color_rgba(el.get("color"), t["divider"])
+            draw.rounded_rectangle([px_x, px_y, px_x + px_w, px_y + line_thick], radius=max(1, line_thick // 2), fill=fg)
+            continue
         text = str(el.get("text") or "").strip()
         if not text:
             continue

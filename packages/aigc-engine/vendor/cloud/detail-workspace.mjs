@@ -198,8 +198,8 @@ function collectFlatlayIds(flatlayAssets) {
   return merged;
 }
 
-const ALLOWED_ELEMENT_KINDS = new Set(["text", "badge", "logo"]);
-const ALLOWED_ELEMENT_ROLES = new Set(["logo", "brand", "eyebrow", "badge", "headline", "subheadline", "body", "price", "custom"]);
+const ALLOWED_ELEMENT_KINDS = new Set(["text", "badge", "logo", "divider"]);
+const ALLOWED_ELEMENT_ROLES = new Set(["logo", "brand", "eyebrow", "badge", "headline", "subheadline", "body", "price", "divider", "custom"]);
 const ALLOWED_ELEMENT_WEIGHTS = new Set(["400", "500", "600", "700"]);
 const ALLOWED_ELEMENT_ALIGNS = new Set(["left", "center", "right"]);
 const ALLOWED_ELEMENT_FONT_FAMILIES = new Set(["sans", "serif"]);
@@ -246,11 +246,21 @@ function cleanOverlayElements(rawElements, store, user) {
           : SAFE_COLOR_RE.test(rawEraseBg)
             ? rawEraseBg
             : "";
-    const source = item.source === "detected" ? "detected" : item.source === "custom" ? "custom" : undefined;
+    const source =
+      item.source === "detected"
+        ? "detected"
+        : item.source === "layered"
+          ? "layered"
+          : item.source === "custom"
+            ? "custom"
+            : undefined;
     const fontFamily = ALLOWED_ELEMENT_FONT_FAMILIES.has(item.fontFamily) ? item.fontFamily : undefined;
     const label = typeof item.label === "string" && item.label.trim() ? item.label.trim().slice(0, 24) : "";
     const origText = typeof item.origText === "string" ? item.origText.slice(0, 400) : undefined;
-    const height = item.height !== undefined ? clampNumber(item.height, 1, 95, 6) : undefined;
+    const height =
+      item.height !== undefined
+        ? clampNumber(item.height, kind === "divider" ? 0.15 : 1, 95, kind === "divider" ? 0.25 : 6)
+        : undefined;
     const origBox =
       item.origBox && typeof item.origBox === "object" && !Array.isArray(item.origBox)
         ? {
@@ -313,6 +323,14 @@ function cleanOverlay(raw, previousOverlay, store, user) {
     src.elementsSourceAssetId !== undefined
       ? text(src.elementsSourceAssetId, 80)
       : text(previousOverlay?.elementsSourceAssetId, 80);
+  const rawCleanBase =
+    src.cleanBaseAssetId !== undefined
+      ? text(src.cleanBaseAssetId, 80)
+      : text(previousOverlay?.cleanBaseAssetId, 80);
+  const cleanBaseAssetId =
+    rawCleanBase && (!store || store.data?.assets?.[rawCleanBase]?.ownerId === user?.id)
+      ? rawCleanBase
+      : "";
   const rawElementsVersion =
     src.elementsVersion !== undefined ? Number(src.elementsVersion) : Number(previousOverlay?.elementsVersion);
   const elementsVersion =
@@ -330,6 +348,7 @@ function cleanOverlay(raw, previousOverlay, store, user) {
     ...(tableMatrix?.length ? { tableMatrix } : {}),
     ...(elements !== undefined ? { elements } : {}),
     ...(elementsSourceAssetId ? { elementsSourceAssetId } : {}),
+    ...(cleanBaseAssetId ? { cleanBaseAssetId } : {}),
     ...(elementsVersion !== undefined ? { elementsVersion } : {}),
   };
 }

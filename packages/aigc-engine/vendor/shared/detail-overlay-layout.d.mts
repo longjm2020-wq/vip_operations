@@ -1,4 +1,4 @@
-export type DetailOverlayElementKind = "text" | "badge" | "logo";
+export type DetailOverlayElementKind = "text" | "badge" | "logo" | "divider";
 export type DetailOverlayFontFamily = "sans" | "serif";
 export type DetailOverlayElementRole =
   | "logo"
@@ -9,6 +9,7 @@ export type DetailOverlayElementRole =
   | "subheadline"
   | "body"
   | "price"
+  | "divider"
   | "custom";
 
 export interface DetailOverlayOrigBox {
@@ -22,7 +23,7 @@ export interface DetailOverlayElement {
   id: string;
   kind: DetailOverlayElementKind;
   role?: DetailOverlayElementRole;
-  source?: "detected" | "custom";
+  source?: "detected" | "custom" | "layered";
   label?: string;
   text?: string;
   origText?: string;

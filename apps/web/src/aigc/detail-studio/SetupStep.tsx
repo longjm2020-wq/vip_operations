@@ -953,8 +953,8 @@ export const SetupStep = memo(function SetupStep(props: SetupStepProps) {
               className={`dst-choice-card${draft.renderMode === "layered" ? " is-selected" : ""}`}
               onClick={() => patch({ renderMode: "layered" })}
             >
-              <strong>图文分层精修（推荐改字）</strong>
-              <span>AI 只画纯净无字底图，文字/三线表矢量叠加，零错字免费改</span>
+              <strong>真透明分层（推荐改字 / 可导 PSD）</strong>
+              <span>AI 生成纯净无字底图，LOGO / 标题 / 细线独立透明分层，零损背景</span>
             </button>
           </div>
 

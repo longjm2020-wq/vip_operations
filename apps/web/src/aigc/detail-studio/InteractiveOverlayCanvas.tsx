@@ -782,7 +782,7 @@ export const InteractiveOverlayCanvas = memo(function InteractiveOverlayCanvas({
                   onSelectElement(el.id);
                 }}
                 onDoubleClick={(e) => {
-                  if (marqueeMode || el.kind === "logo") return;
+                  if (marqueeMode || el.kind === "logo" || el.kind === "divider") return;
                   e.stopPropagation();
                   onSelectModule();
                   onSelectElement(el.id);
@@ -821,6 +821,14 @@ export const InteractiveOverlayCanvas = memo(function InteractiveOverlayCanvas({
 
                 {isPristineDetected && !isEditing ? (
                   <span className="dst-overlay-pristine-hit" />
+                ) : el.kind === "divider" ? (
+                  <div
+                    className="dst-overlay-divider-line"
+                    style={{
+                      height: `${Math.max(2, Math.round(2.5 * scale))}px`,
+                      background: el.color || tokens.divider,
+                    }}
+                  />
                 ) : el.kind === "logo" && el.assetId ? (
                   <img
                     src={assetUrl(el.assetId)}
