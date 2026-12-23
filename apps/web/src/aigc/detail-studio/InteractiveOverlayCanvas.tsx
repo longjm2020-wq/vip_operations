@@ -209,6 +209,7 @@ export const InteractiveOverlayCanvas = memo(function InteractiveOverlayCanvas({
         text: nextText,
         x: fitted.x,
         width: fitted.width,
+        ...(fitted.fontSize !== undefined ? { fontSize: fitted.fontSize } : {}),
       };
       if (isElementEquivalentToOriginal(candidate)) {
         return {
@@ -488,10 +489,10 @@ export const InteractiveOverlayCanvas = memo(function InteractiveOverlayCanvas({
                 className="dst-overlay-erase-patch"
                 aria-hidden="true"
                 style={{
-                  left: `${Math.max(0, el.origBox.x - 0.35)}%`,
-                  top: `${Math.max(0, el.origBox.y - 0.18)}%`,
-                  width: `${Math.min(100, el.origBox.width + 0.7)}%`,
-                  height: `${Math.min(100, el.origBox.height + 0.36)}%`,
+                  left: `${Math.max(0, el.origBox.x - 0.5)}%`,
+                  top: `${Math.max(0, el.origBox.y - 0.35)}%`,
+                  width: `${Math.min(100, el.origBox.width + 1.0)}%`,
+                  height: `${Math.min(100, el.origBox.height + 0.7)}%`,
                   background: el.eraseBg || tokens.canvasBg,
                   boxShadow: `0 0 3px 1.5px ${el.eraseBg || tokens.canvasBg}`,
                 }}
@@ -505,11 +506,12 @@ export const InteractiveOverlayCanvas = memo(function InteractiveOverlayCanvas({
             const isPristineDetected = el.source === "detected" && !el.modified;
             const selected = isSelectedModule && selectedElementId === el.id;
             const isEditing = selected && editingId === el.id;
-            const fontPx = Math.max(9, Math.round(Number(el.fontSize || 32) * scale));
             const letterPx = Number(el.letterSpacing || 0) * scale;
             const fontStack =
               el.fontFamily === "serif" ? OVERLAY_FONT_STACKS.serif : OVERLAY_FONT_STACKS.sans;
             const liveBox = isEditing ? fitElementBoxForText(el, draftText) : null;
+            const rawFontSize = liveBox?.fontSize ?? Number(el.fontSize || 32);
+            const fontPx = Math.max(8, Math.round(rawFontSize * scale * 100) / 100);
             const renderX = liveBox ? liveBox.x : el.x;
             const renderW =
               liveBox

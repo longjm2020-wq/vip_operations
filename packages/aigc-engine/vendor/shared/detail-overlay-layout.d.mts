@@ -60,7 +60,7 @@ export function estimateDetectedFontSize(params: {
 export function fitElementBoxForText(
   el: DetailOverlayElement,
   nextText: string,
-): { x: number; width: number };
+): { x: number; width: number; fontSize?: number };
 
 export function isElementEquivalentToOriginal(
   el: DetailOverlayElement | null | undefined,

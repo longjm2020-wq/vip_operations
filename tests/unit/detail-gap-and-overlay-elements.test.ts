@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import JSZip from "jszip";
 import sharp from "sharp";
@@ -481,5 +482,38 @@ describe("详情页屏间自定义间距与可视化元素编辑", () => {
     expect(rendered.width).toBe(1200);
     expect(rendered.height).toBe(1600);
     expect(rendered.buffer.byteLength).toBeGreaterThan(1000);
+  });
+
+  it("detail-studio.css 中元素层 z-index 必须严格高于擦除补丁层（防取消选中后文字被遮挡）", () => {
+    const css = readFileSync("apps/web/src/aigc/detail-studio.css", "utf8");
+    const elRule = /\.dst-overlay-el\s*\{[^}]*\}/.exec(css)?.[0] || "";
+    const patchRule = /\.dst-overlay-erase-patch\s*\{[^}]*\}/.exec(css)?.[0] || "";
+    const elZ = Number(/z-index:\s*(\d+)/.exec(elRule)?.[1] ?? NaN);
+    const patchZ = Number(/z-index:\s*(\d+)/.exec(patchRule)?.[1] ?? NaN);
+    expect(Number.isFinite(elZ)).toBe(true);
+    expect(Number.isFinite(patchZ)).toBe(true);
+    expect(elZ).toBeGreaterThan(patchZ);
+  });
+
+  it("fitElementBoxForText 在单行文本撞到右边界仍超宽时温和微缩字号防折行", () => {
+    const edgeEl = {
+      id: "det-edge",
+      kind: "text" as const,
+      source: "detected" as const,
+      text: "拉贡皮毛一体 × 绵羊皮革拼接 · 序缇冬日新作",
+      origText: "拉贡皮毛一体 × 绵羊皮革拼接 · 序缇冬日新作",
+      x: 4,
+      y: 35,
+      width: 90,
+      height: 4,
+      fontSize: 64,
+      align: "left" as const,
+      letterSpacing: 0,
+    };
+    const fitted = fitElementBoxForText(edgeEl, edgeEl.text);
+    expect(fitted.x + fitted.width).toBeLessThanOrEqual(98.01);
+    expect(fitted.fontSize).toBeDefined();
+    expect(fitted.fontSize!).toBeLessThan(64);
+    expect(fitted.fontSize!).toBeGreaterThanOrEqual(12);
   });
 });

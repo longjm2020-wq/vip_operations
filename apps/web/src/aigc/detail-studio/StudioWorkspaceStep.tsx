@@ -375,6 +375,9 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
         const fitted = fitElementBoxForText(merged, String(merged.text ?? ""));
         merged.x = fitted.x;
         merged.width = fitted.width;
+        if (patchEl.text !== undefined && fitted.fontSize !== undefined) {
+          merged.fontSize = fitted.fontSize;
+        }
       }
       if (isElementEquivalentToOriginal(merged)) {
         return {

@@ -317,7 +317,7 @@ export function estimateDetectedFontSize({ text, widthPct, heightPct, imageWidth
   const boxPxW = (Math.max(2, Number(widthPct) || 20) / 100) * 1200;
   const boxPxH = (Math.max(1, Number(heightPct) || 4) / 100) * normH;
   const byHeight = boxPxH / (lineCount * 1.38);
-  const byWidth = (boxPxW / maxUnits) * 0.96;
+  const byWidth = (boxPxW / maxUnits) * 0.90;
   const raw =
     lineCount === 1 && maxUnits >= 2.5
       ? Math.min(byHeight, byWidth)
@@ -368,7 +368,16 @@ export function fitElementBoxForText(el, nextText) {
     nextW = Math.min(98 - curX, Math.max(curW, neededW));
     nextX = curX;
   }
-  return { x: round2(nextX), width: round2(nextW) };
+  const out = { x: round2(nextX), width: round2(nextW) };
+  if (!textStr.includes("\n") && el?.kind !== "logo" && neededW > nextW + 0.2) {
+    const fittedFontSize = Math.round(
+      Math.max(12, Math.max(fontSize * 0.72, fontSize * (nextW / neededW))),
+    );
+    if (fittedFontSize < fontSize) {
+      out.fontSize = fittedFontSize;
+    }
+  }
+  return out;
 }
 
 /**

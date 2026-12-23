@@ -1071,7 +1071,7 @@ function buildCustomElementsOverlaySvg(params: {
   const scale = width / 1200;
   const parts: string[] = [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
-    `<defs><filter id="dst-erase-blur" x="-15%" y="-15%" width="130%" height="130%"><feGaussianBlur stdDeviation="${Math.max(1, Math.round(1.5 * scale * 10) / 10)}"/></filter></defs>`,
+    `<defs><filter id="dst-erase-blur" x="-15%" y="-15%" width="130%" height="130%"><feGaussianBlur stdDeviation="${Math.max(1.2, Math.round(1.8 * scale * 10) / 10)}"/></filter></defs>`,
   ];
 
   // 第一层：对已改动、隐藏或删除的原图元素，在 origBox 绘制紧贴文字的羽化补丁擦除旧像素（避免误伤相邻装饰线）
@@ -1080,8 +1080,8 @@ function buildCustomElementsOverlaySvg(params: {
     const shouldErase =
       el.source === "detected" ? isDetectedElementDirty(el) : true;
     if (!shouldErase) continue;
-    const padX = Math.max(3, Math.round(0.004 * width));
-    const padY = Math.max(2, Math.round(0.0022 * height));
+    const padX = Math.max(4, Math.round(0.006 * width));
+    const padY = Math.max(3, Math.round(0.0035 * height));
     const ex = Math.max(0, Math.round((Number(el.origBox.x || 0) / 100) * width) - padX);
     const ey = Math.max(0, Math.round((Number(el.origBox.y || 0) / 100) * height) - padY);
     const ew = Math.min(width - ex, Math.round((Number(el.origBox.width || 20) / 100) * width) + padX * 2);

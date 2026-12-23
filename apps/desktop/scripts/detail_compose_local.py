@@ -477,8 +477,8 @@ def draw_custom_elements(canvas: Image.Image, t: dict, elements: list) -> Image.
         is_dirty = bool(el.get("deleted") or el.get("visible") is False or el.get("modified")) if is_detected else True
         if not is_dirty:
             continue
-        pad_x = max(3, round(0.004 * width))
-        pad_y = max(2, round(0.0022 * height))
+        pad_x = max(4, round(0.006 * width))
+        pad_y = max(3, round(0.0035 * height))
         ex = max(0, round((float(orig_box.get("x") or 0) / 100.0) * width) - pad_x)
         ey = max(0, round((float(orig_box.get("y") or 0) / 100.0) * height) - pad_y)
         ew = min(width - ex, round((float(orig_box.get("width") or 20) / 100.0) * width) + pad_x * 2)

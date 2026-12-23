@@ -415,9 +415,9 @@ export function DetailStudio({
     [scheduleAutoSync],
   );
 
-  /** 调用后端视觉模型识别当前屏底图中真实已有的文字/标签元素（支持静默预加载并发去重与防覆盖）。 */
+  /** 调用后端视觉模型识别当前屏底图中真实已有的文字/标签元素（支持静默预加载并发去重、旧缓存升级与防覆盖）。 */
   const extractModuleElements = useCallback(
-    async (moduleId: string, force = false) => {
+    async (moduleId: string, force = false, silent = false) => {
       const targetProjId = latestDraftRef.current.id;
       if (!targetProjId) return;
       const currentMod = (latestDraftRef.current.modules || []).find(
@@ -428,6 +428,9 @@ export function DetailStudio({
         : "";
       const cacheKey = rawId ? `${moduleId}:${rawId}` : "";
       if (!force && cacheKey && inFlightExtractKeysRef.current.has(cacheKey)) {
+        return;
+      }
+      if (force && silent && cacheKey && inFlightExtractKeysRef.current.has(cacheKey)) {
         return;
       }
       if (cacheKey) inFlightExtractKeysRef.current.add(cacheKey);
@@ -445,8 +448,8 @@ export function DetailStudio({
               ...prev,
               modules: (prev.modules || []).map((m: Item) => {
                 if (m.id !== moduleId) return m;
-                // 静默预加载期间若用户已编辑过同源元素或切换了底图，则保留用户最新状态
-                if (!force) {
+                // 静默预加载/旧缓存升级期间若用户已编辑过同源元素或切换了底图，则保留用户最新状态
+                if (!force || silent) {
                   const latestRaw = activeRawAssetForModule(m, outputsRef.current) || "";
                   if (res.sourceAssetId && latestRaw && latestRaw !== res.sourceAssetId) {
                     return m;
@@ -471,7 +474,7 @@ export function DetailStudio({
               }),
             };
           });
-          if (force) {
+          if (force && !silent) {
             message.success(
               res.elements.length
                 ? `已识别图中 ${res.elements.length} 处文字元素，点击即可编辑`
@@ -480,13 +483,13 @@ export function DetailStudio({
           }
         }
       } catch (e: unknown) {
-        if (!force && cacheKey) {
+        if ((!force || silent) && cacheKey) {
           const nextFails = (extractFailCountRef.current.get(cacheKey) || 0) + 1;
           extractFailCountRef.current.set(cacheKey, nextFails);
           // 偶发失败允许自动重试一次
-          if (nextFails < 2) autoExtractedRef.current.delete(cacheKey);
+          if (nextFails < 2) autoExtractedRef.current.delete(silent ? `upgrade:${cacheKey}` : cacheKey);
         }
-        if (force) {
+        if (force && !silent) {
           message.error(e instanceof Error ? e.message : "识别图中元素失败");
         }
       } finally {
@@ -1028,18 +1031,27 @@ export function DetailStudio({
       0,
       enabledModules.findIndex((m) => m.id === selectedModule?.id),
     );
-    const pending: Array<{ id: string; cacheKey: string; distance: number }> = [];
+    const pending: Array<{ id: string; cacheKey: string; distance: number; upgradeLegacy: boolean }> = [];
     enabledModules.forEach((mod, idx) => {
       if (mod.type === "parse_sheet") return;
       const rawId = activeRawAssetForModule(mod, outputs);
       if (!rawId) return;
-      if (mod.overlay?.elementsSourceAssetId === rawId) return;
-      const cacheKey = `${mod.id}:${rawId}`;
+      const baseKey = `${mod.id}:${rawId}`;
+      const existingElements: DetailOverlayElement[] = Array.isArray(mod.overlay?.elements)
+        ? mod.overlay.elements
+        : [];
+      const isLegacyCache =
+        mod.overlay?.elementsSourceAssetId === rawId &&
+        existingElements.length > 0 &&
+        !existingElements.some((el) => isDetectedElementDirty(el)) &&
+        existingElements.every((el) => !el.fontFamily);
+      if (mod.overlay?.elementsSourceAssetId === rawId && !isLegacyCache) return;
+      const cacheKey = isLegacyCache ? `upgrade:${baseKey}` : baseKey;
       if (autoExtractedRef.current.has(cacheKey)) return;
-      if (inFlightExtractKeysRef.current.has(cacheKey)) return;
-      if ((extractFailCountRef.current.get(cacheKey) || 0) >= 2) return;
+      if (inFlightExtractKeysRef.current.has(baseKey)) return;
+      if ((extractFailCountRef.current.get(baseKey) || 0) >= 2) return;
       const distance = mod.id === selectedModule?.id ? 0 : Math.abs(idx - selectedIdx);
-      pending.push({ id: mod.id, cacheKey, distance });
+      pending.push({ id: mod.id, cacheKey, distance, upgradeLegacy: isLegacyCache });
     });
     if (!pending.length) return;
     pending.sort((a, b) => a.distance - b.distance);
@@ -1051,9 +1063,8 @@ export function DetailStudio({
         const task = pending[cursor++];
         if (!task) break;
         if (autoExtractedRef.current.has(task.cacheKey)) continue;
-        if (inFlightExtractKeysRef.current.has(task.cacheKey)) continue;
         autoExtractedRef.current.add(task.cacheKey);
-        await extractModuleElements(task.id, false);
+        await extractModuleElements(task.id, task.upgradeLegacy, task.upgradeLegacy);
       }
     };
     for (let i = 0; i < workerCount; i++) {
