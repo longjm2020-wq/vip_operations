@@ -51,6 +51,7 @@ import { studioApi, type Item } from "./api";
 import { AigcKnowledgeBar } from "./knowledge-bridge";
 import type { AigcKnowledgeHitSummary } from "../../../../packages/contracts/src/aigc-knowledge";
 import {
+  OVERLAY_ELEMENTS_SCHEMA_VERSION,
   isDetectedElementDirty,
   type DetailOverlayElement,
 } from "../../../../packages/aigc-engine/vendor/shared/detail-overlay-layout.mjs";
@@ -469,6 +470,7 @@ export function DetailStudio({
                     enabled: true,
                     elements: res.elements,
                     ...(res.sourceAssetId ? { elementsSourceAssetId: res.sourceAssetId } : {}),
+                    elementsVersion: res.elementsVersion ?? OVERLAY_ELEMENTS_SCHEMA_VERSION,
                   },
                 };
               }),
@@ -1042,9 +1044,8 @@ export function DetailStudio({
         : [];
       const isLegacyCache =
         mod.overlay?.elementsSourceAssetId === rawId &&
-        existingElements.length > 0 &&
         !existingElements.some((el) => isDetectedElementDirty(el)) &&
-        existingElements.every((el) => !el.fontFamily);
+        Number(mod.overlay?.elementsVersion || 0) < OVERLAY_ELEMENTS_SCHEMA_VERSION;
       if (mod.overlay?.elementsSourceAssetId === rawId && !isLegacyCache) return;
       const cacheKey = isLegacyCache ? `upgrade:${baseKey}` : baseKey;
       if (autoExtractedRef.current.has(cacheKey)) return;

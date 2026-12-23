@@ -45,6 +45,8 @@ export interface DetailOverlayElement {
   visible?: boolean;
 }
 
+export const OVERLAY_ELEMENTS_SCHEMA_VERSION: number;
+
 export const OVERLAY_FONT_STACKS: Record<DetailOverlayFontFamily, string>;
 
 export function measureCjkTextUnits(line: string): number;

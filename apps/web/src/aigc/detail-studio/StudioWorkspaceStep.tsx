@@ -1188,6 +1188,26 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                                       </Button>
                                     </Space.Compact>
                                   )}
+                                  {activeElement.kind !== "logo" && (
+                                    <Button
+                                      size="small"
+                                      type={
+                                        activeElement.fontWeight === "600" || activeElement.fontWeight === "700"
+                                          ? "primary"
+                                          : "default"
+                                      }
+                                      onClick={() =>
+                                        updateActiveElement({
+                                          fontWeight:
+                                            activeElement.fontWeight === "600" || activeElement.fontWeight === "700"
+                                              ? "500"
+                                              : "600",
+                                        })
+                                      }
+                                    >
+                                      加粗
+                                    </Button>
+                                  )}
                                 </div>
                                 {activeElement.kind !== "logo" && (
                                   <div className="dst-el-props-row">

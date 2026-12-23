@@ -275,11 +275,16 @@ export function resolveModuleOverlayElements(mod, project, themeOverride) {
 }
 
 /**
+ * 元素识别缓存与字体排版算法版本号（递增后前端对无脏编辑的旧缓存自动静默升级）。
+ */
+export const OVERLAY_ELEMENTS_SCHEMA_VERSION = 2;
+
+/**
  * 前后端同源的中文字体栈（无衬线黑体 / 衬线宋体），确保预览与导出字体观感一致。
  */
 export const OVERLAY_FONT_STACKS = {
-  sans: '"Noto Sans CJK SC", "Source Han Sans SC", "PingFang SC", "Microsoft YaHei", "WenQuanYi Micro Hei", sans-serif',
-  serif: '"Noto Serif CJK SC", "Source Han Serif SC", "Songti SC", "SimSun", "STSong", Georgia, serif',
+  sans: '"Noto Sans SC", "Noto Sans CJK SC", "Source Han Sans SC", "PingFang SC", "Microsoft YaHei", "WenQuanYi Micro Hei", sans-serif',
+  serif: '"Noto Serif SC", "Noto Serif CJK SC", "Source Han Serif SC", "STZhongsong", "Songti SC", "STSong", "SimSun", Georgia, serif',
 };
 
 const NARROW_ASCII_RE = /[\s.,:;!'|iIl]/;
@@ -316,8 +321,9 @@ export function estimateDetectedFontSize({ text, widthPct, heightPct, imageWidth
   const maxUnits = Math.max(1, ...lines.map(measureCjkTextUnits));
   const boxPxW = (Math.max(2, Number(widthPct) || 20) / 100) * 1200;
   const boxPxH = (Math.max(1, Number(heightPct) || 4) / 100) * normH;
-  const byHeight = boxPxH / (lineCount * 1.38);
-  const byWidth = (boxPxW / maxUnits) * 0.90;
+  const byHeight =
+    lineCount === 1 ? boxPxH / 1.12 : boxPxH / (lineCount * 1.35 - 0.25);
+  const byWidth = (boxPxW / maxUnits) * 0.94;
   const raw =
     lineCount === 1 && maxUnits >= 2.5
       ? Math.min(byHeight, byWidth)

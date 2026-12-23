@@ -9,6 +9,8 @@ import {
 } from "../../apps/api/src/modules/aigc/detail-commerce.js";
 import { saveDetailProject } from "../../packages/aigc-engine/vendor/cloud/detail-workspace.mjs";
 import {
+  OVERLAY_ELEMENTS_SCHEMA_VERSION,
+  OVERLAY_FONT_STACKS,
   buildDefaultOverlayElements,
   estimateDetectedFontSize,
   fitElementBoxForText,
@@ -515,5 +517,50 @@ describe("详情页屏间自定义间距与可视化元素编辑", () => {
     expect(fitted.fontSize).toBeDefined();
     expect(fitted.fontSize!).toBeLessThan(64);
     expect(fitted.fontSize!).toBeGreaterThanOrEqual(12);
+  });
+
+  it("已引入思源宋体 Web 字体、单行紧贴框高字号不缩水且保留 elementsVersion", async () => {
+    const html = readFileSync("apps/web/index.html", "utf8");
+    expect(html).toContain("Noto+Serif+SC");
+    expect(OVERLAY_FONT_STACKS.serif).toContain("Noto Serif SC");
+    expect(OVERLAY_FONT_STACKS.serif).toContain("Noto Serif CJK SC");
+
+    const singleLineSize = estimateDetectedFontSize({
+      text: "商品规格与真实面料信息",
+      widthPct: 66,
+      heightPct: 3.6,
+      imageWidth: 1200,
+      imageHeight: 1600,
+    });
+    expect(singleLineSize).toBeGreaterThanOrEqual(48);
+    expect(singleLineSize).toBeLessThanOrEqual(56);
+
+    const storeData: any = { assets: {}, detailProjects: {} };
+    const store = {
+      data: storeData,
+      mutate: async (fn: (d: any) => any) => fn(storeData),
+    };
+    const saved = await saveDetailProject(store, { id: "u1", role: "operator" }, {
+      name: "版本号保留测试",
+      mode: "autonomous",
+      outputTypes: ["detail_page"],
+      assets: { brand: [], person: [], product: [], scene: [], templates: [] },
+      modules: [
+        {
+          id: "DP-03A",
+          name: "规格",
+          type: "material",
+          enabled: true,
+          overlay: {
+            enabled: true,
+            theme: "morandi_orient",
+            elementsSourceAssetId: "raw-1",
+            elementsVersion: OVERLAY_ELEMENTS_SCHEMA_VERSION,
+            elements: [],
+          },
+        },
+      ],
+    });
+    expect(saved.modules[0].overlay.elementsVersion).toBe(2);
   });
 });

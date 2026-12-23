@@ -304,6 +304,12 @@ function cleanOverlay(raw, previousOverlay, store, user) {
     src.elementsSourceAssetId !== undefined
       ? text(src.elementsSourceAssetId, 80)
       : text(previousOverlay?.elementsSourceAssetId, 80);
+  const rawElementsVersion =
+    src.elementsVersion !== undefined ? Number(src.elementsVersion) : Number(previousOverlay?.elementsVersion);
+  const elementsVersion =
+    Number.isInteger(rawElementsVersion) && rawElementsVersion >= 1 && rawElementsVersion <= 99
+      ? rawElementsVersion
+      : undefined;
   return {
     enabled: src.enabled !== false,
     theme: ALLOWED_OVERLAY_THEMES.has(src.theme) ? src.theme : "editorial_light",
@@ -315,6 +321,7 @@ function cleanOverlay(raw, previousOverlay, store, user) {
     ...(tableMatrix?.length ? { tableMatrix } : {}),
     ...(elements !== undefined ? { elements } : {}),
     ...(elementsSourceAssetId ? { elementsSourceAssetId } : {}),
+    ...(elementsVersion !== undefined ? { elementsVersion } : {}),
   };
 }
 

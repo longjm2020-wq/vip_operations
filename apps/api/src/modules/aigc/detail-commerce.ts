@@ -30,6 +30,7 @@ import {
   inferSizeChart,
 } from "../../../../../packages/aigc-engine/vendor/shared/detail-editorial-engine.mjs";
 import {
+  OVERLAY_ELEMENTS_SCHEMA_VERSION,
   OVERLAY_FONT_STACKS,
   estimateDetectedFontSize,
   isDetectedElementDirty,
@@ -96,6 +97,7 @@ export interface DetailModuleOverlay {
   tableMatrix?: string[][];
   elements?: DetailOverlayElement[];
   elementsSourceAssetId?: string;
+  elementsVersion?: number;
 }
 
 export interface DetailModuleInput {
@@ -3019,7 +3021,8 @@ export async function handleDetailCommerce(
     if (
       !input.force &&
       mod.overlay?.elementsSourceAssetId === sourceId &&
-      Array.isArray(mod.overlay?.elements)
+      Array.isArray(mod.overlay?.elements) &&
+      Number(mod.overlay?.elementsVersion || 0) >= OVERLAY_ELEMENTS_SCHEMA_VERSION
     ) {
       res.json({
         project,
@@ -3085,9 +3088,11 @@ export async function handleDetailCommerce(
                 text: `识别图中真实存在的独立文字区域/标题/副标题/角标/款号/面料说明（最多16个，不识别照片物体）。要求：
 1. 同属一行或一段的连续文字合并为一个完整元素，严禁拆碎或只提取末尾几个字。
 2. x/y/width/height 紧贴文字字符外接矩形，严禁把文字下方独立的装饰细线、分割线或大面积留白包进框内。
-3. 依据视觉排版准确标注 align（贴右边界排布返回 right，居中返回 center，靠左返回 left）与 fontFamily（宋体/衬线填 serif，黑体/无衬线填 sans）。
+3. align 依据视觉排版准确标注（贴右边界返回 right，居中返回 center，靠左返回 left）。
+4. fontFamily 必须仔细辨别笔画特征：凡横细竖粗、笔画收尾带三角形衬线/明体/宋体/楷体杂志质感的汉字（包括小字副标题与正文）一律返回 "serif"；仅笔画等宽、无衬线装饰的现代黑体/圆体或深底胶囊角标返回 "sans"。
+5. fontWeight 支持 "400" | "500" | "600" | "700"（极细填 400，常规正文填 500，中粗主标题填 600，特粗大字填 700）。
 返回严格 JSON：
-{"elements":[{"label":"<=10字标签","kind":"text|badge","text":"完整文字(换行用\\n)","x":0,"y":0,"width":20,"height":4,"color":"#24211E","fontWeight":"400|500|600","fontFamily":"serif|sans","align":"left|center|right"}]}`,
+{"elements":[{"label":"<=10字标签","kind":"text|badge","text":"完整文字(换行用\\n)","x":0,"y":0,"width":20,"height":4,"color":"#24211E","fontWeight":"400|500|600|700","fontFamily":"serif|sans","align":"left|center|right"}]}`,
               },
               {
                 type: "image_url",
@@ -3143,13 +3148,22 @@ export async function handleDetailCommerce(
         const color = /^#[0-9a-fA-F]{6}$/.test(rawColor)
           ? rawColor.toUpperCase()
           : contrastTextColorForBg(eraseBg);
-        const weight =
-          String(r.fontWeight || "") === "600"
+        const rawWeight = String(r.fontWeight || "").trim();
+        const weight = ["400", "500", "600", "700"].includes(rawWeight)
+          ? rawWeight
+          : estFont >= 42
             ? "600"
-            : String(r.fontWeight || "") === "400"
-              ? "400"
-              : "500";
-        const fontFamily = r.fontFamily === "serif" ? "serif" : "sans";
+            : "500";
+        const rawFamily = String(r.fontFamily || "").trim();
+        const themeKey = String(mod.overlay?.theme || project.editorialConfig?.visualStylePreset || "morandi_orient");
+        const isSerifTheme = ["morandi_orient", "minimal_luxury", "editorial_light", "editorial_dark"].includes(themeKey);
+        const fontFamily = /serif|song|ming|kai|fang|宋|明|楷|仿宋|衬线/i.test(rawFamily)
+          ? "serif"
+          : /sans|hei|gothic|yahei|黑体|无衬线/i.test(rawFamily)
+            ? "sans"
+            : r.kind !== "badge" && isSerifTheme
+              ? "serif"
+              : "sans";
         const align =
           r.align === "center" ? "center" : r.align === "right" ? "right" : "left";
         detectedElements.push({
@@ -3200,6 +3214,7 @@ export async function handleDetailCommerce(
               enabled: true,
               elements: detectedElements,
               elementsSourceAssetId: sourceId,
+              elementsVersion: OVERLAY_ELEMENTS_SCHEMA_VERSION,
             },
           };
         });
@@ -3235,6 +3250,7 @@ export async function handleDetailCommerce(
       moduleId: mod.id,
       elements: returnedElements,
       sourceAssetId: sourceId,
+      elementsVersion: OVERLAY_ELEMENTS_SCHEMA_VERSION,
     });
     return true;
   }
