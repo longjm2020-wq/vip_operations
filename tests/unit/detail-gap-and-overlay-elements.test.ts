@@ -983,4 +983,11 @@ describe("详情页屏间自定义间距与可视化元素编辑", () => {
     expect(names.some((n) => n.startsWith("layers/01_DP-01/02_"))).toBe(true);
     expect(names).toContain("psd/01_DP-01.psd");
   });
+
+  it("detail-studio.css 包含角柄等比缩放、悬停显形与纵向图层卡片样式规则", () => {
+    const css = readFileSync("apps/web/src/aigc/detail-studio.css", "utf8");
+    expect(css).toContain(".dst-overlay-scale-handle");
+    expect(css).toContain(".dst-layer-row");
+    expect(css).toContain(".dst-overlay-stage:hover .dst-overlay-el.is-pristine");
+  });
 });

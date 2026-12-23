@@ -11,6 +11,7 @@ import {
   Alert,
   Button,
   Checkbox,
+  Dropdown,
   Empty,
   Form,
   Input,
@@ -31,10 +32,13 @@ import {
   AlignCenterOutlined,
   AlignLeftOutlined,
   AlignRightOutlined,
+  ArrowDownOutlined,
+  ArrowUpOutlined,
   BorderOutlined,
   CopyOutlined,
   DeleteOutlined,
   DownloadOutlined,
+  EllipsisOutlined,
   ExpandOutlined,
   EyeInvisibleOutlined,
   EyeOutlined,
@@ -245,6 +249,11 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
     ].filter((g) => g.items.length > 0);
   }, [modules]);
 
+  // 切换分镜时自动退出框选模式，避免误框选
+  useEffect(() => {
+    setMarqueeMode(false);
+  }, [selectedModule?.id]);
+
   // 切换分镜后若存在待滚动目标，在下一帧平滑定位到中栏长图对应屏
   useEffect(() => {
     const targetId = pendingScrollIdRef.current;
@@ -440,6 +449,18 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
       : selectedElements.filter((item) => item.id !== el.id);
     updateElementsForModule(selectedModule.id, next, true);
     setSelectedElementId("");
+  };
+
+  /** 调整元素图层上下顺序（数组下标越大，画布渲染越靠前）。 */
+  const moveElementLayer = (elId: string, delta: -1 | 1) => {
+    if (!selectedModule) return;
+    const idx = selectedElements.findIndex((item) => item.id === elId);
+    const targetIdx = idx + delta;
+    if (idx < 0 || targetIdx < 0 || targetIdx >= selectedElements.length) return;
+    const next = [...selectedElements];
+    const [moved] = next.splice(idx, 1);
+    next.splice(targetIdx, 0, moved);
+    updateElementsForModule(selectedModule.id, next, true);
   };
 
   const addTransparentLayer = (kind: "text" | "divider" | "logo") => {
@@ -1140,30 +1161,122 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
 
                         {selectedHasVisualImage ? (
                           <div className="dst-el-manager">
+                            {/* 单行主操作栏：高频添加/框选外露，低频操作收纳进 ··· 菜单 */}
+                            <div className="dst-el-action-bar">
+                              <Button
+                                size="small"
+                                icon={<PlusOutlined />}
+                                onClick={() => addTransparentLayer("text")}
+                              >
+                                文字
+                              </Button>
+                              <Button
+                                size="small"
+                                type={marqueeMode ? "primary" : "default"}
+                                icon={<BorderOutlined />}
+                                onClick={() => setMarqueeMode((v) => !v)}
+                              >
+                                {marqueeMode ? "框选中…" : "框选改字"}
+                              </Button>
+                              <Button
+                                size="small"
+                                icon={<PlusOutlined />}
+                                onClick={() => addTransparentLayer("divider")}
+                              >
+                                细线
+                              </Button>
+                              {brandAssetIdForLayer && (
+                                <Button
+                                  size="small"
+                                  icon={<PlusOutlined />}
+                                  onClick={() => addTransparentLayer("logo")}
+                                >
+                                  LOGO
+                                </Button>
+                              )}
+                              <Dropdown
+                                trigger={["click"]}
+                                placement="bottomRight"
+                                menu={{
+                                  items: [
+                                    ...(!isLayeredModule && draft.renderMode !== "layered"
+                                      ? [
+                                          {
+                                            key: "split",
+                                            icon: <ScissorOutlined />,
+                                            label: isSplittingCurrent ? "拆层中…" : "拆成透明图层",
+                                            disabled: isSplittingCurrent,
+                                          },
+                                        ]
+                                      : []),
+                                    ...(!selectedModule.overlay?.cleanBaseAssetId
+                                      ? [
+                                          {
+                                            key: "reextract",
+                                            icon: <ReloadOutlined />,
+                                            label: isExtractingCurrent ? "识别中…" : "重新识别图中元素",
+                                            disabled: isExtractingCurrent,
+                                          },
+                                        ]
+                                      : []),
+                                    ...(hasDirtyElements || Boolean(selectedModule.overlay?.cleanBaseAssetId)
+                                      ? [
+                                          {
+                                            key: "reset",
+                                            icon: <UndoOutlined />,
+                                            label: selectedModule.overlay?.cleanBaseAssetId
+                                              ? "解除拆层并恢复原图"
+                                              : "恢复原图",
+                                            danger: true,
+                                          },
+                                        ]
+                                      : []),
+                                  ],
+                                  onClick: ({ key }) => {
+                                    if (key === "split") {
+                                      void splitModuleLayers(selectedModule.id);
+                                    } else if (key === "reextract") {
+                                      void extractModuleElements(selectedModule.id, true);
+                                    } else if (key === "reset") {
+                                      resetAllElementsToOriginal();
+                                    }
+                                  },
+                                }}
+                              >
+                                <Button
+                                  size="small"
+                                  icon={<EllipsisOutlined />}
+                                  aria-label="更多元素操作"
+                                  className="dst-el-more-btn"
+                                />
+                              </Dropdown>
+                            </div>
+
+                            {/* 紧凑状态行 */}
                             <div className="dst-el-toolbar-row">
                               {isSplittingCurrent ? (
                                 <span className="dst-el-status-pill is-loading">
                                   <Spin size="small" />
                                   拆分图层中…
                                 </span>
+                              ) : isExtractingCurrent ? (
+                                <span className="dst-el-status-pill is-loading">
+                                  <Spin size="small" />
+                                  解析中…
+                                </span>
                               ) : isLayeredModule ? (
                                 <span className="dst-el-status-pill is-layered">
                                   <span className="dst-el-status-dot" />
                                   真透明分层 · {selectedElements.filter((el) => el.deleted !== true).length} 层
                                 </span>
-                              ) : isExtractingCurrent ? (
-                                <span className="dst-el-status-pill is-loading">
-                                  <Spin size="small" />
-                                  解析文字中…
-                                </span>
                               ) : currentModuleAnalyzed && selectedElements.length > 0 ? (
                                 <span className="dst-el-status-pill is-ready">
                                   <span className="dst-el-status-dot" />
-                                  已就绪 · {selectedElements.length} 处
+                                  已识别 {selectedElements.length} 处 · 点击图上或下方列表编辑
                                 </span>
                               ) : currentModuleAnalyzed ? (
                                 <span className="dst-el-status-pill">
-                                  已扫描 · 框选改字
+                                  已扫描 · 可点「框选改字」或「+ 文字」
                                 </span>
                               ) : (
                                 <Button
@@ -1175,105 +1288,175 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                                   重试识别
                                 </Button>
                               )}
-                              {!isLayeredModule && draft.renderMode !== "layered" && (
-                                <Tooltip title="用光影无痕修补剥离背景，将 LOGO/文字拆分为真正独立的透明图层（可导出 PSD）">
-                                  <Button
-                                    size="small"
-                                    type="primary"
-                                    ghost
-                                    icon={<ScissorOutlined />}
-                                    loading={isSplittingCurrent}
-                                    onClick={() => void splitModuleLayers(selectedModule.id)}
-                                  >
-                                    拆成透明图层
-                                  </Button>
-                                </Tooltip>
-                              )}
                               {!isLayeredModule && preloadStats.total > 1 && preloadStats.ready < preloadStats.total && (
                                 <span className="dst-el-preload-meta">
                                   预热 {preloadStats.ready}/{preloadStats.total}
                                 </span>
                               )}
-                              {!selectedModule.overlay?.cleanBaseAssetId && (
-                                <Tooltip title="重新识别本屏图中元素">
+                            </div>
+
+                            {/* 直出图未拆层时的轻量一键引导条 */}
+                            {!isLayeredModule &&
+                              draft.renderMode !== "layered" &&
+                              currentModuleAnalyzed &&
+                              selectedElements.length > 0 && (
+                                <div className="dst-split-banner">
+                                  <span>需要像 PS 一样任意拖移不损背景？</span>
                                   <Button
                                     size="small"
-                                    type="text"
-                                    icon={<ReloadOutlined />}
-                                    loading={isExtractingCurrent}
-                                    aria-label="重新识别本屏图中元素"
-                                    onClick={() =>
-                                      void extractModuleElements(selectedModule.id, true)
-                                    }
-                                  />
-                                </Tooltip>
-                              )}
-                              <Button
-                                size="small"
-                                type={marqueeMode ? "primary" : "default"}
-                                icon={<BorderOutlined />}
-                                onClick={() => setMarqueeMode((v) => !v)}
-                              >
-                                {marqueeMode ? "拖拽框选中…" : "框选局部改字"}
-                              </Button>
-                              {(hasDirtyElements || Boolean(selectedModule.overlay?.cleanBaseAssetId)) && (
-                                <Tooltip title={selectedModule.overlay?.cleanBaseAssetId ? "解除拆层并恢复原始底图" : "撤销本屏全部局部改动，恢复原图"}>
-                                  <Button
-                                    size="small"
-                                    type="text"
-                                    icon={<UndoOutlined />}
-                                    onClick={resetAllElementsToOriginal}
+                                    type="link"
+                                    loading={isSplittingCurrent}
+                                    onClick={() => void splitModuleLayers(selectedModule.id)}
                                   >
-                                    恢复原图
+                                    一键拆透明层
                                   </Button>
-                                </Tooltip>
+                                </div>
                               )}
-                            </div>
 
-                            <div className="dst-el-add-row">
-                              <span className="dst-gap-label">添加透明层</span>
-                              <Button size="small" icon={<PlusOutlined />} onClick={() => addTransparentLayer("text")}>
-                                文字
-                              </Button>
-                              <Button size="small" icon={<PlusOutlined />} onClick={() => addTransparentLayer("divider")}>
-                                细线
-                              </Button>
-                              {brandAssetIdForLayer && (
-                                <Button size="small" icon={<PlusOutlined />} onClick={() => addTransparentLayer("logo")}>
-                                  LOGO
-                                </Button>
-                              )}
-                            </div>
-
+                            {/* 纵向图层卡片列表（倒序展示，最上方对应画面最前景） */}
                             {selectedElements.length > 0 && (
-                              <div className="dst-el-chips">
-                                {selectedElements.map((el) => {
-                                  const label =
-                                    el.label ||
-                                    (el.role && OVERLAY_ROLE_LABELS[el.role]) ||
-                                    (el.text ? el.text.slice(0, 8) : "元素");
-                                  const active = el.id === selectedElementId;
-                                  const deleted = el.deleted === true || el.visible === false;
-                                  const modified = Boolean(el.modified) && !deleted;
-                                  return (
-                                    <button
-                                      key={el.id}
-                                      type="button"
-                                      title={deleted ? "点击恢复此原图元素" : el.text || label}
-                                      className={`dst-el-chip${active ? " is-active" : ""}${modified ? " is-modified" : ""}${deleted ? " is-deleted" : ""}`}
-                                      onClick={() => {
-                                        if (deleted) {
-                                          restoreSingleElement(el.id);
-                                          setSelectedElementId(el.id);
-                                        } else {
-                                          setSelectedElementId(active ? "" : el.id);
-                                        }
-                                      }}
-                                    >
-                                      {label}
-                                    </button>
-                                  );
-                                })}
+                              <div className="dst-layer-list" role="list" aria-label="图层列表">
+                                {selectedElements
+                                  .map((el, rawIdx) => ({ el, rawIdx }))
+                                  .reverse()
+                                  .map(({ el, rawIdx }) => {
+                                    const roleLabel =
+                                      el.label ||
+                                      (el.role && OVERLAY_ROLE_LABELS[el.role]) ||
+                                      "元素";
+                                    const previewText =
+                                      el.kind === "logo"
+                                        ? el.label || "品牌 LOGO"
+                                        : el.kind === "divider"
+                                          ? el.label || "装饰细线"
+                                          : (el.text || "").trim().replace(/\s+/g, " ") || roleLabel;
+                                    const typeGlyph =
+                                      el.kind === "logo"
+                                        ? "L"
+                                        : el.kind === "divider"
+                                          ? "—"
+                                          : el.kind === "badge"
+                                            ? "标"
+                                            : "T";
+                                    const active = el.id === selectedElementId;
+                                    const deleted = el.deleted === true;
+                                    const hidden = !deleted && el.visible === false;
+                                    const modified = Boolean(el.modified) && !deleted;
+                                    const canMoveUp = rawIdx < selectedElements.length - 1;
+                                    const canMoveDown = rawIdx > 0;
+
+                                    return (
+                                      <div
+                                        key={el.id}
+                                        role="listitem"
+                                        className={`dst-layer-row${active ? " is-active" : ""}${deleted ? " is-deleted" : ""}${hidden ? " is-hidden" : ""}`}
+                                        onClick={() => {
+                                          if (deleted) {
+                                            restoreSingleElement(el.id);
+                                            setSelectedElementId(el.id);
+                                          } else {
+                                            setSelectedElementId(active ? "" : el.id);
+                                          }
+                                        }}
+                                      >
+                                        <span className={`dst-layer-type is-${el.kind}`}>
+                                          {typeGlyph}
+                                        </span>
+                                        <span
+                                          className="dst-layer-preview"
+                                          title={deleted ? "点击恢复此原图元素" : previewText}
+                                        >
+                                          {previewText}
+                                          {modified && (
+                                            <span
+                                              className="dst-layer-mod-dot"
+                                              aria-label="已修改"
+                                              title="已修改"
+                                            />
+                                          )}
+                                        </span>
+                                        <span
+                                          className="dst-layer-actions"
+                                          onClick={(e) => e.stopPropagation()}
+                                        >
+                                          {deleted ? (
+                                            <Button
+                                              size="small"
+                                              type="link"
+                                              onClick={() => {
+                                                restoreSingleElement(el.id);
+                                                setSelectedElementId(el.id);
+                                              }}
+                                            >
+                                              恢复
+                                            </Button>
+                                          ) : (
+                                            <>
+                                              <button
+                                                type="button"
+                                                className="dst-layer-icon-btn"
+                                                title="上移一层（置于更前）"
+                                                aria-label="上移一层"
+                                                disabled={!canMoveUp}
+                                                onClick={() => moveElementLayer(el.id, 1)}
+                                              >
+                                                <ArrowUpOutlined />
+                                              </button>
+                                              <button
+                                                type="button"
+                                                className="dst-layer-icon-btn"
+                                                title="下移一层（置于更后）"
+                                                aria-label="下移一层"
+                                                disabled={!canMoveDown}
+                                                onClick={() => moveElementLayer(el.id, -1)}
+                                              >
+                                                <ArrowDownOutlined />
+                                              </button>
+                                              <button
+                                                type="button"
+                                                className="dst-layer-icon-btn"
+                                                title={hidden ? "显示此图层" : "隐藏此图层"}
+                                                aria-label={hidden ? "显示此图层" : "隐藏此图层"}
+                                                onClick={() => {
+                                                  const next = selectedElements.map((item) =>
+                                                    item.id === el.id
+                                                      ? {
+                                                          ...item,
+                                                          visible: item.visible === false,
+                                                          ...(item.source === "detected"
+                                                            ? { modified: true }
+                                                            : {}),
+                                                        }
+                                                      : item,
+                                                  );
+                                                  updateElementsForModule(
+                                                    selectedModule.id,
+                                                    next,
+                                                    true,
+                                                  );
+                                                }}
+                                              >
+                                                {hidden ? (
+                                                  <EyeInvisibleOutlined />
+                                                ) : (
+                                                  <EyeOutlined />
+                                                )}
+                                              </button>
+                                              <button
+                                                type="button"
+                                                className="dst-layer-icon-btn is-danger"
+                                                title={el.origBox ? "擦除删除" : "移除图层"}
+                                                aria-label={el.origBox ? "擦除删除" : "移除图层"}
+                                                onClick={() => eraseOrRemoveElement(el)}
+                                              >
+                                                <DeleteOutlined />
+                                              </button>
+                                            </>
+                                          )}
+                                        </span>
+                                      </div>
+                                    );
+                                  })}
                               </div>
                             )}
 
@@ -1281,7 +1464,8 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                               <div className="dst-el-props">
                                 {activeElement.kind !== "logo" && activeElement.kind !== "divider" && (
                                   <Input.TextArea
-                                    rows={3}
+                                    rows={2}
+                                    autoSize={{ minRows: 2, maxRows: 5 }}
                                     placeholder="修改元素文字内容（即改即刷新）"
                                     value={activeElement.text || ""}
                                     onChange={(e) =>
@@ -1290,68 +1474,90 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                                   />
                                 )}
                                 {activeElement.kind !== "logo" && activeElement.kind !== "divider" && (
-                                <div className="dst-el-props-row">
-                                    <InputNumber
-                                      size="small"
-                                      min={12}
-                                      max={140}
-                                      value={Math.round(activeElement.fontSize || 32)}
-                                      prefix="字"
-                                      style={{ width: 82 }}
-                                      onChange={(v) =>
-                                        updateActiveElement({ fontSize: Number(v || 24) })
-                                      }
-                                    />
-                                    <Space.Compact size="small">
-                                      <Button
-                                        type={activeElement.align === "left" ? "primary" : "default"}
-                                        icon={<AlignLeftOutlined />}
-                                        onClick={() => updateActiveElement({ align: "left" })}
+                                  <>
+                                    <div className="dst-el-slider-row">
+                                      <span className="dst-gap-label">字号</span>
+                                      <Slider
+                                        min={12}
+                                        max={120}
+                                        value={Math.max(12, Math.min(120, Math.round(activeElement.fontSize || 32)))}
+                                        style={{ flex: 1, margin: "0 4px" }}
+                                        onChange={(v) =>
+                                          updateActiveElement({ fontSize: Number(v || 24) })
+                                        }
                                       />
-                                      <Button
-                                        type={activeElement.align === "center" ? "primary" : "default"}
-                                        icon={<AlignCenterOutlined />}
-                                        onClick={() => updateActiveElement({ align: "center" })}
+                                      <InputNumber
+                                        size="small"
+                                        min={12}
+                                        max={140}
+                                        value={Math.round(activeElement.fontSize || 32)}
+                                        style={{ width: 64 }}
+                                        onChange={(v) =>
+                                          updateActiveElement({ fontSize: Number(v || 24) })
+                                        }
                                       />
+                                    </div>
+                                    <div className="dst-el-props-row">
+                                      <Space.Compact size="small">
+                                        <Button
+                                          type={activeElement.align === "left" ? "primary" : "default"}
+                                          icon={<AlignLeftOutlined />}
+                                          onClick={() => updateActiveElement({ align: "left" })}
+                                        />
+                                        <Button
+                                          type={activeElement.align === "center" ? "primary" : "default"}
+                                          icon={<AlignCenterOutlined />}
+                                          onClick={() => updateActiveElement({ align: "center" })}
+                                        />
+                                        <Button
+                                          type={activeElement.align === "right" ? "primary" : "default"}
+                                          icon={<AlignRightOutlined />}
+                                          onClick={() => updateActiveElement({ align: "right" })}
+                                        />
+                                      </Space.Compact>
+                                      <Space.Compact size="small">
+                                        <Button
+                                          type={(activeElement.fontFamily || "sans") === "sans" ? "primary" : "default"}
+                                          onClick={() => updateActiveElement({ fontFamily: "sans" })}
+                                        >
+                                          黑体
+                                        </Button>
+                                        <Button
+                                          type={activeElement.fontFamily === "serif" ? "primary" : "default"}
+                                          onClick={() => updateActiveElement({ fontFamily: "serif" })}
+                                        >
+                                          宋体
+                                        </Button>
+                                      </Space.Compact>
                                       <Button
-                                        type={activeElement.align === "right" ? "primary" : "default"}
-                                        icon={<AlignRightOutlined />}
-                                        onClick={() => updateActiveElement({ align: "right" })}
-                                      />
-                                    </Space.Compact>
-                                    <Space.Compact size="small">
-                                      <Button
-                                        type={(activeElement.fontFamily || "sans") === "sans" ? "primary" : "default"}
-                                        onClick={() => updateActiveElement({ fontFamily: "sans" })}
+                                        size="small"
+                                        type={
+                                          activeElement.fontWeight === "600" || activeElement.fontWeight === "700"
+                                            ? "primary"
+                                            : "default"
+                                        }
+                                        onClick={() =>
+                                          updateActiveElement({
+                                            fontWeight:
+                                              activeElement.fontWeight === "600" || activeElement.fontWeight === "700"
+                                                ? "500"
+                                                : "600",
+                                          })
+                                        }
                                       >
-                                        黑体
+                                        加粗
                                       </Button>
-                                      <Button
-                                        type={activeElement.fontFamily === "serif" ? "primary" : "default"}
-                                        onClick={() => updateActiveElement({ fontFamily: "serif" })}
-                                      >
-                                        宋体
-                                      </Button>
-                                    </Space.Compact>
-                                    <Button
-                                      size="small"
-                                      type={
-                                        activeElement.fontWeight === "600" || activeElement.fontWeight === "700"
-                                          ? "primary"
-                                          : "default"
-                                      }
-                                      onClick={() =>
-                                        updateActiveElement({
-                                          fontWeight:
-                                            activeElement.fontWeight === "600" || activeElement.fontWeight === "700"
-                                              ? "500"
-                                              : "600",
-                                        })
-                                      }
-                                    >
-                                      加粗
-                                    </Button>
-                                </div>
+                                      {activeElement.source === "detected" && activeElement.modified && (
+                                        <Button
+                                          size="small"
+                                          icon={<UndoOutlined />}
+                                          onClick={() => restoreSingleElement(activeElement.id)}
+                                        >
+                                          还原
+                                        </Button>
+                                      )}
+                                    </div>
+                                  </>
                                 )}
                                 {activeElement.kind !== "logo" && (
                                   <div className="dst-el-props-row">
@@ -1424,45 +1630,13 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                                     )}
                                   </div>
                                 )}
-                                <Space size={6}>
-                                  <Button
-                                    size="small"
-                                    icon={activeElement.visible === false ? <EyeOutlined /> : <EyeInvisibleOutlined />}
-                                    onClick={() =>
-                                      updateActiveElement(
-                                        { visible: activeElement.visible === false },
-                                        activeElement.source === "detected",
-                                      )
-                                    }
-                                  >
-                                    {activeElement.visible === false ? "显示" : "隐藏"}
-                                  </Button>
-                                  {activeElement.source === "detected" &&
-                                    activeElement.modified && (
-                                      <Button
-                                        size="small"
-                                        icon={<UndoOutlined />}
-                                        onClick={() => restoreSingleElement(activeElement.id)}
-                                      >
-                                        还原
-                                      </Button>
-                                    )}
-                                  <Button
-                                    size="small"
-                                    danger
-                                    icon={<DeleteOutlined />}
-                                    onClick={() => eraseOrRemoveElement(activeElement)}
-                                  >
-                                    {activeElement.origBox ? "擦除删除" : "移除"}
-                                  </Button>
-                                </Space>
                               </div>
                             ) : (
                               !isExtractingCurrent && (
                                 <p className="dst-el-hint">
                                   {marqueeMode
-                                    ? "在左侧图片上拖动框选要修改或擦除的文字区域。"
-                                    : "单击图上文字直接修改或拖拽，双击就地改字。"}
+                                    ? "在左侧图片上拖动框选要修改或擦除的文字区域（按 Esc 退出）。"
+                                    : "鼠标移到图上可看到可改区域，单击直接调字号、字体或拖拽，双击就地改字。"}
                                 </p>
                               )
                             )}

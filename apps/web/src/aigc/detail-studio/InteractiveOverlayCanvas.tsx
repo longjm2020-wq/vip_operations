@@ -326,6 +326,18 @@ export const InteractiveOverlayCanvas = memo(function InteractiveOverlayCanvas({
     return () => ro.disconnect();
   }, [isSelectedModule, measureStageWidth]);
 
+  // 框选模式下支持按 Esc 随时退出
+  useEffect(() => {
+    if (!marqueeMode || !editable) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        onFinishMarquee?.();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [marqueeMode, editable, onFinishMarquee]);
+
   // 行内编辑自适应高度，避免 textarea 内部滚动裁掉前半句文字
   useEffect(() => {
     if (!editingId) return;
@@ -345,13 +357,14 @@ export const InteractiveOverlayCanvas = memo(function InteractiveOverlayCanvas({
   };
 
   const dragRef = useRef<{
-    mode: "move" | "resize";
+    mode: "move" | "resize" | "scale";
     elId: string;
     startX: number;
     startY: number;
     origX: number;
     origY: number;
     origW: number;
+    origFontSize: number;
     rectW: number;
     rectH: number;
     moved: boolean;
@@ -429,10 +442,39 @@ export const InteractiveOverlayCanvas = memo(function InteractiveOverlayCanvas({
     onSelectElement("");
   };
 
+  const patchElementQuick = (
+    el: DetailOverlayElement,
+    patchEl: Partial<DetailOverlayElement>,
+  ) => {
+    const shouldRefit =
+      patchEl.fontSize !== undefined || patchEl.align !== undefined;
+    const nextList = elements.map((item) => {
+      if (item.id !== el.id) return item;
+      const merged: DetailOverlayElement = { ...item, ...patchEl };
+      if (shouldRefit && item.kind !== "logo" && item.kind !== "divider") {
+        const fitted = fitElementBoxForText(merged, String(merged.text ?? ""));
+        merged.x = fitted.x;
+        merged.width = fitted.width;
+      }
+      if (isElementEquivalentToOriginal(merged)) {
+        return {
+          ...merged,
+          x: item.origBox ? item.origBox.x : merged.x,
+          y: item.origBox ? item.origBox.y : merged.y,
+          width: item.origBox ? item.origBox.width : merged.width,
+          height: item.origBox ? item.origBox.height : merged.height,
+          modified: false,
+        };
+      }
+      return { ...merged, modified: true };
+    });
+    applyAndCommit(nextList);
+  };
+
   const startPointerDrag = (
     e: React.PointerEvent,
     el: DetailOverlayElement,
-    mode: "move" | "resize",
+    mode: "move" | "resize" | "scale",
   ) => {
     if (!editable || marqueeMode || editingId === el.id || e.button !== 0) return;
     e.stopPropagation();
@@ -448,6 +490,7 @@ export const InteractiveOverlayCanvas = memo(function InteractiveOverlayCanvas({
       origX: Number(el.x || 0),
       origY: Number(el.y || 0),
       origW: Number(el.width ?? (el.kind === "logo" ? 18 : el.kind === "badge" ? 28 : 60)),
+      origFontSize: Number(el.fontSize || 32),
       rectW: rect.width,
       rectH: rect.height,
       moved: false,
@@ -474,6 +517,22 @@ export const InteractiveOverlayCanvas = memo(function InteractiveOverlayCanvas({
         return {
           ...item,
           width: clamp(drag.origW + dxPct, 4, 96),
+          modified: true,
+        };
+      }
+      if (drag.mode === "scale") {
+        if (item.kind === "logo" || item.kind === "divider") {
+          return {
+            ...item,
+            width: clamp(drag.origW + dxPct, 4, 96),
+            modified: true,
+          };
+        }
+        const ratio = Math.max(0.45, Math.min(2.6, (drag.origW + dxPct) / Math.max(4, drag.origW)));
+        return {
+          ...item,
+          width: clamp(drag.origW * ratio, 6, 96),
+          fontSize: Math.round(Math.max(12, Math.min(140, drag.origFontSize * ratio))),
           modified: true,
         };
       }
@@ -660,6 +719,27 @@ export const InteractiveOverlayCanvas = memo(function InteractiveOverlayCanvas({
 
       {showCenterGuide && <div className="dst-overlay-guide" aria-hidden="true" />}
 
+      {/* 框选模式顶部提示条，支持一键退出或按 Esc 取消 */}
+      {marqueeMode && editable && (
+        <div
+          className="dst-overlay-marquee-bar"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <span>拖动框选要改字的区域</span>
+          <button
+            type="button"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              onFinishMarquee?.();
+            }}
+          >
+            退出
+          </button>
+        </div>
+      )}
+
       {/* 框选预览矩形 */}
       {marqueeRect && (
         <div
@@ -792,12 +872,92 @@ export const InteractiveOverlayCanvas = memo(function InteractiveOverlayCanvas({
                 onKeyDown={(e) => handleKeyDown(e, el)}
               >
                 {selected && !isEditing && (
-                  <div className="dst-overlay-toolbar" onPointerDown={(e) => e.stopPropagation()}>
-                    <span>{roleLabel}</span>
+                  <div
+                    className={`dst-overlay-toolbar${el.y < 7 ? " is-below" : ""}`}
+                    onPointerDown={(e) => e.stopPropagation()}
+                  >
+                    {el.kind !== "logo" && el.kind !== "divider" ? (
+                      <>
+                        <button
+                          type="button"
+                          className="dst-overlay-tb-btn"
+                          title="就地编辑文字（也可双击）"
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setDraftText(String(el.text || ""));
+                            setEditingId(el.id);
+                          }}
+                        >
+                          编辑
+                        </button>
+                        <button
+                          type="button"
+                          className="dst-overlay-tb-btn"
+                          title="缩小字号"
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            patchElementQuick(el, {
+                              fontSize: Math.max(12, Math.round(Number(el.fontSize || 32)) - 2),
+                            });
+                          }}
+                        >
+                          A-
+                        </button>
+                        <button
+                          type="button"
+                          className="dst-overlay-tb-btn"
+                          title="放大字号"
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            patchElementQuick(el, {
+                              fontSize: Math.min(140, Math.round(Number(el.fontSize || 32)) + 2),
+                            });
+                          }}
+                        >
+                          A+
+                        </button>
+                        <button
+                          type="button"
+                          className={`dst-overlay-tb-btn${el.fontFamily === "serif" ? " is-active" : ""}`}
+                          title="切换宋体/黑体"
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            patchElementQuick(el, {
+                              fontFamily: el.fontFamily === "serif" ? "sans" : "serif",
+                            });
+                          }}
+                        >
+                          {el.fontFamily === "serif" ? "宋" : "黑"}
+                        </button>
+                        <button
+                          type="button"
+                          className={`dst-overlay-tb-btn${el.fontWeight === "600" || el.fontWeight === "700" ? " is-active" : ""}`}
+                          title="切换加粗"
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            patchElementQuick(el, {
+                              fontWeight:
+                                el.fontWeight === "600" || el.fontWeight === "700" ? "500" : "600",
+                            });
+                          }}
+                        >
+                          B
+                        </button>
+                      </>
+                    ) : (
+                      <span>{roleLabel}</span>
+                    )}
                     {el.source === "detected" && el.modified && (
                       <button
                         type="button"
+                        className="dst-overlay-tb-btn"
                         title="还原原图"
+                        onPointerDown={(e) => e.stopPropagation()}
                         onClick={(e) => {
                           e.stopPropagation();
                           restoreElement(el);
@@ -808,7 +968,9 @@ export const InteractiveOverlayCanvas = memo(function InteractiveOverlayCanvas({
                     )}
                     <button
                       type="button"
+                      className="dst-overlay-tb-btn"
                       title={el.origBox ? "擦除删除" : "移除"}
+                      onPointerDown={(e) => e.stopPropagation()}
                       onClick={(e) => {
                         e.stopPropagation();
                         removeOrEraseElement(el);
@@ -902,13 +1064,26 @@ export const InteractiveOverlayCanvas = memo(function InteractiveOverlayCanvas({
                 )}
 
                 {selected && !isEditing && (
-                  <span
-                    className="dst-overlay-resize-handle"
-                    title="拖拽调整宽度"
-                    onPointerDown={(e) => startPointerDrag(e, el, "resize")}
-                    onPointerMove={handlePointerMove}
-                    onPointerUp={handlePointerUp}
-                  />
+                  <>
+                    <span
+                      className="dst-overlay-resize-handle"
+                      title="拖拽调整宽度"
+                      onPointerDown={(e) => startPointerDrag(e, el, "resize")}
+                      onPointerMove={handlePointerMove}
+                      onPointerUp={handlePointerUp}
+                    />
+                    <span
+                      className="dst-overlay-scale-handle"
+                      title={
+                        el.kind === "logo" || el.kind === "divider"
+                          ? "拖拽缩放尺寸"
+                          : "拖拽等比缩放字号与宽度"
+                      }
+                      onPointerDown={(e) => startPointerDrag(e, el, "scale")}
+                      onPointerMove={handlePointerMove}
+                      onPointerUp={handlePointerUp}
+                    />
+                  </>
                 )}
               </div>
             );
