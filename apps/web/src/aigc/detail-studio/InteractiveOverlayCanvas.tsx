@@ -13,6 +13,7 @@ import {
   OVERLAY_FONT_STACKS,
   OVERLAY_ROLE_LABELS,
   applyAutoContrastToElements,
+  computeSeamlessErasePatch,
   fitElementBoxForText,
   isDetectedElementDirty,
   isElementEquivalentToOriginal,
@@ -199,29 +200,8 @@ export async function computeAutoContrastForUrl(
 }
 
 /**
- * 计算补丁在画布上的一维平滑滤波（用于过滤采样带中的单像素细线/噪点并保留平滑光影梯度）。
- */
-function smoothChannelCurve(values: number[], radius: number): number[] {
-  const n = values.length;
-  if (n <= 2 || radius <= 0) return values;
-  const out = new Array<number>(n);
-  for (let i = 0; i < n; i++) {
-    let sum = 0;
-    let count = 0;
-    const lo = Math.max(0, i - radius);
-    const hi = Math.min(n - 1, i + radius);
-    for (let j = lo; j <= hi; j++) {
-      sum += values[j];
-      count++;
-    }
-    out[i] = count ? sum / count : values[i];
-  }
-  return out;
-}
-
-/**
- * 基于四边外环 RGB 中位数平滑曲线的双线性插值（Coons Patch + smoothstep 羽化）生成无痕修补 PNG。
- * 可无缝续接斜向窗影、渐层墙面与自然光影，避免纯色方块损坏背景；跨域失败返回 null。
+ * 调用共享墨迹自适应 + 外置羽化 Coons 无痕修补算法生成修补 PNG。
+ * 采样上限提升至 900px 以精准捕捉小字号表格文字被截断的字头/字脚墨迹。
  */
 function buildSeamlessErasePatchUrl(
   img: HTMLImageElement | null,
@@ -229,7 +209,7 @@ function buildSeamlessErasePatchUrl(
 ): { url: string; leftPct: number; topPct: number; widthPct: number; heightPct: number } | null {
   if (!img || !img.naturalWidth || !img.naturalHeight) return null;
   try {
-    const maxW = 600;
+    const maxW = 900;
     const scale = Math.min(1, maxW / img.naturalWidth);
     const w = Math.max(16, Math.round(img.naturalWidth * scale));
     const h = Math.max(16, Math.round(img.naturalHeight * scale));
@@ -241,123 +221,22 @@ function buildSeamlessErasePatchUrl(
     sCtx.drawImage(img, 0, 0, w, h);
     const srcData = sCtx.getImageData(0, 0, w, h).data;
 
-    const padX = Math.max(3, Math.round(0.005 * w));
-    const padY = Math.max(2, Math.round(0.003 * h));
-    const x0 = Math.max(0, Math.min(w - 2, Math.round((box.x / 100) * w) - padX));
-    const y0 = Math.max(0, Math.min(h - 2, Math.round((box.y / 100) * h) - padY));
-    const x1 = Math.max(x0 + 1, Math.min(w - 1, Math.round(((box.x + box.width) / 100) * w) + padX));
-    const y1 = Math.max(y0 + 1, Math.min(h - 1, Math.round(((box.y + box.height) / 100) * h) + padY));
-    const pw = x1 - x0 + 1;
-    const ph = y1 - y0 + 1;
-    if (pw < 2 || ph < 2) return null;
-
-    const ring = Math.max(4, Math.min(10, Math.round(Math.min(w, h) * 0.012)));
-    const readMedian = (cx0: number, cy0: number, cx1: number, cy1: number): [number, number, number] | null => {
-      const rs: number[] = [];
-      const gs: number[] = [];
-      const bs: number[] = [];
-      const sx0 = Math.max(0, cx0);
-      const sy0 = Math.max(0, cy0);
-      const sx1 = Math.min(w - 1, cx1);
-      const sy1 = Math.min(h - 1, cy1);
-      for (let py = sy0; py <= sy1; py++) {
-        for (let px = sx0; px <= sx1; px++) {
-          const idx = (py * w + px) * 4;
-          rs.push(srcData[idx]);
-          gs.push(srcData[idx + 1]);
-          bs.push(srcData[idx + 2]);
-        }
-      }
-      if (!rs.length) return null;
-      return [median(rs, 240), median(gs, 238), median(bs, 234)];
-    };
-
-    const topRaw: Array<[number, number, number] | null> = new Array(pw).fill(null);
-    const botRaw: Array<[number, number, number] | null> = new Array(pw).fill(null);
-    const leftRaw: Array<[number, number, number] | null> = new Array(ph).fill(null);
-    const rightRaw: Array<[number, number, number] | null> = new Array(ph).fill(null);
-
-    for (let ix = 0; ix < pw; ix++) {
-      const px = x0 + ix;
-      topRaw[ix] = readMedian(px - 2, y0 - ring, px + 2, y0 - 2);
-      botRaw[ix] = readMedian(px - 2, y1 + 1, px + 2, y1 + ring);
-    }
-    for (let iy = 0; iy < ph; iy++) {
-      const py = y0 + iy;
-      leftRaw[iy] = readMedian(x0 - ring, py - 2, x0 - 2, py + 2);
-      rightRaw[iy] = readMedian(x1 + 1, py - 2, x1 + ring, py + 2);
-    }
-
-    const fallback: [number, number, number] = [244, 241, 236];
-    const fillPairs = (
-      primary: Array<[number, number, number] | null>,
-      opposite: Array<[number, number, number] | null>,
-    ): [number[], number[], number[]] => {
-      const len = primary.length;
-      const rArr = new Array<number>(len);
-      const gArr = new Array<number>(len);
-      const bArr = new Array<number>(len);
-      for (let i = 0; i < len; i++) {
-        const c = primary[i] || opposite[i] || fallback;
-        rArr[i] = c[0];
-        gArr[i] = c[1];
-        bArr[i] = c[2];
-      }
-      const rad = Math.max(2, Math.round(len * 0.06));
-      return [smoothChannelCurve(rArr, rad), smoothChannelCurve(gArr, rad), smoothChannelCurve(bArr, rad)];
-    };
-
-    const top = fillPairs(topRaw, botRaw);
-    const bot = fillPairs(botRaw, topRaw);
-    const left = fillPairs(leftRaw, rightRaw);
-    const right = fillPairs(rightRaw, leftRaw);
-
-    const cTL = [0, 1, 2].map((k) => (top[k][0] + left[k][0]) / 2);
-    const cTR = [0, 1, 2].map((k) => (top[k][pw - 1] + right[k][0]) / 2);
-    const cBL = [0, 1, 2].map((k) => (bot[k][0] + left[k][ph - 1]) / 2);
-    const cBR = [0, 1, 2].map((k) => (bot[k][pw - 1] + right[k][ph - 1]) / 2);
+    const patch = computeSeamlessErasePatch(srcData, w, h, 4, box);
+    if (!patch) return null;
 
     const outCanvas = document.createElement("canvas");
-    outCanvas.width = pw;
-    outCanvas.height = ph;
+    outCanvas.width = patch.width;
+    outCanvas.height = patch.height;
     const oCtx = outCanvas.getContext("2d");
     if (!oCtx) return null;
-    const outImg = oCtx.createImageData(pw, ph);
-    const out = outImg.data;
-    const feather = Math.max(3, Math.min(8, Math.floor(Math.min(pw, ph) * 0.16)));
-
-    for (let iy = 0; iy < ph; iy++) {
-      const v = ph > 1 ? iy / (ph - 1) : 0;
-      const invV = 1 - v;
-      for (let ix = 0; ix < pw; ix++) {
-        const u = pw > 1 ? ix / (pw - 1) : 0;
-        const invU = 1 - u;
-        const oIdx = (iy * pw + ix) * 4;
-        for (let k = 0; k < 3; k++) {
-          const val =
-            invV * top[k][ix] +
-            v * bot[k][ix] +
-            invU * left[k][iy] +
-            u * right[k][iy] -
-            (invU * invV * cTL[k] + u * invV * cTR[k] + invU * v * cBL[k] + u * v * cBR[k]);
-          out[oIdx + k] = Math.max(0, Math.min(255, Math.round(val)));
-        }
-        const d = Math.min(ix, pw - 1 - ix, iy, ph - 1 - iy);
-        if (d < feather) {
-          const t = (d + 1) / (feather + 1);
-          out[oIdx + 3] = Math.round(255 * t * t * (3 - 2 * t));
-        } else {
-          out[oIdx + 3] = 255;
-        }
-      }
-    }
+    const outImg = new ImageData(new Uint8ClampedArray(patch.rgba), patch.width, patch.height);
     oCtx.putImageData(outImg, 0, 0);
     return {
       url: outCanvas.toDataURL("image/png"),
-      leftPct: (x0 / w) * 100,
-      topPct: (y0 / h) * 100,
-      widthPct: (pw / w) * 100,
-      heightPct: (ph / h) * 100,
+      leftPct: (patch.left / w) * 100,
+      topPct: (patch.top / h) * 100,
+      widthPct: (patch.width / w) * 100,
+      heightPct: (patch.height / h) * 100,
     };
   } catch {
     return null;
@@ -868,7 +747,7 @@ export const InteractiveOverlayCanvas = memo(function InteractiveOverlayCanvas({
             if (!el?.origBox || !isDetectedElementDirty(el) || el.eraseBg === "transparent") return null;
             const useSeamless = !el.eraseBg || el.eraseBg === "auto";
             if (useSeamless) {
-              const cacheKey = `${baseImageUrl}|${imgVersion}|${el.origBox.x},${el.origBox.y},${el.origBox.width},${el.origBox.height}`;
+              const cacheKey = `v2|${baseImageUrl}|${imgVersion}|${el.origBox.x},${el.origBox.y},${el.origBox.width},${el.origBox.height}`;
               let patch = patchCacheRef.current.get(cacheKey);
               if (patch === undefined && imgRef.current?.complete && imgRef.current.naturalWidth > 0) {
                 patch = buildSeamlessErasePatchUrl(imgRef.current, el.origBox);

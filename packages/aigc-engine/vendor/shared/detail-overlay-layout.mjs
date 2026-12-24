@@ -857,3 +857,437 @@ export function applyAutoContrastToElements(elements, sampleFn, themeKey = "mora
   });
   return { elements: next, changed };
 }
+
+function medianNumber(values, fallback) {
+  if (!values.length) return fallback;
+  const sorted = values.slice().sort((a, b) => a - b);
+  return sorted[Math.floor(sorted.length / 2)];
+}
+
+function smoothChannelCurve(values, radius) {
+  const n = values.length;
+  if (n <= 2 || radius <= 0) return values;
+  const out = new Array(n);
+  for (let i = 0; i < n; i++) {
+    let sum = 0;
+    let count = 0;
+    const lo = Math.max(0, i - radius);
+    const hi = Math.min(n - 1, i + radius);
+    for (let j = lo; j <= hi; j++) {
+      sum += values[j];
+      count++;
+    }
+    out[i] = count ? sum / count : values[i];
+  }
+  return out;
+}
+
+/**
+ * 像素级墨迹自适应吸附：
+ * - 在原框四角外围采样构建双线性背景平面 `predBg(px, py)`（兼容纯色纸底、渐变墙面与斜向光影）
+ * - 基于残差 MAD 计算自适应墨迹阈值 `clamp(mad * 3.5 + 22, 26, 62)`
+ * - 四方向逐行/逐列追踪被 OCR 截断的字头、字脚与半字墨迹，遇连续 3px 空白或表格分割线立即刹车
+ */
+export function expandInkAwareBox(pixels, width, height, channels, box) {
+  const rawX0 = Math.max(0, Math.min(width - 2, Math.round((Number(box?.x || 0) / 100) * width)));
+  const rawY0 = Math.max(0, Math.min(height - 2, Math.round((Number(box?.y || 0) / 100) * height)));
+  const rawX1 = Math.max(
+    rawX0 + 1,
+    Math.min(width - 1, Math.round(((Number(box?.x || 0) + Number(box?.width || 20)) / 100) * width)),
+  );
+  const rawY1 = Math.max(
+    rawY0 + 1,
+    Math.min(height - 1, Math.round(((Number(box?.y || 0) + Number(box?.height || 6)) / 100) * height)),
+  );
+
+  const cornerWinW = Math.max(8, Math.min(20, Math.round(width * 0.02)));
+  const cornerWinH = Math.max(6, Math.min(16, Math.round(height * 0.014)));
+  const cornerGapX = Math.max(3, Math.round(width * 0.005));
+  const cornerGapY = Math.max(3, Math.round(height * 0.004));
+
+  const sampleCorner = (cx0, cy0, cx1, cy1) => {
+    const sx0 = Math.max(0, Math.min(width - 1, cx0));
+    const sy0 = Math.max(0, Math.min(height - 1, cy0));
+    const sx1 = Math.max(sx0, Math.min(width - 1, cx1));
+    const sy1 = Math.max(sy0, Math.min(height - 1, cy1));
+    const rs = [];
+    const gs = [];
+    const bs = [];
+    for (let py = sy0; py <= sy1; py++) {
+      for (let px = sx0; px <= sx1; px++) {
+        const idx = (py * width + px) * channels;
+        rs.push(pixels[idx]);
+        gs.push(pixels[idx + 1]);
+        bs.push(pixels[idx + 2]);
+      }
+    }
+    if (!rs.length) return null;
+    return {
+      cx: (sx0 + sx1) / 2,
+      cy: (sy0 + sy1) / 2,
+      rgb: [medianNumber(rs, 240), medianNumber(gs, 238), medianNumber(bs, 234)],
+      rs,
+      gs,
+      bs,
+      sx0,
+      sy0,
+      sx1,
+      sy1,
+    };
+  };
+
+  const fallbackRgb = [244, 241, 236];
+  const tl = sampleCorner(rawX0 - cornerGapX - cornerWinW, rawY0 - cornerGapY - cornerWinH, rawX0 + Math.round(cornerWinW * 0.5), rawY0 - cornerGapY);
+  const tr = sampleCorner(rawX1 - Math.round(cornerWinW * 0.5), rawY0 - cornerGapY - cornerWinH, rawX1 + cornerGapX + cornerWinW, rawY0 - cornerGapY);
+  const bl = sampleCorner(rawX0 - cornerGapX - cornerWinW, rawY1 + cornerGapY, rawX0 + Math.round(cornerWinW * 0.5), rawY1 + cornerGapY + cornerWinH);
+  const br = sampleCorner(rawX1 - Math.round(cornerWinW * 0.5), rawY1 + cornerGapY, rawX1 + cornerGapX + cornerWinW, rawY1 + cornerGapY + cornerWinH);
+
+  const bgTL = (tl || tr || bl || br)?.rgb || fallbackRgb;
+  const bgTR = (tr || tl || br || bl)?.rgb || bgTL;
+  const bgBL = (bl || br || tl || tr)?.rgb || bgTL;
+  const bgBR = (br || bl || tr || tl)?.rgb || bgTR;
+
+  const spanX = Math.max(1, (tr?.cx ?? rawX1) - (tl?.cx ?? rawX0));
+  const spanY = Math.max(1, (bl?.cy ?? rawY1) - (tl?.cy ?? rawY0));
+  const originX = tl?.cx ?? rawX0;
+  const originY = tl?.cy ?? rawY0;
+
+  const predBg = (px, py) => {
+    const u = Math.max(-0.5, Math.min(1.5, (px - originX) / spanX));
+    const v = Math.max(-0.5, Math.min(1.5, (py - originY) / spanY));
+    const invU = 1 - u;
+    const invV = 1 - v;
+    return [
+      invU * invV * bgTL[0] + u * invV * bgTR[0] + invU * v * bgBL[0] + u * v * bgBR[0],
+      invU * invV * bgTL[1] + u * invV * bgTR[1] + invU * v * bgBL[1] + u * v * bgBR[1],
+      invU * invV * bgTL[2] + u * invV * bgTR[2] + invU * v * bgBL[2] + u * v * bgBR[2],
+    ];
+  };
+
+  const residuals = [];
+  for (const c of [tl, tr, bl, br]) {
+    if (!c) continue;
+    let p = 0;
+    for (let py = c.sy0; py <= c.sy1; py++) {
+      for (let px = c.sx0; px <= c.sx1; px++) {
+        const bg = predBg(px, py);
+        const diff =
+          Math.abs(c.rs[p] - bg[0]) + Math.abs(c.gs[p] - bg[1]) + Math.abs(c.bs[p] - bg[2]);
+        residuals.push(diff);
+        p++;
+      }
+    }
+  }
+  const bgMad = medianNumber(residuals, 0);
+  const inkThreshold = Math.min(62, Math.max(26, bgMad * 3.5 + 22));
+
+  const isInk = (px, py) => {
+    const idx = (py * width + px) * channels;
+    const bg = predBg(px, py);
+    const diff =
+      Math.abs(pixels[idx] - bg[0]) +
+      Math.abs(pixels[idx + 1] - bg[1]) +
+      Math.abs(pixels[idx + 2] - bg[2]);
+    return diff > inkThreshold;
+  };
+
+  const boxH = rawY1 - rawY0;
+  const boxW = rawX1 - rawX0;
+  const maxExpandY = Math.min(Math.max(12, Math.round(height * 0.032)), Math.max(8, Math.round(boxH * 0.65)));
+  const maxExpandX = Math.min(Math.max(10, Math.round(width * 0.025)), Math.max(6, Math.round(boxW * 0.25)));
+
+  let curX0 = rawX0;
+  let curY0 = rawY0;
+  let curX1 = rawX1;
+  let curY1 = rawY1;
+  let stopTopLineY = -1;
+  let stopBotLineY = height;
+  let stopLeftLineX = -1;
+  let stopRightLineX = width;
+
+  const scanRow = (y, x0, x1) => {
+    const span = Math.max(1, x1 - x0 + 1);
+    let count = 0;
+    for (let x = x0; x <= x1; x++) {
+      if (isInk(x, y)) count++;
+    }
+    const isRuleLine = span >= 20 && count / span > 0.86;
+    return { count, isRuleLine };
+  };
+
+  const scanCol = (x, y0, y1) => {
+    const span = Math.max(1, y1 - y0 + 1);
+    let count = 0;
+    for (let y = y0; y <= y1; y++) {
+      if (isInk(x, y)) count++;
+    }
+    const isRuleLine = span >= 16 && count / span > 0.86;
+    return { count, isRuleLine };
+  };
+
+  const expandUp = () => {
+    const minY = Math.max(0, rawY0 - maxExpandY);
+    let cleanRun = 0;
+    for (let y = curY0 - 1; y >= minY; y--) {
+      const { count, isRuleLine } = scanRow(y, curX0, curX1);
+      if (isRuleLine) {
+        stopTopLineY = Math.max(stopTopLineY, y);
+        break;
+      }
+      if (count > 0) {
+        curY0 = y;
+        cleanRun = 0;
+      } else {
+        cleanRun++;
+        if (cleanRun >= 3) break;
+      }
+    }
+  };
+
+  const expandDown = () => {
+    const maxY = Math.min(height - 1, rawY1 + maxExpandY);
+    let cleanRun = 0;
+    for (let y = curY1 + 1; y <= maxY; y++) {
+      const { count, isRuleLine } = scanRow(y, curX0, curX1);
+      if (isRuleLine) {
+        stopBotLineY = Math.min(stopBotLineY, y);
+        break;
+      }
+      if (count > 0) {
+        curY1 = y;
+        cleanRun = 0;
+      } else {
+        cleanRun++;
+        if (cleanRun >= 3) break;
+      }
+    }
+  };
+
+  const expandLeft = () => {
+    const minX = Math.max(0, rawX0 - maxExpandX);
+    let cleanRun = 0;
+    for (let x = curX0 - 1; x >= minX; x--) {
+      const { count, isRuleLine } = scanCol(x, curY0, curY1);
+      if (isRuleLine) {
+        stopLeftLineX = Math.max(stopLeftLineX, x);
+        break;
+      }
+      if (count > 0) {
+        curX0 = x;
+        cleanRun = 0;
+      } else {
+        cleanRun++;
+        if (cleanRun >= 3) break;
+      }
+    }
+  };
+
+  const expandRight = () => {
+    const maxX = Math.min(width - 1, rawX1 + maxExpandX);
+    let cleanRun = 0;
+    for (let x = curX1 + 1; x <= maxX; x++) {
+      const { count, isRuleLine } = scanCol(x, curY0, curY1);
+      if (isRuleLine) {
+        stopRightLineX = Math.min(stopRightLineX, x);
+        break;
+      }
+      if (count > 0) {
+        curX1 = x;
+        cleanRun = 0;
+      } else {
+        cleanRun++;
+        if (cleanRun >= 3) break;
+      }
+    }
+  };
+
+  // 先上下 → 再左右 → 再上下微复查，保证字头/字脚左右同样完整
+  expandUp();
+  expandDown();
+  expandLeft();
+  expandRight();
+  expandUp();
+  expandDown();
+
+  return {
+    rawX0,
+    rawY0,
+    rawX1,
+    rawY1,
+    inkX0: curX0,
+    inkY0: curY0,
+    inkX1: curX1,
+    inkY1: curY1,
+    stopTopLineY,
+    stopBotLineY,
+    stopLeftLineX,
+    stopRightLineX,
+    predBg,
+    inkThreshold,
+  };
+}
+
+/**
+ * 像素级将 VLM 识别出的粗糙百分比 origBox 向外吸附至完整文字外接框（只扩张不缩小）。
+ */
+export function refineDetectedOrigBoxPct(pixels, width, height, channels, box) {
+  if (!pixels?.length || width < 8 || height < 8 || channels < 3 || !box) {
+    return box;
+  }
+  const res = expandInkAwareBox(pixels, width, height, channels, box);
+  const rx0 = Math.max(res.stopLeftLineX + 1, Math.max(0, res.inkX0 - 1));
+  const ry0 = Math.max(res.stopTopLineY + 1, Math.max(0, res.inkY0 - 1));
+  const rx1 = Math.min(res.stopRightLineX, Math.min(width, res.inkX1 + 2));
+  const ry1 = Math.min(res.stopBotLineY, Math.min(height, res.inkY1 + 2));
+  const nextX = Math.min(rx0, res.rawX0);
+  const nextY = Math.min(ry0, res.rawY0);
+  const nextR = Math.max(rx1, res.rawX1 + 1);
+  const nextB = Math.max(ry1, res.rawY1 + 1);
+  return {
+    x: Math.round((nextX / width) * 10000) / 100,
+    y: Math.round((nextY / height) * 10000) / 100,
+    width: Math.round((Math.max(1, nextR - nextX) / width) * 10000) / 100,
+    height: Math.round((Math.max(1, nextB - nextY) / height) * 10000) / 100,
+  };
+}
+
+/**
+ * 墨迹自适应 + 核心 100% 不透明覆盖 + 外置 smoothstep 羽化 + 抗离群外环 Coons 无痕修补。
+ * 供前端 InteractiveOverlayCanvas 与服务端 detail-commerce 共用。
+ */
+export function computeSeamlessErasePatch(pixels, width, height, channels, box) {
+  if (!pixels?.length || width < 8 || height < 8 || channels < 3 || !box) {
+    return null;
+  }
+  const info = expandInkAwareBox(pixels, width, height, channels, box);
+  const { inkX0, inkY0, inkX1, inkY1, predBg, inkThreshold } = info;
+
+  const innerPadX = Math.max(2, Math.round(0.003 * width));
+  const innerPadY = Math.max(2, Math.round(0.0025 * height));
+  const feather = Math.max(3, Math.min(6, Math.round(Math.min(width, height) * 0.005)));
+
+  let x0 = Math.max(0, inkX0 - innerPadX - feather);
+  let y0 = Math.max(0, inkY0 - innerPadY - feather);
+  let x1 = Math.min(width - 1, inkX1 + innerPadX + feather);
+  let y1 = Math.min(height - 1, inkY1 + innerPadY + feather);
+
+  // 若某个方向因碰到结构分割线而停止，补丁外框严格夹在分割线内侧，避免擦伤表格横/竖线
+  if (info.stopTopLineY >= 0) y0 = Math.max(y0, info.stopTopLineY + 1);
+  if (info.stopBotLineY < height) y1 = Math.min(y1, info.stopBotLineY - 1);
+  if (info.stopLeftLineX >= 0) x0 = Math.max(x0, info.stopLeftLineX + 1);
+  if (info.stopRightLineX < width) x1 = Math.min(x1, info.stopRightLineX - 1);
+
+  if (x1 <= x0 || y1 <= y0) return null;
+  const pw = x1 - x0 + 1;
+  const ph = y1 - y0 + 1;
+  if (pw < 2 || ph < 2) return null;
+
+  const ring = Math.max(4, Math.min(10, Math.round(Math.min(width, height) * 0.012)));
+  const outlierLimit = inkThreshold * 1.1;
+
+  const readMedian = (cx0, cy0, cx1, cy1) => {
+    const allR = [];
+    const allG = [];
+    const allB = [];
+    const cleanR = [];
+    const cleanG = [];
+    const cleanB = [];
+    const sx0 = Math.max(0, cx0);
+    const sy0 = Math.max(0, cy0);
+    const sx1 = Math.min(width - 1, cx1);
+    const sy1 = Math.min(height - 1, cy1);
+    for (let py = sy0; py <= sy1; py++) {
+      for (let px = sx0; px <= sx1; px++) {
+        const idx = (py * width + px) * channels;
+        const r = pixels[idx];
+        const g = pixels[idx + 1];
+        const b = pixels[idx + 2];
+        allR.push(r);
+        allG.push(g);
+        allB.push(b);
+        const bg = predBg(px, py);
+        if (Math.abs(r - bg[0]) + Math.abs(g - bg[1]) + Math.abs(b - bg[2]) <= outlierLimit) {
+          cleanR.push(r);
+          cleanG.push(g);
+          cleanB.push(b);
+        }
+      }
+    }
+    if (!allR.length) return null;
+    if (cleanR.length >= allR.length * 0.3) {
+      return [medianNumber(cleanR, 240), medianNumber(cleanG, 238), medianNumber(cleanB, 234)];
+    }
+    return [medianNumber(allR, 240), medianNumber(allG, 238), medianNumber(allB, 234)];
+  };
+
+  const topRaw = new Array(pw).fill(null);
+  const botRaw = new Array(pw).fill(null);
+  const leftRaw = new Array(ph).fill(null);
+  const rightRaw = new Array(ph).fill(null);
+
+  for (let ix = 0; ix < pw; ix++) {
+    const px = x0 + ix;
+    topRaw[ix] = readMedian(px - 2, y0 - ring, px + 2, y0 - 2);
+    botRaw[ix] = readMedian(px - 2, y1 + 1, px + 2, y1 + ring);
+  }
+  for (let iy = 0; iy < ph; iy++) {
+    const py = y0 + iy;
+    leftRaw[iy] = readMedian(x0 - ring, py - 2, x0 - 2, py + 2);
+    rightRaw[iy] = readMedian(x1 + 1, py - 2, x1 + ring, py + 2);
+  }
+
+  const fallback = [244, 241, 236];
+  const fillPairs = (primary, opposite) => {
+    const len = primary.length;
+    const rArr = new Array(len);
+    const gArr = new Array(len);
+    const bArr = new Array(len);
+    for (let i = 0; i < len; i++) {
+      const c = primary[i] || opposite[i] || fallback;
+      rArr[i] = c[0];
+      gArr[i] = c[1];
+      bArr[i] = c[2];
+    }
+    const rad = Math.max(2, Math.round(len * 0.06));
+    return [smoothChannelCurve(rArr, rad), smoothChannelCurve(gArr, rad), smoothChannelCurve(bArr, rad)];
+  };
+
+  const top = fillPairs(topRaw, botRaw);
+  const bot = fillPairs(botRaw, topRaw);
+  const left = fillPairs(leftRaw, rightRaw);
+  const right = fillPairs(rightRaw, leftRaw);
+
+  const cTL = [0, 1, 2].map((k) => (top[k][0] + left[k][0]) / 2);
+  const cTR = [0, 1, 2].map((k) => (top[k][pw - 1] + right[k][0]) / 2);
+  const cBL = [0, 1, 2].map((k) => (bot[k][0] + left[k][ph - 1]) / 2);
+  const cBR = [0, 1, 2].map((k) => (bot[k][pw - 1] + right[k][ph - 1]) / 2);
+
+  const rgba = new Uint8ClampedArray(pw * ph * 4);
+  const effFeather = Math.max(1, Math.min(feather, Math.floor(Math.min(pw, ph) * 0.25)));
+  for (let iy = 0; iy < ph; iy++) {
+    const v = ph > 1 ? iy / (ph - 1) : 0;
+    const invV = 1 - v;
+    for (let ix = 0; ix < pw; ix++) {
+      const u = pw > 1 ? ix / (pw - 1) : 0;
+      const invU = 1 - u;
+      const oIdx = (iy * pw + ix) * 4;
+      for (let k = 0; k < 3; k++) {
+        const val =
+          invV * top[k][ix] +
+          v * bot[k][ix] +
+          invU * left[k][iy] +
+          u * right[k][iy] -
+          (invU * invV * cTL[k] + u * invV * cTR[k] + invU * v * cBL[k] + u * v * cBR[k]);
+        rgba[oIdx + k] = Math.max(0, Math.min(255, Math.round(val)));
+      }
+      const d = Math.min(ix, pw - 1 - ix, iy, ph - 1 - iy);
+      if (d < effFeather) {
+        const t = (d + 1) / (effFeather + 1);
+        rgba[oIdx + 3] = Math.round(255 * t * t * (3 - 2 * t));
+      } else {
+        rgba[oIdx + 3] = 255;
+      }
+    }
+  }
+  return { rgba, left: x0, top: y0, width: pw, height: ph };
+}

@@ -151,3 +151,52 @@ export function applyAutoContrastToElements(
   themeKey?: string,
   options?: { includePristineDetected?: boolean },
 ): { elements: DetailOverlayElement[]; changed: number };
+
+export interface InkAwareBoxResult {
+  rawX0: number;
+  rawY0: number;
+  rawX1: number;
+  rawY1: number;
+  inkX0: number;
+  inkY0: number;
+  inkX1: number;
+  inkY1: number;
+  stopTopLineY: number;
+  stopBotLineY: number;
+  stopLeftLineX: number;
+  stopRightLineX: number;
+  predBg: (px: number, py: number) => [number, number, number];
+  inkThreshold: number;
+}
+
+export interface SeamlessErasePatchResult {
+  rgba: Uint8ClampedArray;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+export function expandInkAwareBox(
+  pixels: Uint8Array | Uint8ClampedArray,
+  width: number,
+  height: number,
+  channels: number,
+  box: DetailOverlayOrigBox,
+): InkAwareBoxResult;
+
+export function refineDetectedOrigBoxPct(
+  pixels: Uint8Array | Uint8ClampedArray,
+  width: number,
+  height: number,
+  channels: number,
+  box: DetailOverlayOrigBox,
+): DetailOverlayOrigBox;
+
+export function computeSeamlessErasePatch(
+  pixels: Uint8Array | Uint8ClampedArray,
+  width: number,
+  height: number,
+  channels: number,
+  box: DetailOverlayOrigBox,
+): SeamlessErasePatchResult | null;

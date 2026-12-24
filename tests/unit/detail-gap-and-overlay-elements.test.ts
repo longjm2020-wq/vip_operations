@@ -22,11 +22,13 @@ import {
   OVERLAY_FONT_STACKS,
   applyAutoContrastToElements,
   buildDefaultOverlayElements,
+  computeSeamlessErasePatch,
   estimateDetectedFontSize,
   fitElementBoxForText,
   isDetectedElementDirty,
   isElementEquivalentToOriginal,
   isLightHexOrRgba,
+  refineDetectedOrigBoxPct,
   relativeLuminance,
   resolveModuleOverlayElements,
   resolveReadableTextStyle,
@@ -1406,5 +1408,76 @@ describe("详情页屏间自定义间距与可视化元素编辑", () => {
     const names = Object.keys(loadedZip.files);
     expect(names.some((n) => n.endsWith("封面开篇.psd"))).toBe(true);
     expect(names.some((n) => n.endsWith("穿搭展示.psd"))).toBe(true);
+  });
+
+  it("computeSeamlessErasePatch 与 refineDetectedOrigBoxPct 自动吞并被截断字头且不擦伤表格横线与邻列标签", () => {
+    // 模拟用户截图场景：900×200 米白纸底（#EDE8DE）
+    const w = 900;
+    const h = 200;
+    const bg: [number, number, number] = [0xed, 0xe8, 0xde];
+    const lineColor: [number, number, number] = [0xb0, 0xab, 0xa2];
+    const inkColor: [number, number, number] = [0x2a, 0x26, 0x22];
+    const raw = Buffer.alloc(w * h * 4);
+    const setPx = (x: number, y: number, c: [number, number, number]) => {
+      if (x < 0 || x >= w || y < 0 || y >= h) return;
+      const idx = (y * w + x) * 4;
+      raw[idx] = c[0];
+      raw[idx + 1] = c[1];
+      raw[idx + 2] = c[2];
+      raw[idx + 3] = 255;
+    };
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) setPx(x, y, bg);
+    }
+    // 上下 2px 灰色表格分割横线（y=40..41 与 y=158..159）
+    for (let x = 40; x <= 860; x++) {
+      setPx(x, 40, lineColor);
+      setPx(x, 41, lineColor);
+      setPx(x, 158, lineColor);
+      setPx(x, 159, lineColor);
+    }
+    // 左侧标签「面料成分：」区域（x=60..190, y=80..112）
+    for (let y = 80; y <= 112; y += 6) {
+      for (let x = 60; x <= 190; x++) setPx(x, y, inkColor);
+    }
+    // 右侧文字块真实区间（x=280..620, y=72..126），其中 y=72..83 为被 VLM 漏框的上半截字头
+    for (let x = 285; x <= 610; x += 18) {
+      for (let y = 72; y <= 126; y++) {
+        for (let dx = 0; dx < 8; dx++) setPx(x + dx, y, inkColor);
+      }
+    }
+
+    // VLM 错误返回偏下截断上半截的 origBox（y=84..126 漏掉了 y=72..83 的 12px 字头）
+    const truncatedBox = {
+      x: (280 / w) * 100,
+      y: (84 / h) * 100,
+      width: (340 / w) * 100,
+      height: (42 / h) * 100,
+    };
+
+    const refined = refineDetectedOrigBoxPct(raw, w, h, 4, truncatedBox);
+    const refinedTopPx = (refined.y / 100) * h;
+    // 必须自动向上修正包裹完整字头（<= 72px），且不吞上方 y=41 横线
+    expect(refinedTopPx).toBeLessThanOrEqual(72);
+    expect(refinedTopPx).toBeGreaterThan(41);
+
+    const patch = computeSeamlessErasePatch(raw, w, h, 4, truncatedBox);
+    expect(patch).not.toBeNull();
+    // 补丁必须完整覆盖被截断字头顶部 y=72
+    expect(patch!.top).toBeLessThanOrEqual(72);
+    // 绝不擦伤上方 y=40..41 的表格横线与左侧 x=60..190 标签
+    expect(patch!.top).toBeGreaterThan(41);
+    expect(patch!.left).toBeGreaterThan(190);
+    // 补丁绝不越过下方 y=158 的表格横线
+    expect(patch!.top + patch!.height - 1).toBeLessThan(158);
+
+    // 验证被截断字头所在像素（y=75, x=288）被 100% 不透明覆盖且底色无泛灰残影
+    const localY = 75 - patch!.top;
+    const localX = 288 - patch!.left;
+    const pIdx = (localY * patch!.width + localX) * 4;
+    expect(patch!.rgba[pIdx + 3]).toBe(255);
+    expect(Math.abs(patch!.rgba[pIdx] - bg[0])).toBeLessThan(6);
+    expect(Math.abs(patch!.rgba[pIdx + 1] - bg[1])).toBeLessThan(6);
+    expect(Math.abs(patch!.rgba[pIdx + 2] - bg[2])).toBeLessThan(6);
   });
 });
