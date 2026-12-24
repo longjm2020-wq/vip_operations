@@ -43,6 +43,11 @@ export interface DetailJobHooks {
     afterScore?: number;
     skipped?: boolean;
   }>;
+  renderVectorDataCard?: (params: {
+    project: any;
+    module: any;
+    readAssetBuffer?: (assetId: string) => Promise<Buffer | undefined>;
+  }) => Promise<{ buffer: Buffer; width: number; height: number }>;
 }
 export function createStudio(options: {
   config: any;

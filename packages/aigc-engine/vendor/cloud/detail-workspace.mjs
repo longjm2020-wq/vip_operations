@@ -1135,6 +1135,7 @@ export function compileDetailPrompts(project, rules = defaultKeywords) {
       needs_model: needsModel,
       ...(lockThisModule ? { face_lock_asset_id: characterFaceAssetId } : {}),
       ...(pureDataModule ? { pureDataModule: true } : {}),
+      ...(PURE_DATA_MODULE_TYPES.has(module.type) ? { vectorDataCard: true } : {}),
       positive_prompt: editorialUnit.positive_prompt,
       negative_prompt: editorialUnit.negative_prompt,
       copyable_prompt: editorialUnit.copyable_prompt,
@@ -1186,14 +1187,12 @@ export async function analyzeDetailTemplate(store, user, id, assetId) {
   return store.mutate(data => { const saved = data.detailProjects[project.id]; saved.templateAnalysis = analysis; saved.modules = modules; saved.updatedAt = now(); saved.version++; return saved; });
 }
 
-export async function queueDetailImages(store, config, user, id, onlyModuleId, onlyStage, options = {}) {
+export async function queueDetailImages(store, config, user, id, onlyModuleId, onlyStage, options = {}, detailHooks = undefined) {
   const project = owned(store, user, id);
   const compiled = compileDetailPrompts(project, detailRules(store.data));
   if (!compiled.valid) fail(compiled.issues.filter(issue => issue.level === "fail").map(issue => issue.message).join("；"));
-  const route = keyframeImageRoute(config, { modelId: project.imageModelId });
-  if (!imageRouteConfigured(config, route)) fail("所选图像模型尚未连接，请同步 AgentAI 模型目录后重试", 409);
-  operationPlan(store.data, user.id, "keyframe", route);
 
+  const canVectorRender = typeof detailHooks?.renderVectorDataCard === "function";
   const autoPilot = Boolean(options?.autoPilot);
   const parseUnit = compiled.units.find(unit => unit.moduleId === "DP-00");
   const parseSheetDone = Boolean(latestParseSheetAssetId(project));
@@ -1204,7 +1203,11 @@ export async function queueDetailImages(store, config, user, id, onlyModuleId, o
     units = [parseUnit];
     shouldMarkAutoPilot = true;
   } else {
-    const batchUnits = compiled.units.filter(unit => !unit.pureDataModule && !(autoPilot && parseSheetDone && unit.moduleId === "DP-00"));
+    const batchUnits = compiled.units.filter(
+      unit =>
+        !(unit.pureDataModule && !canVectorRender) &&
+        !(autoPilot && parseSheetDone && unit.moduleId === "DP-00"),
+    );
     const requestedModuleIds = Array.isArray(options?.moduleIds)
       ? [...new Set(options.moduleIds.map(v => String(v || "").trim()).filter(Boolean))]
       : [];
@@ -1217,14 +1220,109 @@ export async function queueDetailImages(store, config, user, id, onlyModuleId, o
           : batchUnits;
   }
   if (!units.length) fail("没有需要 AI 生成底图的模块（纯数据卡片模块可在「排版与导出」中免费渲染）");
-  for (const unit of units) {
+
+  const vectorUnits = canVectorRender ? units.filter(unit => Boolean(unit.vectorDataCard)) : [];
+  const aiUnits = canVectorRender ? units.filter(unit => !unit.vectorDataCard) : units;
+
+  // 先执行 0 Token 纯矢量规格数据卡直出（零错字、印刷级锐利、不消耗图像模型额度）
+  const vectorJobs = [];
+  const vectorAssets = [];
+  for (const unit of vectorUnits) {
+    const module = project.modules.find(item => item.id === unit.moduleId);
+    if (!module) continue;
+    const rendered = await detailHooks.renderVectorDataCard({
+      project,
+      module,
+      readAssetBuffer: async assetId => {
+        if (store.data.assets?.[assetId]?.ownerId !== user.id) return undefined;
+        const loaded = await store.readAsset(assetId).catch(() => undefined);
+        return loaded?.buffer;
+      },
+    });
+    const version = (project.jobs || []).filter(job => job.moduleId === unit.moduleId).length + 1;
+    const asset = await store.putAsset({
+      buffer: rendered.buffer,
+      name: `${unit.id}-v${version}-vector.png`,
+      kind: "output",
+      mime: "image/png",
+      ownerId: user.id,
+      source: "detail-vector-data-card",
+    });
+    const ts = now();
+    const job = {
+      id: randomUUID(),
+      projectId: id,
+      ownerId: user.id,
+      moduleId: unit.moduleId,
+      moduleName: module?.name,
+      outputType: module && isMainImageModule(module) ? "main_image" : "detail_page",
+      unit,
+      stage: unit.stage || 1,
+      status: "done",
+      version,
+      imageModelId: "vector-data-card-0token",
+      outputAssetId: asset.path,
+      cost: 0,
+      createdAt: ts,
+      completedAt: ts,
+    };
+    vectorJobs.push(job);
+    vectorAssets.push({ moduleId: unit.moduleId, assetId: asset.path });
+  }
+
+  if (vectorJobs.length) {
+    await store.mutate(data => {
+      const saved = data.detailProjects[id];
+      if (!saved) return;
+      const assetMap = new Map(vectorAssets.map(v => [v.moduleId, v.assetId]));
+      saved.modules = (saved.modules || []).map(mod => {
+        const assetId = assetMap.get(mod.id);
+        if (!assetId) return mod;
+        const nextOverlay = { ...(mod.overlay || {}), enabled: mod.overlay?.enabled !== false };
+        delete nextOverlay.elements;
+        delete nextOverlay.elementsSourceAssetId;
+        delete nextOverlay.cleanBaseAssetId;
+        return {
+          ...mod,
+          selectedAssetId: assetId,
+          composedAssetId: assetId,
+          overlay: nextOverlay,
+        };
+      });
+      saved.jobs.push(...vectorJobs);
+      data.detailJobs ||= {};
+      for (const job of vectorJobs) {
+        data.detailJobs[job.id] = job;
+        data.jobs[job.id] = {
+          id: job.id,
+          taskId: job.id,
+          projectId: id,
+          ownerId: user.id,
+          type: "detail_image",
+          status: "done",
+          payload: { unitId: job.unit.id, vectorDataCard: true },
+        };
+      }
+      archiveDetailWorks(data, id);
+    });
+  }
+
+  if (!aiUnits.length) {
+    return vectorJobs;
+  }
+
+  const route = keyframeImageRoute(config, { modelId: project.imageModelId });
+  if (!imageRouteConfigured(config, route)) fail("所选图像模型尚未连接，请同步 AgentAI 模型目录后重试", 409);
+  operationPlan(store.data, user.id, "keyframe", route);
+
+  for (const unit of aiUnits) {
     // 产品解析图（DP-00）允许单张产品原图启动
     const minReq = unit.moduleId === "DP-00" ? 1 : 2;
     if (unit.bound_assets.length < minReq || unit.bound_assets.length > imageModel(route).maxImages) {
       fail(`${unit.id} 参考图须为 ${minReq}～${imageModel(route).maxImages} 张，请在模块绑定中调整素材`);
     }
   }
-  const jobs = units.map(unit => {
+  const jobs = aiUnits.map(unit => {
     const module = project.modules.find(item => item.id === unit.moduleId);
     return {
       id: randomUUID(),
@@ -1243,7 +1341,7 @@ export async function queueDetailImages(store, config, user, id, onlyModuleId, o
   });
   await store.mutate(data => {
     const saved = data.detailProjects[id];
-    if (Object.values(data.detailJobs || {}).some(job => job.projectId === id && units.some(unit => unit.moduleId === job.moduleId) && ["pending", "inflight", "submitted", "uncertain"].includes(job.status))) {
+    if (Object.values(data.detailJobs || {}).some(job => job.projectId === id && aiUnits.some(unit => unit.moduleId === job.moduleId) && ["pending", "inflight", "submitted", "uncertain"].includes(job.status))) {
       fail("所选模块已有生成任务或结果待核实，请勿重复提交", 409);
     }
     if (shouldMarkAutoPilot) saved.autoPilotPending = true;
@@ -1255,7 +1353,7 @@ export async function queueDetailImages(store, config, user, id, onlyModuleId, o
       data.jobs[job.id] = { id: job.id, taskId: job.id, projectId: id, ownerId: user.id, type: "detail_image", status: "queued", payload: { unitId: job.unit.id } };
     }
   });
-  return jobs;
+  return [...vectorJobs, ...jobs];
 }
 
 const inflightDetailJobIds = new Set();
@@ -1443,7 +1541,7 @@ async function processSingleDetailJob(store, config, job, detailHooks) {
           data.detailProjects[job.projectId].autoPilotPending = false;
         }
       });
-      await queueDetailImages(store, config, { id: job.ownerId }, job.projectId, undefined, undefined, { autoPilot: true }).catch(err => {
+      await queueDetailImages(store, config, { id: job.ownerId }, job.projectId, undefined, undefined, { autoPilot: true }, detailHooks).catch(err => {
         void store.mutate(data => {
           const p = data.detailProjects?.[job.projectId];
           if (p) {

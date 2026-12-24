@@ -5,10 +5,12 @@ import {
   buildDetailPlatformExportZip,
   composeDetailModuleImage,
   escapeXml,
+  renderModuleLayerPackage,
+  renderVectorDataCardBuffer,
   wrapCjkText,
   type DetailProjectLike,
 } from "../../apps/api/src/modules/aigc/detail-commerce.js";
-import { compileDetailPrompts } from "../../packages/aigc-engine/vendor/cloud/detail-workspace.mjs";
+import { compileDetailPrompts, queueDetailImages } from "../../packages/aigc-engine/vendor/cloud/detail-workspace.mjs";
 
 const sampleProject: DetailProjectLike = {
   id: "proj-test-1",
@@ -145,5 +147,153 @@ describe("电商详情页图文分层与平台切片导出", () => {
     const firstSlice = await zip.file(sliceNames[0])!.async("nodebuffer");
     const meta = await sharp(firstSlice).metadata();
     expect(meta.width).toBeLessThanOrEqual(750);
+  });
+
+  it("renderVectorDataCardBuffer 与 PSD 拆层支持 1200×1600 高定三线表、底部实拍拼贴与原生可编辑 T 文字层", async () => {
+    const productPhoto = await sharp({
+      create: { width: 800, height: 600, channels: 3, background: "#433C46" },
+    })
+      .png()
+      .toBuffer();
+    const project: DetailProjectLike = {
+      id: "proj-vec-size",
+      ownerId: "u1",
+      name: "葡萄紫皮毛一体规格测试",
+      renderMode: "direct",
+      outputRatios: { detail_page: "3:4" },
+      product: {
+        name: "拉贡皮毛一体外套",
+        material: "面料：羊毛皮（拉贡皮毛一体）；配料：绵羊皮革（饰品辅料除外）",
+      },
+      personFit: {
+        heightCm: 165,
+        weightKg: 48,
+        garmentLengthCm: 56,
+        garmentBustCm: 94,
+        baseSize: "M",
+        targetSizeRange: "S-XL",
+        autoInferSizeChart: true,
+        sizeStandard: "GB/T 1335.2-2008",
+      },
+      assets: { product: ["prod-1"], person: [], brand: [], scene: [] },
+      modules: [
+        {
+          id: "DP-03B",
+          name: "尺码与面料规格",
+          type: "size",
+          enabled: true,
+          content: { headline: "规格与成分表" },
+          overlay: { enabled: true, theme: "morandi_orient" },
+        },
+      ],
+    };
+
+    const card = await renderVectorDataCardBuffer({
+      module: project.modules[0],
+      project,
+      readAssetBuffer: async (id) => (id === "prod-1" ? productPhoto : undefined),
+    });
+    expect(card.width).toBe(1200);
+    expect(card.height).toBe(1600);
+    const meta = await sharp(card.buffer).metadata();
+    expect(meta.format).toBe("png");
+    expect(meta.width).toBe(1200);
+
+    const pkg = await renderModuleLayerPackage({
+      module: project.modules[0],
+      project,
+      readAssetBuffer: async (id) => (id === "prod-1" ? productPhoto : undefined),
+    });
+    expect(pkg.psdSubLayers.filter((l) => Boolean(l.textLayer)).length).toBeGreaterThan(10);
+    expect(pkg.psdBuffer.includes(Buffer.from("8BIMTySh", "ascii"))).toBe(true);
+    expect(pkg.psdBuffer.includes(Buffer.from("/ShapeType 0", "ascii"))).toBe(true);
+    expect(pkg.psdBuffer.includes(Buffer.from("/Script 2", "ascii"))).toBe(true);
+  });
+
+  it("queueDetailImages 在 direct 模式下对 size 模块走 0 Token 矢量直出并直接标记 done", async () => {
+    const assets: Record<string, any> = {
+      "prod-1": { ownerId: "u1", mime: "image/png" },
+    };
+    const storeData: any = {
+      appState: { works: [] },
+      assets,
+      jobs: {},
+      detailJobs: {},
+      detailProjects: {
+        "p-vec": {
+          id: "p-vec",
+          ownerId: "u1",
+          name: "矢量直出测试",
+          mode: "autonomous",
+          renderMode: "direct",
+          outputTypes: ["detail_page"],
+          outputRatios: { detail_page: "3:4" },
+          assets: { product: ["prod-1"], person: [], brand: [], scene: [] },
+          product: { name: "外套", material: "羊毛皮（拉贡皮毛一体）" },
+          personFit: {
+            heightCm: 165,
+            weightKg: 48,
+            garmentLengthCm: 56,
+            garmentBustCm: 94,
+            baseSize: "M",
+            targetSizeRange: "S-XL",
+            autoInferSizeChart: true,
+          },
+          modules: [
+            {
+              id: "DP-03B",
+              name: "尺码与面料规格",
+              type: "size",
+              enabled: true,
+              content: { headline: "规格与成分表" },
+              overlay: {
+                enabled: true,
+                theme: "morandi_orient",
+                elements: [{ id: "old-ocr", kind: "text", source: "detected", text: "旧残影" }],
+                elementsSourceAssetId: "old-ai-asset",
+              },
+            },
+          ],
+          jobs: [],
+        },
+      },
+    };
+    const store = {
+      data: storeData,
+      mutate: async (fn: (d: any) => any) => fn(storeData),
+      readAsset: async () => ({
+        buffer: await sharp({
+          create: { width: 600, height: 600, channels: 3, background: "#433C46" },
+        })
+          .png()
+          .toBuffer(),
+      }),
+      putAsset: async ({ name }: { name: string }) => {
+        const path = `vec/${name}`;
+        assets[path] = { ownerId: "u1", mime: "image/png" };
+        return { path };
+      },
+    };
+
+    const jobs = await queueDetailImages(
+      store,
+      {},
+      { id: "u1", role: "operator" },
+      "p-vec",
+      "DP-03B",
+      undefined,
+      {},
+      { renderVectorDataCard: renderVectorDataCardBuffer },
+    );
+
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0].status).toBe("done");
+    expect(jobs[0].cost).toBe(0);
+    expect(jobs[0].imageModelId).toBe("vector-data-card-0token");
+    const updatedMod = storeData.detailProjects["p-vec"].modules[0];
+    expect(updatedMod.selectedAssetId).toBe(jobs[0].outputAssetId);
+    expect(updatedMod.composedAssetId).toBe(jobs[0].outputAssetId);
+    expect(updatedMod.overlay.elements).toBeUndefined();
+    expect(updatedMod.overlay.elementsSourceAssetId).toBeUndefined();
   });
 });

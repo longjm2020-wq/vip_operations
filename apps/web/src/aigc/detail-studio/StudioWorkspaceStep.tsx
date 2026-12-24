@@ -768,8 +768,7 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                   <div className="dst-module-group-title">{group.label}</div>
                   {group.items.map((mod) => {
                     const job = latestJobForModule(outputs, mod.id);
-                    const isPureData =
-                      draft.renderMode === "layered" && PURE_DATA_TYPES.has(mod.type);
+                    const isPureData = PURE_DATA_TYPES.has(mod.type);
                     const dotClass =
                       job?.status === "done"
                         ? "is-done"
@@ -837,18 +836,20 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                         <span className="dst-module-name" title={mod.name}>
                           {mod.name}
                         </span>
-                        <Tooltip title={isPureData ? "矢量数据卡免费渲染" : "重绘此屏"}>
+                        <Tooltip title={isPureData ? "0 Token 高清矢量刷新（锐利零错字）" : "重绘此屏"}>
                           <Button
                             type="text"
                             size="small"
                             icon={<ReloadOutlined />}
-                            disabled={!imageModelConfigured || isPureData}
+                            disabled={!isPureData && !imageModelConfigured}
                             onClick={(e) => {
                               e.stopPropagation();
                               void runAction(
                                 "generate",
                                 { moduleId: mod.id },
-                                `已重新提交 ${mod.name}`,
+                                isPureData
+                                  ? `已 0 Token 刷新高清矢量规格表：${mod.name}`
+                                  : `已重新提交 ${mod.name}`,
                               );
                             }}
                           />
@@ -1225,16 +1226,18 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
               </div>
               {selectedModule && (
                 <Space size={4} wrap>
-                  <Tooltip title={selectedIsPureData ? "数据卡免费渲染" : "重绘此屏"}>
+                  <Tooltip title={selectedIsPureData ? "0 Token 高清矢量刷新（锐利零错字）" : "重绘此屏"}>
                     <Button
                       size="small"
                       icon={<ReloadOutlined />}
-                      disabled={!imageModelConfigured || selectedIsPureData}
+                      disabled={!selectedIsPureData && !imageModelConfigured}
                       onClick={() =>
                         void runAction(
                           "generate",
                           { moduleId: selectedModule.id },
-                          `已提交重绘 ${selectedModule.name}`,
+                          selectedIsPureData
+                            ? `已 0 Token 刷新高清矢量规格表：${selectedModule.name}`
+                            : `已提交重绘 ${selectedModule.name}`,
                         )
                       }
                     />
@@ -1888,6 +1891,24 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                                 ))}
                               </div>
                             </div>
+
+                            <Button
+                              block
+                              type="primary"
+                              size="small"
+                              icon={<ReloadOutlined />}
+                              loading={busy === "generate"}
+                              style={{ marginBottom: 10 }}
+                              onClick={() =>
+                                void runAction(
+                                  "generate",
+                                  { moduleId: selectedModule.id },
+                                  `已 0 Token 刷新高清矢量规格表：${selectedModule.name}`,
+                                )
+                              }
+                            >
+                              0 Token 高清矢量刷新
+                            </Button>
 
                             <Form layout="vertical" size="small">
                               <Form.Item label="结构化参数表（改完自动刷新）" style={{ marginBottom: 4 }}>

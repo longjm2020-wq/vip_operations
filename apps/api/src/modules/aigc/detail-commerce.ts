@@ -310,6 +310,7 @@ const composeSchema = z
       .enum(["morandi_orient", "editorial_light", "editorial_dark", "minimal_luxury", "promo_bold"])
       .optional(),
     autoRetouch: z.boolean().optional(),
+    forceVector: z.boolean().optional(),
   })
   .strict();
 
@@ -704,28 +705,64 @@ function resolveTableRows(
   return [];
 }
 
-/** 构造纯矢量数据卡 SVG（支持多列国标尺码矩阵 + 两列档案表，零 AI 生图费用） */
-function buildDataCardSvg(params: {
+interface VectorDataCardTextLayer {
+  name: string;
+  meta: PsdTextLayerMeta;
+  svgFragment: string;
+}
+
+interface VectorDataCardSpec {
+  width: number;
+  height: number;
+  bgSvg: string;
+  fullSvg: string;
+  textLayers: VectorDataCardTextLayer[];
+  photoSlot?: { left: number; top: number; width: number; height: number; radius: number };
+}
+
+function colorToRgbTuple(hex: string, fallback: [number, number, number] = [30, 27, 24]): [number, number, number] {
+  const parsed = parseCssColor(hex);
+  if (!parsed) return fallback;
+  return [parsed.r, parsed.g, parsed.b];
+}
+
+/**
+ * 构造 Lemaire / COS 宣纸极简高定规格数据卡的结构化渲染规格（同时服务于高清 PNG 与原生可编辑 PSD `TySh` 文字层）。
+ */
+function buildVectorDataCardSpec(params: {
   width: number;
   height: number;
   theme: DetailOverlayTheme;
   module: DetailModuleInput;
   project: DetailProjectLike;
   rows: DetailOverlayRow[];
-}): string {
+}): VectorDataCardSpec {
   const { width, height, module, project, rows } = params;
-  const t = THEME_TOKENS[params.theme] || THEME_TOKENS.editorial_light;
-  const padX = 72;
-  const headline = module.content?.headline || module.name;
-  const subheadline = module.content?.subheadline || project.product?.name || "";
-  const brandName = project.brand?.name || "";
-  const badge =
-    module.overlay?.badgeText ||
-    (module.type === "size" ? "SIZE CHART" : module.type === "material" ? "FABRIC ARCHIVE" : "FITTING NOTE");
-  const titleLines = wrapCjkText(headline, 14, 2);
-  const subLines = wrapCjkText(subheadline, 24, 2);
+  const t = THEME_TOKENS[params.theme] || THEME_TOKENS.morandi_orient;
+  const scale = width / 1200;
+  const padX = Math.round(72 * scale);
+  const innerX = padX + Math.round(16 * scale);
+  const innerW = width - innerX * 2;
+  const serifStack = OVERLAY_FONT_STACKS.serif;
+  const sansStack = OVERLAY_FONT_STACKS.sans;
+
+  const primaryRgb = colorToRgbTuple(t.textPrimary, [30, 27, 24]);
+  const secondaryRgb = colorToRgbTuple(t.textSecondary, [63, 58, 53]);
+  const accentRgb = colorToRgbTuple(t.accent, [122, 75, 47]);
+
+  const rawHeadline =
+    module.content?.headline ||
+    (module.type === "size"
+      ? "规格与成分表"
+      : module.type === "material"
+        ? "面料成分档案"
+        : module.name || "规格与说明");
+  const titleLines = wrapCjkText(rawHeadline, 12, 2);
   const inferred = module.type === "size" ? inferSizeChart(project.personFit) : null;
-  const hemlineDrop = module.type === "size" || module.type === "fitting" ? computeHemlineDrop(project.personFit) : null;
+  const hemlineDrop =
+    module.type === "size" || module.type === "fitting"
+      ? computeHemlineDrop(project.personFit)
+      : null;
   const matrixCols = module.overlay?.tableColumns?.length
     ? module.overlay.tableColumns
     : inferred?.columns || [];
@@ -734,122 +771,446 @@ function buildDataCardSvg(params: {
     : inferred?.rows || [];
   const hasMatrix = matrixCols.length >= 3 && matrixRows.length >= 1;
 
-  const tableStartY = 276 + titleLines.length * 76 + subLines.length * 46;
-  const innerW = width - (padX + 16) * 2;
-  const parts: string[] = [
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
+  const bgParts: string[] = [
     `<rect width="${width}" height="${height}" fill="${t.canvasBg}"/>`,
-    `<rect x="${padX - 16}" y="56" width="${width - (padX - 16) * 2}" height="${height - 112}" rx="18" fill="${t.panelBg}" stroke="${t.panelBorder}" stroke-width="1.5"/>`,
-    `<line x1="${padX + 16}" y1="158" x2="${width - padX - 16}" y2="158" stroke="${t.divider}" stroke-width="1"/>`,
-    `<text x="${padX + 16}" y="128" font-family="${escapeXml(FONT_STACK)}" font-size="26" font-weight="500" letter-spacing="3" fill="${t.accent}">${escapeXml(badge)}</text>`,
+    `<rect x="${Math.round(padX - 18 * scale)}" y="${Math.round(52 * scale)}" width="${width - Math.round((padX - 18 * scale) * 2)}" height="${height - Math.round(104 * scale)}" rx="${Math.round(14 * scale)}" fill="${t.panelBg}" stroke="${t.panelBorder}" stroke-width="${Math.max(1, Math.round(1.2 * scale * 10) / 10)}"/>`,
   ];
-  if (brandName) {
-    parts.push(
-      `<text x="${width - padX - 16}" y="128" text-anchor="end" font-family="${escapeXml(FONT_STACK)}" font-size="28" letter-spacing="2" fill="${t.textSecondary}">${escapeXml(brandName)}</text>`,
-    );
-  }
-  let y = 232;
-  for (const line of titleLines) {
-    parts.push(
-      `<text x="${padX + 16}" y="${y}" font-family="${escapeXml(FONT_STACK)}" font-size="60" font-weight="600" fill="${t.textPrimary}">${escapeXml(line)}</text>`,
-    );
-    y += 76;
-  }
-  for (const line of subLines) {
-    parts.push(
-      `<text x="${padX + 16}" y="${y}" font-family="${escapeXml(FONT_STACK)}" font-size="34" fill="${t.textSecondary}">${escapeXml(line)}</text>`,
-    );
-    y += 46;
-  }
-  parts.push(
-    `<line x1="${padX + 16}" y1="${tableStartY - 28}" x2="${width - padX - 16}" y2="${tableStartY - 28}" stroke="${t.divider}" stroke-width="1.5"/>`,
+  const textLayers: VectorDataCardTextLayer[] = [];
+
+  const pushTextLayer = (cfg: {
+    name: string;
+    lines: string[];
+    anchorX: number;
+    firstBaselineY: number;
+    boxLeft: number;
+    boxWidth: number;
+    fontSize: number;
+    lineHeight: number;
+    letterSpacing?: number;
+    fontFamily: "sans" | "serif";
+    fontWeight: string;
+    align: "left" | "center" | "right";
+    color: string;
+    colorRgb: [number, number, number];
+  }) => {
+    const cleanLines = cfg.lines.map((l) => String(l ?? "")).filter((l) => l.length > 0);
+    if (!cleanLines.length) return;
+    const stack = cfg.fontFamily === "serif" ? serifStack : sansStack;
+    const textAnchor =
+      cfg.align === "center" ? "middle" : cfg.align === "right" ? "end" : "start";
+    const ls = Math.round(cfg.letterSpacing || 0);
+    const svgFragment = cleanLines
+      .map(
+        (line, idx) =>
+          `<text x="${Math.round(cfg.anchorX)}" y="${Math.round(cfg.firstBaselineY + idx * cfg.lineHeight)}" text-anchor="${textAnchor}" font-family="${escapeXml(stack)}" font-size="${cfg.fontSize}" font-weight="${escapeXml(cfg.fontWeight)}" letter-spacing="${ls}" fill="${escapeXml(cfg.color)}">${escapeXml(line)}</text>`,
+      )
+      .join("");
+    textLayers.push({
+      name: cfg.name,
+      svgFragment,
+      meta: {
+        text: cleanLines.join("\n"),
+        boxLeft: Math.round(cfg.boxLeft),
+        boxTop: Math.max(0, Math.round(cfg.firstBaselineY - cfg.fontSize)),
+        boxWidth: Math.max(20, Math.round(cfg.boxWidth)),
+        boxHeight: Math.max(
+          Math.round(cfg.fontSize * 1.6),
+          Math.round(cleanLines.length * cfg.lineHeight + cfg.fontSize * 0.4),
+        ),
+        anchorX: Math.round(cfg.anchorX),
+        firstBaselineY: Math.round(cfg.firstBaselineY),
+        lineCount: cleanLines.length,
+        fontSize: cfg.fontSize,
+        lineHeight: cfg.lineHeight,
+        letterSpacing: ls,
+        fontFamily: cfg.fontFamily,
+        fontWeight: cfg.fontWeight,
+        align: cfg.align,
+        colorRgb: cfg.colorRgb,
+      },
+    });
+  };
+
+  // 1. 顶部居中衬线大标题 + 纤细顶线
+  const titleFontSize = Math.round(62 * scale);
+  const titleLineH = Math.round(78 * scale);
+  const titleFirstY = Math.round(168 * scale);
+  pushTextLayer({
+    name: "标题",
+    lines: titleLines,
+    anchorX: Math.round(width / 2),
+    firstBaselineY: titleFirstY,
+    boxLeft: innerX,
+    boxWidth: innerW,
+    fontSize: titleFontSize,
+    lineHeight: titleLineH,
+    letterSpacing: Math.round(4 * scale),
+    fontFamily: "serif",
+    fontWeight: "600",
+    align: "center",
+    color: t.textPrimary,
+    colorRgb: primaryRgb,
+  });
+
+  let cursorY = titleFirstY + (titleLines.length - 1) * titleLineH + Math.round(52 * scale);
+  bgParts.push(
+    `<line x1="${innerX}" y1="${cursorY}" x2="${innerX + innerW}" y2="${cursorY}" stroke="${t.divider}" stroke-width="${Math.max(1, Math.round(1.4 * scale * 10) / 10)}"/>`,
   );
 
+  // 2. 极简高定三线表（无厚重灰块表头，仅纤细水平横线）
   if (hasMatrix) {
-    // 高定三线表：移动端清晰大字号 + 纤细水平横线
     const colCount = matrixCols.length;
     const colW = innerW / colCount;
-    const cellFontSize = colCount >= 6 ? 24 : 27;
-    const headFontSize = colCount >= 6 ? 25 : 28;
-    const headerH = 76;
-    const rowH = Math.min(84, Math.max(62, Math.floor((height - tableStartY - 320) / Math.max(matrixRows.length, 4))));
-    parts.push(
-      `<rect x="${padX + 16}" y="${tableStartY}" width="${innerW}" height="${headerH}" fill="${t.rowAlt}"/>`,
-      `<line x1="${padX + 16}" y1="${tableStartY}" x2="${padX + 16 + innerW}" y2="${tableStartY}" stroke="${t.textPrimary}" stroke-width="1.5"/>`,
-      `<line x1="${padX + 16}" y1="${tableStartY + headerH}" x2="${padX + 16 + innerW}" y2="${tableStartY + headerH}" stroke="${t.divider}" stroke-width="1"/>`,
+    const headFontSize = Math.round((colCount >= 6 ? 26 : 30) * scale);
+    const cellFontSize = Math.round((colCount >= 6 ? 26 : 32) * scale);
+    const headerH = Math.round(78 * scale);
+    const shownRows = matrixRows.slice(0, 10);
+    const availForRows = Math.max(240 * scale, height - cursorY - 560 * scale);
+    const rowH = Math.round(
+      Math.min(82 * scale, Math.max(60 * scale, availForRows / Math.max(shownRows.length, 4))),
+    );
+
+    const headerBaseY = cursorY + Math.round(headerH * 0.63);
+    bgParts.push(
+      `<line x1="${innerX}" y1="${cursorY + headerH}" x2="${innerX + innerW}" y2="${cursorY + headerH}" stroke="${t.divider}" stroke-width="${Math.max(0.8, Math.round(1.0 * scale * 10) / 10)}"/>`,
     );
     matrixCols.forEach((col, cIdx) => {
-      const cx = Math.round(padX + 16 + colW * cIdx + colW / 2);
-      parts.push(
-        `<text x="${cx}" y="${tableStartY + Math.round(headerH * 0.63)}" text-anchor="middle" font-family="${escapeXml(FONT_STACK)}" font-size="${headFontSize}" font-weight="500" letter-spacing="1" fill="${t.textPrimary}">${escapeXml(col)}</text>`,
-      );
+      const cx = Math.round(innerX + colW * cIdx + colW / 2);
+      pushTextLayer({
+        name: `表头_${cIdx + 1}`,
+        lines: [String(col ?? "")],
+        anchorX: cx,
+        firstBaselineY: headerBaseY,
+        boxLeft: Math.round(innerX + colW * cIdx),
+        boxWidth: Math.round(colW),
+        fontSize: headFontSize,
+        lineHeight: Math.round(headFontSize * 1.25),
+        letterSpacing: Math.round(1 * scale),
+        fontFamily: "serif",
+        fontWeight: "600",
+        align: "center",
+        color: t.textPrimary,
+        colorRgb: primaryRgb,
+      });
     });
-    const shownRows = matrixRows.slice(0, 10);
+
     shownRows.forEach((row, rIdx) => {
-      const ry = tableStartY + headerH + rIdx * rowH;
+      const ry = cursorY + headerH + rIdx * rowH;
       const lineY = ry + rowH;
-      parts.push(
-        `<line x1="${padX + 16}" y1="${lineY}" x2="${padX + 16 + innerW}" y2="${lineY}" stroke="${t.divider}" stroke-width="${rIdx === shownRows.length - 1 ? 1.5 : 0.8}"/>`,
+      bgParts.push(
+        `<line x1="${innerX}" y1="${lineY}" x2="${innerX + innerW}" y2="${lineY}" stroke="${t.divider}" stroke-width="${rIdx === shownRows.length - 1 ? Math.max(1, 1.4 * scale) : Math.max(0.7, 0.85 * scale)}"/>`,
       );
       row.slice(0, colCount).forEach((cell, cIdx) => {
-        const cx = Math.round(padX + 16 + colW * cIdx + colW / 2);
-        parts.push(
-          `<text x="${cx}" y="${ry + Math.round(rowH * 0.63)}" text-anchor="middle" font-family="${escapeXml(FONT_STACK)}" font-size="${cIdx === 0 ? Math.min(29, cellFontSize + 1) : cellFontSize}" font-weight="${cIdx === 0 ? 600 : 400}" fill="${cIdx === 0 ? t.textPrimary : t.textSecondary}">${escapeXml(String(cell ?? ""))}</text>`,
-        );
+        const cx = Math.round(innerX + colW * cIdx + colW / 2);
+        const isFirst = cIdx === 0;
+        pushTextLayer({
+          name: `尺码_${rIdx + 1}_${cIdx + 1}`,
+          lines: [String(cell ?? "")],
+          anchorX: cx,
+          firstBaselineY: ry + Math.round(rowH * 0.63),
+          boxLeft: Math.round(innerX + colW * cIdx),
+          boxWidth: Math.round(colW),
+          fontSize: isFirst ? Math.round((colCount >= 6 ? 27 : 33) * scale) : cellFontSize,
+          lineHeight: Math.round(cellFontSize * 1.25),
+          fontFamily: "serif",
+          fontWeight: isFirst ? "600" : "400",
+          align: "center",
+          color: isFirst ? t.textPrimary : t.textSecondary,
+          colorRgb: isFirst ? primaryRgb : secondaryRgb,
+        });
       });
     });
-    let noteY = tableStartY + headerH + 52 + shownRows.length * rowH;
-    if (project.product?.material) {
-      parts.push(
-        `<text x="${padX + 20}" y="${noteY}" font-family="${escapeXml(FONT_STACK)}" font-size="26" fill="${t.textPrimary}">面料成分：${escapeXml(project.product.material)}</text>`,
-      );
-      noteY += 42;
-    }
-    if (hemlineDrop) {
-      const noteLines = wrapCjkText(`衣长落点参考：${hemlineDrop.description}`, 28, 2);
-      noteLines.forEach((line, idx) => {
-        parts.push(
-          `<text x="${padX + 20}" y="${noteY + idx * 38}" font-family="${escapeXml(FONT_STACK)}" font-size="26" fill="${t.accent}">${escapeXml(line)}</text>`,
-        );
-      });
-    }
+    cursorY = cursorY + headerH + shownRows.length * rowH;
   } else if (rows.length) {
-    const rowHeight = Math.min(86, Math.max(64, Math.floor((height - 470) / Math.max(rows.length, 4))));
-    const labelColW = Math.round(innerW * 0.34);
-    rows.slice(0, 12).forEach((row, index) => {
-      const ry = tableStartY + index * rowHeight;
-      if (index % 2 === 0) {
-        parts.push(
-          `<rect x="${padX + 16}" y="${ry}" width="${innerW}" height="${rowHeight}" rx="8" fill="${t.rowAlt}"/>`,
-        );
-      }
-      const labelTxt = wrapCjkText(row.label, 8, 1)[0] || "";
-      const valTxt = wrapCjkText(row.value, 15, 1)[0] || "";
-      parts.push(
-        `<text x="${padX + 44}" y="${ry + Math.round(rowHeight * 0.63)}" font-family="${escapeXml(FONT_STACK)}" font-size="30" font-weight="500" fill="${t.textSecondary}">${escapeXml(labelTxt)}</text>`,
-        `<text x="${padX + 16 + labelColW}" y="${ry + Math.round(rowHeight * 0.63)}" font-family="${escapeXml(FONT_STACK)}" font-size="32" font-weight="500" fill="${t.textPrimary}">${escapeXml(valTxt)}</text>`,
+    const shownRows = rows.slice(0, 10);
+    const availH = Math.max(300 * scale, height - cursorY - 460 * scale);
+    const rowH = Math.round(
+      Math.min(82 * scale, Math.max(60 * scale, availH / Math.max(shownRows.length, 4))),
+    );
+    const labelColW = Math.round(innerW * 0.3);
+    shownRows.forEach((row, idx) => {
+      const ry = cursorY + idx * rowH;
+      bgParts.push(
+        `<line x1="${innerX}" y1="${ry + rowH}" x2="${innerX + innerW}" y2="${ry + rowH}" stroke="${t.divider}" stroke-width="${idx === shownRows.length - 1 ? 1.4 * scale : 0.85 * scale}"/>`,
       );
+      pushTextLayer({
+        name: `参数名_${idx + 1}`,
+        lines: wrapCjkText(row.label, 8, 1),
+        anchorX: innerX + Math.round(18 * scale),
+        firstBaselineY: ry + Math.round(rowH * 0.63),
+        boxLeft: innerX + Math.round(18 * scale),
+        boxWidth: labelColW - Math.round(24 * scale),
+        fontSize: Math.round(30 * scale),
+        lineHeight: Math.round(38 * scale),
+        fontFamily: "serif",
+        fontWeight: "600",
+        align: "left",
+        color: t.textPrimary,
+        colorRgb: primaryRgb,
+      });
+      pushTextLayer({
+        name: `参数值_${idx + 1}`,
+        lines: wrapCjkText(row.value, 18, 1),
+        anchorX: innerX + labelColW,
+        firstBaselineY: ry + Math.round(rowH * 0.63),
+        boxLeft: innerX + labelColW,
+        boxWidth: innerW - labelColW - Math.round(12 * scale),
+        fontSize: Math.round(32 * scale),
+        lineHeight: Math.round(40 * scale),
+        fontFamily: "serif",
+        fontWeight: "400",
+        align: "left",
+        color: t.textSecondary,
+        colorRgb: secondaryRgb,
+      });
     });
+    cursorY += shownRows.length * rowH;
   } else {
-    const bodyLines = wrapCjkText(module.content?.body || "请补充已核实的商品数据后刷新排版。", 20, 6);
-    let by = tableStartY + 28;
-    for (const line of bodyLines) {
-      parts.push(
-        `<text x="${padX + 16}" y="${by}" font-family="${escapeXml(FONT_STACK)}" font-size="32" fill="${t.textSecondary}">${escapeXml(line)}</text>`,
+    const bodyLines = wrapCjkText(
+      module.content?.body || "请补充已核实的商品数据后刷新排版。",
+      24,
+      6,
+    );
+    pushTextLayer({
+      name: "说明正文",
+      lines: bodyLines,
+      anchorX: innerX + Math.round(12 * scale),
+      firstBaselineY: cursorY + Math.round(64 * scale),
+      boxLeft: innerX + Math.round(12 * scale),
+      boxWidth: innerW - Math.round(24 * scale),
+      fontSize: Math.round(32 * scale),
+      lineHeight: Math.round(50 * scale),
+      fontFamily: "serif",
+      fontWeight: "400",
+      align: "left",
+      color: t.textSecondary,
+      colorRgb: secondaryRgb,
+    });
+    cursorY += Math.round(64 * scale) + bodyLines.length * Math.round(50 * scale);
+  }
+
+  // 3. 面料成分两栏信息区
+  const labelX = innerX + Math.round(16 * scale);
+  const valueX = innerX + Math.round(196 * scale);
+  const valueW = innerW - Math.round(212 * scale);
+
+  if (project.product?.material) {
+    const matRaw = String(project.product.material).trim();
+    const matSegments = matRaw
+      .split(/[\n；;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const matLines: string[] = [];
+    for (const seg of matSegments) {
+      matLines.push(...wrapCjkText(seg, 24, 2));
+    }
+    const finalMatLines = matLines.slice(0, 4);
+    if (finalMatLines.length) {
+      const matFontSize = Math.round(28 * scale);
+      const matLineH = Math.round(44 * scale);
+      const matBaseY = cursorY + Math.round(68 * scale);
+      pushTextLayer({
+        name: "面料成分标签",
+        lines: ["面料成分："],
+        anchorX: labelX,
+        firstBaselineY: matBaseY,
+        boxLeft: labelX,
+        boxWidth: Math.round(170 * scale),
+        fontSize: matFontSize,
+        lineHeight: matLineH,
+        fontFamily: "serif",
+        fontWeight: "600",
+        align: "left",
+        color: t.textPrimary,
+        colorRgb: primaryRgb,
+      });
+      pushTextLayer({
+        name: "面料成分内容",
+        lines: finalMatLines,
+        anchorX: valueX,
+        firstBaselineY: matBaseY,
+        boxLeft: valueX,
+        boxWidth: valueW,
+        fontSize: matFontSize,
+        lineHeight: matLineH,
+        fontFamily: "serif",
+        fontWeight: "400",
+        align: "left",
+        color: t.textPrimary,
+        colorRgb: primaryRgb,
+      });
+      cursorY = matBaseY + (finalMatLines.length - 1) * matLineH + Math.round(38 * scale);
+      bgParts.push(
+        `<line x1="${innerX}" y1="${cursorY}" x2="${innerX + innerW}" y2="${cursorY}" stroke="${t.divider}" stroke-width="${Math.max(0.7, 0.85 * scale)}"/>`,
       );
-      by += 50;
     }
   }
 
+  // 4. 试穿参考两栏信息区
+  if (hemlineDrop?.description) {
+    const fitLines = wrapCjkText(hemlineDrop.description, 24, 3);
+    if (fitLines.length) {
+      const fitFontSize = Math.round(28 * scale);
+      const fitLineH = Math.round(42 * scale);
+      const fitBaseY = cursorY + Math.round(64 * scale);
+      pushTextLayer({
+        name: "试穿参考标签",
+        lines: ["试穿参考："],
+        anchorX: labelX,
+        firstBaselineY: fitBaseY,
+        boxLeft: labelX,
+        boxWidth: Math.round(170 * scale),
+        fontSize: fitFontSize,
+        lineHeight: fitLineH,
+        fontFamily: "serif",
+        fontWeight: "600",
+        align: "left",
+        color: t.textPrimary,
+        colorRgb: primaryRgb,
+      });
+      pushTextLayer({
+        name: "试穿参考内容",
+        lines: fitLines,
+        anchorX: valueX,
+        firstBaselineY: fitBaseY,
+        boxLeft: valueX,
+        boxWidth: valueW,
+        fontSize: fitFontSize,
+        lineHeight: fitLineH,
+        fontFamily: "serif",
+        fontWeight: "400",
+        align: "left",
+        color: t.accent,
+        colorRgb: accentRgb,
+      });
+      cursorY = fitBaseY + (fitLines.length - 1) * fitLineH + Math.round(38 * scale);
+      bgParts.push(
+        `<line x1="${innerX}" y1="${cursorY}" x2="${innerX + innerW}" y2="${cursorY}" stroke="${t.divider}" stroke-width="${Math.max(0.7, 0.85 * scale)}"/>`,
+      );
+    }
+  }
+
+  // 5. 国标推算说明（居中清晰折行）
   const footerText =
     hasMatrix && inferred
       ? inferred.note
       : "数据来源：商品档案与实测记录 · 确定性矢量排版";
-  parts.push(
-    `<text x="${padX + 16}" y="${height - 86}" font-family="${escapeXml(FONT_STACK)}" font-size="24" fill="${t.textSecondary}">${escapeXml(wrapCjkText(footerText, 32, 1)[0] || "")}</text>`,
-    `</svg>`,
-  );
-  return parts.join("");
+  const footerLines = wrapCjkText(footerText, 34, 2);
+  const footerFontSize = Math.round(24 * scale);
+  const footerLineH = Math.round(36 * scale);
+  const footerBaseY = Math.min(height - Math.round(112 * scale), cursorY + Math.round(62 * scale));
+  pushTextLayer({
+    name: "国标说明",
+    lines: footerLines,
+    anchorX: Math.round(width / 2),
+    firstBaselineY: footerBaseY,
+    boxLeft: innerX,
+    boxWidth: innerW,
+    fontSize: footerFontSize,
+    lineHeight: footerLineH,
+    fontFamily: "serif",
+    fontWeight: "400",
+    align: "center",
+    color: t.textSecondary,
+    colorRgb: secondaryRgb,
+  });
+  const contentBottomY = footerBaseY + (footerLines.length - 1) * footerLineH + Math.round(18 * scale);
+
+  // 6. 底部高清商品/面料实拍微距拼贴槽位（留白充裕时自动启用）
+  const remainingH = height - contentBottomY;
+  const photoSlot =
+    remainingH >= Math.round(260 * scale)
+      ? {
+          left: innerX,
+          top: contentBottomY + Math.round(42 * scale),
+          width: innerW,
+          height: Math.min(Math.round(340 * scale), remainingH - Math.round(96 * scale)),
+          radius: Math.round(12 * scale),
+        }
+      : undefined;
+
+  const bgSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${bgParts.join("")}</svg>`;
+  const fullSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${bgParts.join("")}${textLayers.map((l) => l.svgFragment).join("")}</svg>`;
+
+  return { width, height, bgSvg, fullSvg, textLayers, photoSlot };
+}
+
+/** 裁切并圆角化底部高清商品实拍微距图。 */
+async function buildRoundedProductStripPng(
+  imgBuffer: Buffer,
+  slot: { width: number; height: number; radius: number },
+): Promise<Buffer | undefined> {
+  try {
+    const maskSvg = Buffer.from(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${slot.width}" height="${slot.height}"><rect width="${slot.width}" height="${slot.height}" rx="${slot.radius}" ry="${slot.radius}" fill="#FFFFFF"/></svg>`,
+    );
+    return await sharp(imgBuffer, { limitInputPixels: 64_000_000 })
+      .rotate()
+      .resize(slot.width, slot.height, { fit: "cover", position: "attention" })
+      .toColourspace("srgb")
+      .ensureAlpha()
+      .composite([{ input: maskSvg, blend: "dest-in" }])
+      .png({ compressionLevel: 8 })
+      .toBuffer();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * 0 Token 渲染 1200×1600 高清纯矢量规格数据卡（`size` / `material` / `fitting` 专用，零错字、印刷级锐利）。
+ */
+export async function renderVectorDataCardBuffer(params: {
+  module: DetailModuleInput;
+  project: DetailProjectLike;
+  themeOverride?: DetailOverlayTheme;
+  readAssetBuffer?: (assetId: string) => Promise<Buffer | undefined>;
+}): Promise<{ buffer: Buffer; width: number; height: number }> {
+  const { module, project, readAssetBuffer } = params;
+  const main = isMainModule(module);
+  const ratio = main
+    ? project.outputRatios?.main_image || "1:1"
+    : project.outputRatios?.detail_page || "3:4";
+  const { width, height } = resolveCanvasSize(ratio, main);
+  const theme: DetailOverlayTheme =
+    params.themeOverride || module.overlay?.theme || "morandi_orient";
+
+  const spec = buildVectorDataCardSpec({
+    width,
+    height,
+    theme,
+    module,
+    project,
+    rows: resolveTableRows(module, project),
+  });
+
+  const productAssetId = project.assets?.product?.[0];
+  let stripPng: Buffer | undefined;
+  if (spec.photoSlot && productAssetId && readAssetBuffer) {
+    const prodBuf = await readAssetBuffer(productAssetId).catch(() => undefined);
+    if (prodBuf?.length) {
+      stripPng = await buildRoundedProductStripPng(prodBuf, spec.photoSlot);
+    }
+  }
+
+  if (stripPng && spec.photoSlot) {
+    const textSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${spec.textLayers.map((l) => l.svgFragment).join("")}</svg>`;
+    const buffer = await sharp(Buffer.from(spec.bgSvg))
+      .resize(width, height)
+      .composite([
+        { input: stripPng, left: spec.photoSlot.left, top: spec.photoSlot.top },
+        { input: Buffer.from(textSvg), left: 0, top: 0 },
+      ])
+      .png({ compressionLevel: 8 })
+      .toBuffer();
+    return { buffer, width, height };
+  }
+
+  const buffer = await sharp(Buffer.from(spec.fullSvg))
+    .resize(width, height)
+    .png({ compressionLevel: 8 })
+    .toBuffer();
+  return { buffer, width, height };
 }
 
 /**
@@ -1641,6 +2002,69 @@ export async function renderModuleLayerPackage(params: {
   const theme: DetailOverlayTheme =
     params.themeOverride || module.overlay?.theme || "morandi_orient";
 
+  // 纯数据规格屏（未手工转层/未绑定外部精修底图）直接以宣纸底+三线+底部实拍图为底，所有文字导出为原生可编辑 `T` 文字层
+  const useVectorCardPsd =
+    PURE_DATA_TYPES.has(module.type) &&
+    !Array.isArray(module.overlay?.elements) &&
+    !cleanBaseImage &&
+    !module.overlay?.cleanBaseAssetId;
+  if (useVectorCardPsd) {
+    const spec = buildVectorDataCardSpec({
+      width,
+      height,
+      theme,
+      module,
+      project,
+      rows: resolveTableRows(module, project),
+    });
+    const baseComposites: OverlayOptions[] = [];
+    const productAssetId = project.assets?.product?.[0];
+    if (spec.photoSlot && productAssetId && readAssetBuffer) {
+      const prodBuf = await readAssetBuffer(productAssetId).catch(() => undefined);
+      if (prodBuf?.length) {
+        const stripPng = await buildRoundedProductStripPng(prodBuf, spec.photoSlot);
+        if (stripPng) {
+          baseComposites.push({ input: stripPng, left: spec.photoSlot.left, top: spec.photoSlot.top });
+        }
+      }
+    }
+    const basePipe = sharp(Buffer.from(spec.bgSvg)).resize(width, height).ensureAlpha();
+    const baseWithPhoto = baseComposites.length ? basePipe.composite(baseComposites) : basePipe;
+    const baseRgba = await baseWithPhoto.clone().raw().toBuffer();
+    const basePng = await baseWithPhoto.clone().png({ compressionLevel: 8 }).toBuffer();
+
+    const elementLayers: Array<{ index: number; id: string; name: string; png: Buffer; rgba: Buffer; visible: boolean }> = [];
+    const psdSubLayers: PsdLayerInput[] = [
+      { name: "00_纯净底图", rgba: baseRgba, width, height, visible: true },
+    ];
+    const compOverlays: OverlayOptions[] = [];
+    for (let i = 0; i < spec.textLayers.length; i++) {
+      const item = spec.textLayers[i];
+      const layerSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${item.svgFragment}</svg>`;
+      const layerPipe = sharp({
+        create: { width, height, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } },
+      }).composite([{ input: Buffer.from(layerSvg), left: 0, top: 0 }]);
+      const [rgba, png] = await Promise.all([
+        layerPipe.clone().ensureAlpha().raw().toBuffer(),
+        layerPipe.clone().png({ compressionLevel: 8 }).toBuffer(),
+      ]);
+      const safeName = sanitizeLayerFileName(item.name, `text_${i + 1}`);
+      const displayName = `${String(i + 1).padStart(2, "0")}_${safeName}`;
+      elementLayers.push({ index: i + 1, id: `vec-${i + 1}`, name: safeName, png, rgba, visible: true });
+      psdSubLayers.push({ name: displayName, rgba, width, height, visible: true, textLayer: item.meta });
+      compOverlays.push({ input: png, left: 0, top: 0 });
+    }
+
+    const compPipe = sharp(baseRgba, { raw: { width, height, channels: 4 } });
+    const compWithLayers = compOverlays.length ? compPipe.composite(compOverlays) : compPipe;
+    const [compositeRgba, compositePng] = await Promise.all([
+      compWithLayers.clone().ensureAlpha().raw().toBuffer(),
+      compWithLayers.clone().png({ compressionLevel: 8 }).toBuffer(),
+    ]);
+    const psdBuffer = encodeLayeredPsd({ width, height, compositeRgba, layers: psdSubLayers });
+    return { width, height, basePng, baseRgba, elementLayers, psdSubLayers, compositePng, compositeRgba, psdBuffer };
+  }
+
   let effectiveBase = cleanBaseImage || baseImage;
   if (!effectiveBase && module.overlay?.cleanBaseAssetId && readAssetBuffer) {
     effectiveBase = await readAssetBuffer(module.overlay.cleanBaseAssetId).catch(() => undefined);
@@ -1953,6 +2377,7 @@ export async function composeDetailModuleImage(params: {
   project: DetailProjectLike;
   baseImage?: Buffer;
   themeOverride?: DetailOverlayTheme;
+  forceVector?: boolean;
   readAssetBuffer?: (assetId: string) => Promise<Buffer | undefined>;
 }): Promise<{ buffer: Buffer; width: number; height: number }> {
   const { module, project, readAssetBuffer } = params;
@@ -1969,20 +2394,13 @@ export async function composeDetailModuleImage(params: {
     params.themeOverride || module.overlay?.theme || "editorial_light";
   const overlayEnabled = module.overlay?.enabled !== false;
 
-  if (PURE_DATA_TYPES.has(module.type) && !baseImage) {
-    const svg = buildDataCardSvg({
-      width,
-      height,
-      theme,
+  if (PURE_DATA_TYPES.has(module.type) && (!baseImage || params.forceVector)) {
+    return renderVectorDataCardBuffer({
       module,
       project,
-      rows: resolveTableRows(module, project),
+      themeOverride: theme,
+      readAssetBuffer,
     });
-    const buffer = await sharp(Buffer.from(svg))
-      .resize(width, height)
-      .png({ compressionLevel: 8 })
-      .toBuffer();
-    return { buffer, width, height };
   }
 
   const base = baseImage
@@ -4923,7 +5341,13 @@ export async function handleDetailCommerce(
     if (!targets.length) {
       fail("NOT_FOUND", "未找到可排版的详情页模块", 404);
     }
-    const composed: Array<{ moduleId: string; assetId: string; width: number; height: number }> = [];
+    const composed: Array<{
+      moduleId: string;
+      assetId: string;
+      width: number;
+      height: number;
+      resetToVector?: boolean;
+    }> = [];
     const productionMode = project.productionMode || "flatlay_ai";
     const pool =
       productionMode === "model_retouch"
@@ -4934,6 +5358,9 @@ export async function handleDetailCommerce(
       (productionMode === "model_retouch" && input.autoRetouch !== false);
     let poolIndex = 0;
     for (const mod of targets) {
+      const isPureData = PURE_DATA_TYPES.has(mod.type);
+      const resetToVector =
+        isPureData && (input.forceVector === true || mod.overlay?.elements === undefined);
       const selectedId =
         mod.selectedAssetId && studio.store.data.assets[mod.selectedAssetId]?.ownerId === user.id
           ? mod.selectedAssetId
@@ -4942,21 +5369,21 @@ export async function handleDetailCommerce(
       const boundId =
         mod.asset_bindings?.person_asset_ids?.[0] ||
         mod.asset_bindings?.product_asset_ids?.[0];
-      const fallbackId = !PURE_DATA_TYPES.has(mod.type)
+      const fallbackId = !isPureData
         ? boundId || (pool.length ? pool[poolIndex++ % pool.length] : undefined)
         : undefined;
       const cleanId =
         mod.overlay?.cleanBaseAssetId && studio.store.data.assets[mod.overlay.cleanBaseAssetId]?.ownerId === user.id
           ? mod.overlay.cleanBaseAssetId
           : undefined;
-      const sourceId = cleanId || generatedId || fallbackId;
+      const sourceId = resetToVector ? undefined : cleanId || generatedId || fallbackId;
       let baseImage: Buffer | undefined;
       if (sourceId && studio.store.data.assets[sourceId]?.ownerId === user.id) {
         const read = await studio.store.readAsset(sourceId);
         if (read?.buffer) {
           // 仅对未经过 AI 底图生成的原始实拍图执行确定性商业棚拍精修
           baseImage =
-            !cleanId && !generatedId && shouldRetouchRaw && !PURE_DATA_TYPES.has(mod.type)
+            !cleanId && !generatedId && shouldRetouchRaw && !isPureData
               ? await retouchCommercialPhoto(read.buffer)
               : read.buffer;
         }
@@ -4965,6 +5392,7 @@ export async function handleDetailCommerce(
         module: mod,
         project,
         baseImage,
+        forceVector: resetToVector,
         themeOverride: input.theme,
         readAssetBuffer: async (assetId) => {
           if (studio.store.data.assets[assetId]?.ownerId !== user.id) return undefined;
@@ -4974,32 +5402,42 @@ export async function handleDetailCommerce(
       });
       const stored = await studio.store.putAsset({
         buffer: rendered.buffer,
-        name: `${mod.id}-layered.png`,
+        name: resetToVector ? `${mod.id}-vector.png` : `${mod.id}-layered.png`,
         kind: "output",
         mime: "image/png",
         ownerId: user.id,
-        source: "detail-composed",
+        source: resetToVector ? "detail-vector-data-card" : "detail-composed",
       });
       composed.push({
         moduleId: mod.id,
         assetId: stored.path,
         width: rendered.width,
         height: rendered.height,
+        resetToVector,
       });
     }
     await studio.store.mutate((data: Record<string, unknown>) => {
       const projects = data.detailProjects as Record<string, Record<string, unknown>>;
       const saved = projects[projectId];
-      const map = new Map(composed.map((item) => [item.moduleId, item.assetId]));
+      const map = new Map(composed.map((item) => [item.moduleId, item]));
       saved.modules = (saved.modules as DetailModuleInput[]).map((mod) => {
-        const assetId = map.get(mod.id);
-        if (!assetId) return mod;
+        const item = map.get(mod.id);
+        if (!item) return mod;
+        const baseOverlay = {
+          ...mod.overlay,
+          enabled: mod.overlay?.enabled !== false,
+          ...(input.theme ? { theme: input.theme } : {}),
+        };
+        if (item.resetToVector) {
+          delete baseOverlay.elements;
+          delete baseOverlay.elementsSourceAssetId;
+          delete baseOverlay.cleanBaseAssetId;
+        }
         return {
           ...mod,
-          composedAssetId: assetId,
-          ...(input.theme
-            ? { overlay: { ...mod.overlay, enabled: mod.overlay?.enabled !== false, theme: input.theme } }
-            : {}),
+          ...(item.resetToVector ? { selectedAssetId: item.assetId } : {}),
+          composedAssetId: item.assetId,
+          overlay: baseOverlay,
         };
       });
       saved.updatedAt = new Date().toISOString();

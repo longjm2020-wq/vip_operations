@@ -45,6 +45,13 @@ export function queueDetailImages(
   onlyModuleId?: string,
   onlyStage?: number,
   options?: { autoPilot?: boolean; moduleIds?: string[] },
+  detailHooks?: {
+    renderVectorDataCard?: (params: {
+      project: any;
+      module: any;
+      readAssetBuffer?: (assetId: string) => Promise<Buffer | undefined>;
+    }) => Promise<{ buffer: Buffer; width: number; height: number }>;
+  },
 ): Promise<any[]>;
 export function processDetailJobs(
   store: any,

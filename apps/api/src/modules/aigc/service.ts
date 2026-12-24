@@ -27,7 +27,7 @@ import { downloadPublicReference } from "./public-reference-download.js";
 import type { Actor } from "../../core.js";
 import { handleCommerceVideo, processCommerceVideo } from "./commerce-video.js";
 import { processCommerceTalkWorkflow } from "./commerce-talk-workflow.js";
-import { handleDetailCommerce } from "./detail-commerce.js";
+import { handleDetailCommerce, renderVectorDataCardBuffer } from "./detail-commerce.js";
 import { autoVerifyAndLockGeneratedFace, cropHeadshotForFaceLock } from "./cloud-face-lock.js";
 import { handleDramaStudio } from "./drama-studio.js";
 import { handleAigcKnowledgeRoutes } from "./aigc-knowledge.js";
@@ -106,6 +106,7 @@ export function createAigcService() {
         detailHooks: {
           prepareFaceAnchorBuffer: cropHeadshotForFaceLock,
           verifyAndLockGeneratedFace: autoVerifyAndLockGeneratedFace,
+          renderVectorDataCard: renderVectorDataCardBuffer,
         },
       });
       if (closed) {
