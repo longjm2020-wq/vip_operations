@@ -46,4 +46,20 @@ export function queueDetailImages(
   onlyStage?: number,
   options?: { autoPilot?: boolean; moduleIds?: string[] },
 ): Promise<any[]>;
-export function processDetailJobs(store: any, config: any): Promise<void>;
+export function processDetailJobs(
+  store: any,
+  config: any,
+  detailHooks?: {
+    prepareFaceAnchorBuffer?: (buffer: Buffer) => Promise<{ buffer: Buffer; cropped: boolean }>;
+    verifyAndLockGeneratedFace?: (
+      sourceBuf: Buffer,
+      generatedBuf: Buffer,
+    ) => Promise<{
+      buffer: Buffer;
+      repaired: boolean;
+      beforeScore?: number;
+      afterScore?: number;
+      skipped?: boolean;
+    }>;
+  },
+): Promise<void>;

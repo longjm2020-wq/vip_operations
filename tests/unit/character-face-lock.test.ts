@@ -224,6 +224,12 @@ describe("全项目角色库人脸锁定（唯一事实源）", () => {
     // 有 DP-00 解析图时自动收敛多余商品实拍图（最多 2 张），防止商品图他人脸稀释
     const prodCount = shot.bound_assets.filter((id: string) => id.startsWith("prod-")).length;
     expect(prodCount).toBeLessThanOrEqual(2);
+    // 封面开篇 DP-01 更激进精简：锁脸特写置顶 Image 1，有解析图时商品实拍最多保留 1 张
+    expect(hero.bound_assets[0]).toBe("shot-c-crop");
+    expect(hero.face_lock_asset_id).toBe("shot-c-crop");
+    const heroProdCount = hero.bound_assets.filter((id: string) => id.startsWith("prod-")).length;
+    expect(heroProdCount).toBeLessThanOrEqual(1);
+    expect(hero.positive_prompt).toContain("中全身至 3/4 舒展封面构图");
     expect(compiled.editorial?.anchors?.faceAnchorAssetId).toBe("shot-c-raw");
     expect(compiled.editorial?.anchors?.faceAnchorCropAssetId).toBe("shot-c-crop");
   });

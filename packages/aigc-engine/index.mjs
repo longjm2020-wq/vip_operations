@@ -30,7 +30,7 @@ import { gpuConfigFromEnv } from "./vendor/cloud/compshare-gpu.mjs";
 
 
 /** Internal adapter for the selected upstream creation workflows. No standalone auth or billing server. */
-export async function createStudio({ config, persistence, users = [] }) {
+export async function createStudio({ config, persistence, users = [], detailHooks }) {
   const store = new CloudStore({ dataDir: config.dataDir, kernel: initialKernel(), persistence });
   await store.init();
   const platform = new InternalAccess(store);
@@ -49,7 +49,7 @@ export async function createStudio({ config, persistence, users = [] }) {
     timers.push(setInterval(() => { if (!stopped) void depthJobs.tick().catch(() => {}); }, 3000));
     timers.push(setInterval(() => { if (!stopped) void digitalHuman.tick().catch(() => {}); }, 3000));
     timers.push(setInterval(() => { if (!stopped) void digitalHuman.lipSync.tick().catch(() => {}); }, 3000));
-    timers.push(setInterval(() => { if (!stopped) void processDetailJobs(store, config).catch(() => {}); }, 3000));
+    timers.push(setInterval(() => { if (!stopped) void processDetailJobs(store, config, detailHooks).catch(() => {}); }, 3000));
   }
   function stop() { stopped = true; for(const timer of timers) clearInterval(timer); timers.length=0; worker.stop(); depthJobs.stop(); }
 function json(response, status, value, headers = {}) {

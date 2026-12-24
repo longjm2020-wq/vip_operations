@@ -973,30 +973,40 @@ export function compileDetailPrompts(project, rules = defaultKeywords) {
     const isSpecInDirect = !layered && PURE_DATA_MODULE_TYPES.has(module.type);
 
     const moduleProducts = pick("product_asset_ids", allProductAssets);
-    // 开启锁脸时收敛多余商品实拍图（已有 16:9 解析图时最多带 2 张，显式绑定时最多 3 张），避免商品图内他人脸部稀释锁脸注意力
+    // 开启锁脸时收敛多余商品实拍图，防止商品图内他人脸部稀释注意力；封面开篇 DP-01（hero）更激进精简，仅保留核心锚点
     const hasExplicitProductBindings = Boolean(bindings.product_asset_ids?.length);
+    const isHeroFaceLock = Boolean(lockThisModule && module.type === "hero");
     const effectiveModuleProducts =
       lockThisModule && !isParseSheet && !isSpecInLayered && !isSpecInDirect
-        ? moduleProducts.slice(0, parseSheetAssetId ? (hasExplicitProductBindings ? 3 : 2) : 3)
+        ? isHeroFaceLock
+          ? moduleProducts.slice(0, parseSheetAssetId ? 1 : 2)
+          : moduleProducts.slice(0, parseSheetAssetId ? (hasExplicitProductBindings ? 3 : 2) : 3)
         : moduleProducts;
-    const moduleScenes = !isParseSheet && !PURE_DATA_MODULE_TYPES.has(module.type) ? pick("scene_asset_ids", project.assets?.scene || []) : [];
-    const moduleBrands = !isParseSheet && !PURE_DATA_MODULE_TYPES.has(module.type) && !layered && logoAllowed ? pick("brand_asset_ids", project.assets?.brand || []) : [];
+    const rawModuleScenes = !isParseSheet && !PURE_DATA_MODULE_TYPES.has(module.type) ? pick("scene_asset_ids", project.assets?.scene || []) : [];
+    const moduleScenes = isHeroFaceLock ? rawModuleScenes.slice(0, 1) : rawModuleScenes;
+    const rawModuleBrands = !isParseSheet && !PURE_DATA_MODULE_TYPES.has(module.type) && !layered && logoAllowed ? pick("brand_asset_ids", project.assets?.brand || []) : [];
+    const moduleBrands = isHeroFaceLock ? rawModuleBrands.slice(0, 1) : rawModuleBrands;
     const modulePersonsRaw = pick("person_asset_ids", project.assets?.person || []);
 
     // 为锁脸出镜模块强制将人脸锁死主锚点（特写/基准原图/角色库 faceAssetId）置顶在 <IMAGE_1>（boundAssets[0]）
     let orderedPersonAssets = modulePersonsRaw;
     if (lockThisModule) {
-      const secondaryCandidates = [
-        ...(productionMode === "model_retouch" && modulePersonsRaw[0] && modulePersonsRaw[0] !== characterFaceAssetId
-          ? [modulePersonsRaw[0]]
-          : []),
-        ...(explicitFaceCropId && explicitFaceAnchorId && explicitFaceCropId !== explicitFaceAnchorId
-          ? [explicitFaceAnchorId]
-          : []),
-        ...modulePersonsRaw.filter(id => id !== characterFaceAssetId),
-        ...(project.assets?.person || []).filter(id => id !== characterFaceAssetId),
-      ];
-      orderedPersonAssets = [...new Set([characterFaceAssetId, ...secondaryCandidates])].slice(0, 2);
+      if (isHeroFaceLock && productionMode !== "model_retouch") {
+        // 封面开篇非精修模式仅保留 Image 1 单一主锁脸锚点，避免多余人像视图稀释五官注意力
+        orderedPersonAssets = [characterFaceAssetId];
+      } else {
+        const secondaryCandidates = [
+          ...(productionMode === "model_retouch" && modulePersonsRaw[0] && modulePersonsRaw[0] !== characterFaceAssetId
+            ? [modulePersonsRaw[0]]
+            : []),
+          ...(explicitFaceCropId && explicitFaceAnchorId && explicitFaceCropId !== explicitFaceAnchorId
+            ? [explicitFaceAnchorId]
+            : []),
+          ...modulePersonsRaw.filter(id => id !== characterFaceAssetId),
+          ...(project.assets?.person || []).filter(id => id !== characterFaceAssetId),
+        ];
+        orderedPersonAssets = [...new Set([characterFaceAssetId, ...secondaryCandidates])].slice(0, 2);
+      }
     }
 
     let boundAssets = [...new Set([
@@ -1254,7 +1264,19 @@ function resolveDetailConcurrency(config) {
   return Math.max(1, Math.min(8, Number(config?.detailJobConcurrency ?? config?.workerConcurrency ?? 4) || 4));
 }
 
-async function processSingleDetailJob(store, config, job) {
+function withTimeout(promise, ms) {
+  let timer;
+  return Promise.race([
+    promise.finally(() => {
+      if (timer) clearTimeout(timer);
+    }),
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error("face lock hook timeout")), ms);
+    }),
+  ]);
+}
+
+async function processSingleDetailJob(store, config, job, detailHooks) {
   const project = store.data.detailProjects?.[job.projectId];
   if (!project || project.ownerId !== job.ownerId) {
     await store.mutate(data => {
@@ -1290,9 +1312,18 @@ async function processSingleDetailJob(store, config, job) {
       const images = [];
       for (const id of ids) {
         const asset = await store.readAsset(id);
-        // 人脸锁死主锚点采用 q=95 + 4:4:4 无色度子采样高保真编码，保留五官锐度与微肌理
+        // 人脸锁死主锚点优先做 0 Token 自动头肩预裁切，并采用 q=95 + 4:4:4 无色度子采样高保真编码保留五官锐度
         const isFaceLockAnchor = Boolean(job.unit.face_lock_asset_id && id === job.unit.face_lock_asset_id);
-        const buffer = await sharp(asset.buffer)
+        let sourceBuffer = asset.buffer;
+        if (isFaceLockAnchor && typeof detailHooks?.prepareFaceAnchorBuffer === "function") {
+          try {
+            const prepared = await withTimeout(detailHooks.prepareFaceAnchorBuffer(asset.buffer), 10_000);
+            if (prepared?.buffer?.length) sourceBuffer = prepared.buffer;
+          } catch {
+            // 预裁切失败或超时静默回退原图
+          }
+        }
+        const buffer = await sharp(sourceBuffer)
           .rotate()
           .resize({ width: 1600, height: 1600, fit: "inside", withoutEnlargement: true })
           .jpeg(isFaceLockAnchor ? { quality: 95, chromaSubsampling: "4:4:4" } : { quality: 82 })
@@ -1352,11 +1383,51 @@ async function processSingleDetailJob(store, config, job) {
     const format = (await sharp(buffer).metadata()).format;
     if (!["png", "jpeg", "webp"].includes(format)) throw new Error("图片结果格式不受支持");
     const mime = format === "jpeg" ? "image/jpeg" : `image/${format}`;
-    const asset = await store.putAsset({ buffer, name: `${job.unit.id}-v${job.version}.${format === "jpeg" ? "jpg" : format}`, kind: "output", mime, ownerId: job.ownerId, source: "detail-generated" });
+
+    // 0 Token 自动人脸核验与漂移物理锁脸纠偏（异常或超时静默回退原图，绝不阻断任务完成）
+    let finalBuffer = buffer;
+    let finalMime = mime;
+    let finalExt = format === "jpeg" ? "jpg" : format;
+    let rawUnfixedAssetId;
+    let faceLockAutoRepair;
+    const lockId = job.unit?.face_lock_asset_id;
+    if (lockId && typeof detailHooks?.verifyAndLockGeneratedFace === "function" && store.data.assets?.[lockId]?.ownerId === job.ownerId) {
+      try {
+        const lockAsset = await store.readAsset(lockId);
+        if (lockAsset?.buffer?.length) {
+          const checked = await withTimeout(detailHooks.verifyAndLockGeneratedFace(lockAsset.buffer, buffer), 60_000);
+          if (checked?.repaired && checked?.buffer?.length) {
+            const rawSaved = await store.putAsset({
+              buffer,
+              name: `${job.unit.id}-v${job.version}-raw.${finalExt}`,
+              kind: "output",
+              mime,
+              ownerId: job.ownerId,
+              source: "detail-generated-raw",
+            });
+            rawUnfixedAssetId = rawSaved.path;
+            finalBuffer = checked.buffer;
+            finalMime = "image/png";
+            finalExt = "png";
+            faceLockAutoRepair = {
+              beforeScore: checked.beforeScore,
+              afterScore: checked.afterScore,
+              provider: "0-token-auto-lock",
+            };
+          }
+        }
+      } catch {
+        // 核验/纠偏异常时保留原生成图继续落盘
+      }
+    }
+
+    const asset = await store.putAsset({ buffer: finalBuffer, name: `${job.unit.id}-v${job.version}.${finalExt}`, kind: "output", mime: finalMime, ownerId: job.ownerId, source: "detail-generated" });
     await store.mutate(data => {
       const saved = data.detailJobs[job.id];
       saved.status = "done";
       saved.outputAssetId = asset.path;
+      if (rawUnfixedAssetId) saved.rawUnfixedAssetId = rawUnfixedAssetId;
+      if (faceLockAutoRepair) saved.faceLockAutoRepair = faceLockAutoRepair;
       saved.completedAt = now();
       saved.cost = result.cost;
       data.jobs[job.id].status = "done";
@@ -1398,7 +1469,7 @@ async function processSingleDetailJob(store, config, job) {
   }
 }
 
-export async function processDetailJobs(store, config) {
+export async function processDetailJobs(store, config, detailHooks) {
   const limit = resolveDetailConcurrency(config);
   const slots = limit - inflightDetailJobIds.size;
   if (slots <= 0) return;
@@ -1419,7 +1490,7 @@ export async function processDetailJobs(store, config) {
   for (const job of picked) inflightDetailJobIds.add(job.id);
   await Promise.allSettled(
     picked.map(job =>
-      processSingleDetailJob(store, config, job).finally(() => {
+      processSingleDetailJob(store, config, job, detailHooks).finally(() => {
         inflightDetailJobIds.delete(job.id);
       }),
     ),

@@ -31,8 +31,22 @@ export interface Studio {
     user?: StudioUser,
   ): Promise<void>;
 }
+export interface DetailJobHooks {
+  prepareFaceAnchorBuffer?: (buffer: Buffer) => Promise<{ buffer: Buffer; cropped: boolean }>;
+  verifyAndLockGeneratedFace?: (
+    sourceBuf: Buffer,
+    generatedBuf: Buffer,
+  ) => Promise<{
+    buffer: Buffer;
+    repaired: boolean;
+    beforeScore?: number;
+    afterScore?: number;
+    skipped?: boolean;
+  }>;
+}
 export function createStudio(options: {
   config: any;
   persistence: StudioPersistence;
   users?: StudioUser[];
+  detailHooks?: DetailJobHooks;
 }): Promise<Studio>;

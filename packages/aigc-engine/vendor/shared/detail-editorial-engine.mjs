@@ -941,7 +941,9 @@ function resolveModuleComposition(module, hasPersonAssets, role) {
   const pose = module.shot?.pose
     ? module.shot.pose
     : hasPersonAssets
-      ? "自然松弛的站姿、倚靠或轻盈动态姿态，眼神从容不刻意摆拍"
+      ? role === "cover"
+        ? "中全身至 3/4 舒展封面构图（模特头部与五官在画面中占比充足、清晰锐利，严禁远景过小导致面部失焦或退化为平均脸），自然松弛的站姿或微侧身姿"
+        : "自然松弛的站姿、倚靠或轻盈动态姿态，眼神从容不刻意摆拍"
       : "高定立体悬垂/极简建筑台面自然陈列，光影层次分明";
   return `${shot}${angle}（${module.name}），${pose}；${module.shot?.camera_notes ? `${module.shot.camera_notes}；` : ""}保留充足负空间呼吸留白。`;
 }

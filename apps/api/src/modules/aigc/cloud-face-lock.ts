@@ -1334,3 +1334,106 @@ export function swapFacePhysical(
     };
   });
 }
+
+/**
+ * 0 Token 自动头肩预裁切：使用轻量化 YuNet 检测主脸，当原图为全身/半身照（脸高占比 < 38%）时，
+ * 按黄金头肩比例裁出高清特写并输出 JPEG q=95 4:4:4 供生图模型作 Image 1 锁脸锚点。
+ */
+export function cropHeadshotForFaceLock(
+  imageBuffer: Buffer,
+): Promise<{ buffer: Buffer; cropped: boolean }> {
+  return runExclusive(async () => {
+    try {
+      const { rgb, width, height } = await decodeImageToRgb(imageBuffer);
+      const face = await detectPrimaryFaceInternal(rgb, width, height);
+      if (!face || face.height / height >= 0.38) {
+        return { buffer: imageBuffer, cropped: false };
+      }
+      const rawLeft = Math.floor(face.x - face.width * 0.75);
+      const rawTop = Math.floor(face.y - face.height * 0.65);
+      const rawRight = Math.ceil(face.x + face.width * 1.75);
+      const rawBottom = Math.ceil(face.y + face.height * 1.95);
+
+      let left = Math.max(0, rawLeft);
+      let top = Math.max(0, rawTop);
+      let right = Math.min(width, rawRight);
+      let bottom = Math.min(height, rawBottom);
+
+      // 保证裁剪边长尽量不小于 384px（原图本身足够大时对称扩展）
+      const minSide = Math.min(384, width, height);
+      if (right - left < minSide) {
+        const cx = (left + right) / 2;
+        left = Math.max(0, Math.round(cx - minSide / 2));
+        right = Math.min(width, left + minSide);
+        left = Math.max(0, right - minSide);
+      }
+      if (bottom - top < minSide) {
+        const cy = (top + bottom) / 2;
+        top = Math.max(0, Math.round(cy - minSide / 2));
+        bottom = Math.min(height, top + minSide);
+        top = Math.max(0, bottom - minSide);
+      }
+
+      const cropW = right - left;
+      const cropH = bottom - top;
+      if (cropW < 128 || cropH < 128 || (cropW >= width * 0.92 && cropH >= height * 0.92)) {
+        return { buffer: imageBuffer, cropped: false };
+      }
+
+      const croppedBuf = await sharp(imageBuffer, { limitInputPixels: 64_000_000 })
+        .rotate()
+        .extract({ left, top, width: cropW, height: cropH })
+        .resize({ width: 1024, height: 1024, fit: "inside", withoutEnlargement: false })
+        .jpeg({ quality: 95, chromaSubsampling: "4:4:4" })
+        .toBuffer();
+      return { buffer: croppedBuf, cropped: true };
+    } catch {
+      return { buffer: imageBuffer, cropped: false };
+    }
+  });
+}
+
+/**
+ * 出图落盘前 0 Token 自动 512 维人脸一致性核验与漂移物理锁脸纠偏：
+ * - 无人脸（如背面/纯静物）或相似度 pass（>= 90 分）时直接原样放行；
+ * - 若出现轻微/明显漂移（warn/fail），自动调用物理级锁脸与 GFPGAN 高清还原，仅在分数提升时替换。
+ */
+export async function autoVerifyAndLockGeneratedFace(
+  sourceFaceBuf: Buffer,
+  generatedBuf: Buffer,
+): Promise<{
+  buffer: Buffer;
+  repaired: boolean;
+  beforeScore?: number;
+  afterScore?: number;
+  skipped?: boolean;
+}> {
+  try {
+    const check = await verifyFaceIdentity(sourceFaceBuf, generatedBuf);
+    if (!check.detected || check.status === "pass") {
+      return {
+        buffer: generatedBuf,
+        repaired: false,
+        beforeScore: check.score,
+        skipped: !check.detected,
+      };
+    }
+    const swapped = await swapFacePhysical(sourceFaceBuf, generatedBuf, { enhance: true });
+    if (swapped.afterScore > swapped.beforeScore) {
+      return {
+        buffer: swapped.buffer,
+        repaired: true,
+        beforeScore: swapped.beforeScore,
+        afterScore: swapped.afterScore,
+      };
+    }
+    return {
+      buffer: generatedBuf,
+      repaired: false,
+      beforeScore: check.score,
+      afterScore: swapped.afterScore,
+    };
+  } catch {
+    return { buffer: generatedBuf, repaired: false, skipped: true };
+  }
+}

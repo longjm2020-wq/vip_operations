@@ -28,6 +28,7 @@ import type { Actor } from "../../core.js";
 import { handleCommerceVideo, processCommerceVideo } from "./commerce-video.js";
 import { processCommerceTalkWorkflow } from "./commerce-talk-workflow.js";
 import { handleDetailCommerce } from "./detail-commerce.js";
+import { autoVerifyAndLockGeneratedFace, cropHeadshotForFaceLock } from "./cloud-face-lock.js";
 import { handleDramaStudio } from "./drama-studio.js";
 import { handleAigcKnowledgeRoutes } from "./aigc-knowledge.js";
 
@@ -102,6 +103,10 @@ export function createAigcService() {
         config,
         persistence: candidate,
         users: await permittedUsers(),
+        detailHooks: {
+          prepareFaceAnchorBuffer: cropHeadshotForFaceLock,
+          verifyAndLockGeneratedFace: autoVerifyAndLockGeneratedFace,
+        },
       });
       if (closed) {
         created.stop();
