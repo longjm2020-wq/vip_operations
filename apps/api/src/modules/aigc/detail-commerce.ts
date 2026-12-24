@@ -731,43 +731,45 @@ function buildDataCardSvg(params: {
     : inferred?.rows || [];
   const hasMatrix = matrixCols.length >= 3 && matrixRows.length >= 1;
 
-  const tableStartY = 266 + titleLines.length * 64 + subLines.length * 36;
+  const tableStartY = 276 + titleLines.length * 76 + subLines.length * 46;
   const innerW = width - (padX + 16) * 2;
   const parts: string[] = [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
     `<rect width="${width}" height="${height}" fill="${t.canvasBg}"/>`,
     `<rect x="${padX - 16}" y="56" width="${width - (padX - 16) * 2}" height="${height - 112}" rx="18" fill="${t.panelBg}" stroke="${t.panelBorder}" stroke-width="1.5"/>`,
-    `<line x1="${padX + 16}" y1="156" x2="${width - padX - 16}" y2="156" stroke="${t.divider}" stroke-width="1"/>`,
-    `<text x="${padX + 16}" y="126" font-family="${escapeXml(FONT_STACK)}" font-size="20" font-weight="500" letter-spacing="3" fill="${t.accent}">${escapeXml(badge)}</text>`,
+    `<line x1="${padX + 16}" y1="158" x2="${width - padX - 16}" y2="158" stroke="${t.divider}" stroke-width="1"/>`,
+    `<text x="${padX + 16}" y="128" font-family="${escapeXml(FONT_STACK)}" font-size="26" font-weight="500" letter-spacing="3" fill="${t.accent}">${escapeXml(badge)}</text>`,
   ];
   if (brandName) {
     parts.push(
-      `<text x="${width - padX - 16}" y="126" text-anchor="end" font-family="${escapeXml(FONT_STACK)}" font-size="22" letter-spacing="2" fill="${t.textSecondary}">${escapeXml(brandName)}</text>`,
+      `<text x="${width - padX - 16}" y="128" text-anchor="end" font-family="${escapeXml(FONT_STACK)}" font-size="28" letter-spacing="2" fill="${t.textSecondary}">${escapeXml(brandName)}</text>`,
     );
   }
-  let y = 224;
+  let y = 232;
   for (const line of titleLines) {
     parts.push(
-      `<text x="${padX + 16}" y="${y}" font-family="${escapeXml(FONT_STACK)}" font-size="50" font-weight="600" fill="${t.textPrimary}">${escapeXml(line)}</text>`,
+      `<text x="${padX + 16}" y="${y}" font-family="${escapeXml(FONT_STACK)}" font-size="60" font-weight="600" fill="${t.textPrimary}">${escapeXml(line)}</text>`,
     );
-    y += 66;
+    y += 76;
   }
   for (const line of subLines) {
     parts.push(
-      `<text x="${padX + 16}" y="${y}" font-family="${escapeXml(FONT_STACK)}" font-size="26" fill="${t.textSecondary}">${escapeXml(line)}</text>`,
+      `<text x="${padX + 16}" y="${y}" font-family="${escapeXml(FONT_STACK)}" font-size="34" fill="${t.textSecondary}">${escapeXml(line)}</text>`,
     );
-    y += 38;
+    y += 46;
   }
   parts.push(
-    `<line x1="${padX + 16}" y1="${tableStartY - 30}" x2="${width - padX - 16}" y2="${tableStartY - 30}" stroke="${t.divider}" stroke-width="1.5"/>`,
+    `<line x1="${padX + 16}" y1="${tableStartY - 28}" x2="${width - padX - 16}" y2="${tableStartY - 28}" stroke="${t.divider}" stroke-width="1.5"/>`,
   );
 
   if (hasMatrix) {
-    // 高定三线表：极浅表头底色 + 纤细水平横线 + 无厚重色块与竖线框
+    // 高定三线表：移动端清晰大字号 + 纤细水平横线
     const colCount = matrixCols.length;
     const colW = innerW / colCount;
-    const headerH = 68;
-    const rowH = Math.min(78, Math.max(58, Math.floor((height - tableStartY - 300) / Math.max(matrixRows.length, 4))));
+    const cellFontSize = colCount >= 6 ? 24 : 27;
+    const headFontSize = colCount >= 6 ? 25 : 28;
+    const headerH = 76;
+    const rowH = Math.min(84, Math.max(62, Math.floor((height - tableStartY - 320) / Math.max(matrixRows.length, 4))));
     parts.push(
       `<rect x="${padX + 16}" y="${tableStartY}" width="${innerW}" height="${headerH}" fill="${t.rowAlt}"/>`,
       `<line x1="${padX + 16}" y1="${tableStartY}" x2="${padX + 16 + innerW}" y2="${tableStartY}" stroke="${t.textPrimary}" stroke-width="1.5"/>`,
@@ -776,7 +778,7 @@ function buildDataCardSvg(params: {
     matrixCols.forEach((col, cIdx) => {
       const cx = Math.round(padX + 16 + colW * cIdx + colW / 2);
       parts.push(
-        `<text x="${cx}" y="${tableStartY + Math.round(headerH * 0.62)}" text-anchor="middle" font-family="${escapeXml(FONT_STACK)}" font-size="21" font-weight="500" letter-spacing="1" fill="${t.textPrimary}">${escapeXml(col)}</text>`,
+        `<text x="${cx}" y="${tableStartY + Math.round(headerH * 0.63)}" text-anchor="middle" font-family="${escapeXml(FONT_STACK)}" font-size="${headFontSize}" font-weight="500" letter-spacing="1" fill="${t.textPrimary}">${escapeXml(col)}</text>`,
       );
     });
     const shownRows = matrixRows.slice(0, 10);
@@ -789,27 +791,27 @@ function buildDataCardSvg(params: {
       row.slice(0, colCount).forEach((cell, cIdx) => {
         const cx = Math.round(padX + 16 + colW * cIdx + colW / 2);
         parts.push(
-          `<text x="${cx}" y="${ry + Math.round(rowH * 0.62)}" text-anchor="middle" font-family="${escapeXml(FONT_STACK)}" font-size="${cIdx === 0 ? 22 : 21}" font-weight="${cIdx === 0 ? 600 : 400}" fill="${cIdx === 0 ? t.textPrimary : t.textSecondary}">${escapeXml(String(cell ?? ""))}</text>`,
+          `<text x="${cx}" y="${ry + Math.round(rowH * 0.63)}" text-anchor="middle" font-family="${escapeXml(FONT_STACK)}" font-size="${cIdx === 0 ? Math.min(29, cellFontSize + 1) : cellFontSize}" font-weight="${cIdx === 0 ? 600 : 400}" fill="${cIdx === 0 ? t.textPrimary : t.textSecondary}">${escapeXml(String(cell ?? ""))}</text>`,
         );
       });
     });
-    let noteY = tableStartY + headerH + 46 + shownRows.length * rowH;
+    let noteY = tableStartY + headerH + 52 + shownRows.length * rowH;
     if (project.product?.material) {
       parts.push(
-        `<text x="${padX + 20}" y="${noteY}" font-family="${escapeXml(FONT_STACK)}" font-size="21" fill="${t.textPrimary}">面料成分：${escapeXml(project.product.material)}</text>`,
+        `<text x="${padX + 20}" y="${noteY}" font-family="${escapeXml(FONT_STACK)}" font-size="26" fill="${t.textPrimary}">面料成分：${escapeXml(project.product.material)}</text>`,
       );
-      noteY += 36;
+      noteY += 42;
     }
     if (hemlineDrop) {
-      const noteLines = wrapCjkText(`衣长落点参考：${hemlineDrop.description}`, 34, 2);
+      const noteLines = wrapCjkText(`衣长落点参考：${hemlineDrop.description}`, 28, 2);
       noteLines.forEach((line, idx) => {
         parts.push(
-          `<text x="${padX + 20}" y="${noteY + idx * 32}" font-family="${escapeXml(FONT_STACK)}" font-size="20" fill="${t.accent}">${escapeXml(line)}</text>`,
+          `<text x="${padX + 20}" y="${noteY + idx * 38}" font-family="${escapeXml(FONT_STACK)}" font-size="26" fill="${t.accent}">${escapeXml(line)}</text>`,
         );
       });
     }
   } else if (rows.length) {
-    const rowHeight = Math.min(82, Math.max(60, Math.floor((height - 460) / Math.max(rows.length, 4))));
+    const rowHeight = Math.min(86, Math.max(64, Math.floor((height - 470) / Math.max(rows.length, 4))));
     const labelColW = Math.round(innerW * 0.34);
     rows.slice(0, 12).forEach((row, index) => {
       const ry = tableStartY + index * rowHeight;
@@ -818,21 +820,21 @@ function buildDataCardSvg(params: {
           `<rect x="${padX + 16}" y="${ry}" width="${innerW}" height="${rowHeight}" rx="8" fill="${t.rowAlt}"/>`,
         );
       }
-      const labelTxt = wrapCjkText(row.label, 9, 1)[0] || "";
-      const valTxt = wrapCjkText(row.value, 18, 1)[0] || "";
+      const labelTxt = wrapCjkText(row.label, 8, 1)[0] || "";
+      const valTxt = wrapCjkText(row.value, 15, 1)[0] || "";
       parts.push(
-        `<text x="${padX + 44}" y="${ry + Math.round(rowHeight * 0.62)}" font-family="${escapeXml(FONT_STACK)}" font-size="25" font-weight="500" fill="${t.textSecondary}">${escapeXml(labelTxt)}</text>`,
-        `<text x="${padX + 16 + labelColW}" y="${ry + Math.round(rowHeight * 0.62)}" font-family="${escapeXml(FONT_STACK)}" font-size="26" font-weight="500" fill="${t.textPrimary}">${escapeXml(valTxt)}</text>`,
+        `<text x="${padX + 44}" y="${ry + Math.round(rowHeight * 0.63)}" font-family="${escapeXml(FONT_STACK)}" font-size="30" font-weight="500" fill="${t.textSecondary}">${escapeXml(labelTxt)}</text>`,
+        `<text x="${padX + 16 + labelColW}" y="${ry + Math.round(rowHeight * 0.63)}" font-family="${escapeXml(FONT_STACK)}" font-size="32" font-weight="500" fill="${t.textPrimary}">${escapeXml(valTxt)}</text>`,
       );
     });
   } else {
-    const bodyLines = wrapCjkText(module.content?.body || "请补充已核实的商品数据后刷新排版。", 24, 6);
-    let by = tableStartY + 24;
+    const bodyLines = wrapCjkText(module.content?.body || "请补充已核实的商品数据后刷新排版。", 20, 6);
+    let by = tableStartY + 28;
     for (const line of bodyLines) {
       parts.push(
-        `<text x="${padX + 16}" y="${by}" font-family="${escapeXml(FONT_STACK)}" font-size="26" fill="${t.textSecondary}">${escapeXml(line)}</text>`,
+        `<text x="${padX + 16}" y="${by}" font-family="${escapeXml(FONT_STACK)}" font-size="32" fill="${t.textSecondary}">${escapeXml(line)}</text>`,
       );
-      by += 44;
+      by += 50;
     }
   }
 
@@ -841,7 +843,7 @@ function buildDataCardSvg(params: {
       ? inferred.note
       : "数据来源：商品档案与实测记录 · 确定性矢量排版";
   parts.push(
-    `<text x="${padX + 16}" y="${height - 88}" font-family="${escapeXml(FONT_STACK)}" font-size="19" fill="${t.textSecondary}">${escapeXml(wrapCjkText(footerText, 40, 1)[0] || "")}</text>`,
+    `<text x="${padX + 16}" y="${height - 86}" font-family="${escapeXml(FONT_STACK)}" font-size="24" fill="${t.textSecondary}">${escapeXml(wrapCjkText(footerText, 32, 1)[0] || "")}</text>`,
     `</svg>`,
   );
   return parts.join("");
@@ -1046,9 +1048,9 @@ function buildPhotoOverlaySvg(params: {
   };
   const eyebrow = eyebrowMap[module.type] || "";
 
-  const titleLines = wrapCjkText(headline, 13, 2);
-  const subLines = wrapCjkText(subheadline, 22, 2);
-  const bodyLines = wrapCjkText(body, 25, module.type === "ending" ? 4 : 2);
+  const titleLines = wrapCjkText(headline, 11, 2);
+  const subLines = wrapCjkText(subheadline, 18, 2);
+  const bodyLines = wrapCjkText(body, 22, module.type === "ending" ? 4 : 2);
   const position = module.overlay?.position === "top" ? "top" : "bottom";
 
   // 模特大片与微距细节若无任何手动文案/角标/价格，100% 返回零遮罩透明层保留纯净摄影
@@ -1064,12 +1066,12 @@ function buildPhotoOverlaySvg(params: {
   }
 
   const blockH =
-    78 +
-    titleLines.length * 68 +
-    subLines.length * 38 +
-    bodyLines.length * 34 +
-    (badge ? 56 : 0) +
-    (price ? 54 : 0);
+    88 +
+    titleLines.length * 82 +
+    subLines.length * 48 +
+    bodyLines.length * 44 +
+    (badge ? 68 : 0) +
+    (price ? 66 : 0);
 
   const gradId = "xutiEditorialGrad";
   const parts: string[] = [
@@ -1084,54 +1086,54 @@ function buildPhotoOverlaySvg(params: {
   // 顶部极简眉标与发丝分隔线
   if ((brandName || eyebrow) && position === "bottom") {
     parts.push(
-      `<line x1="${padX}" y1="92" x2="${width - padX}" y2="92" stroke="${t.divider}" stroke-width="1"/>`,
+      `<line x1="${padX}" y1="98" x2="${width - padX}" y2="98" stroke="${t.divider}" stroke-width="1"/>`,
     );
     if (brandName) {
       parts.push(
-        `<text x="${padX}" y="74" font-family="${escapeXml(FONT_STACK)}" font-size="22" font-weight="500" letter-spacing="4" fill="${t.textPrimary}">${escapeXml(brandName)}</text>`,
+        `<text x="${padX}" y="76" font-family="${escapeXml(FONT_STACK)}" font-size="30" font-weight="500" letter-spacing="4" fill="${t.textPrimary}">${escapeXml(brandName)}</text>`,
       );
     }
     if (eyebrow) {
       parts.push(
-        `<text x="${width - padX}" y="74" text-anchor="end" font-family="${escapeXml(FONT_STACK)}" font-size="18" letter-spacing="3" fill="${t.accent}">${escapeXml(eyebrow)}</text>`,
+        `<text x="${width - padX}" y="76" text-anchor="end" font-family="${escapeXml(FONT_STACK)}" font-size="26" letter-spacing="2" fill="${t.accent}">${escapeXml(eyebrow)}</text>`,
       );
     }
   }
 
-  const bandH = Math.min(Math.round(height * 0.46), Math.max(250, blockH + 132));
+  const bandH = Math.min(Math.round(height * 0.52), Math.max(280, blockH + 140));
   const bandY = position === "top" ? 0 : height - bandH;
   parts.push(`<rect x="0" y="${bandY}" width="${width}" height="${bandH}" fill="url(#${gradId})"/>`);
 
-  let y = position === "top" ? 84 : height - blockH - 26;
+  let y = position === "top" ? 92 : height - blockH - 26;
   if (badge) {
-    const bw = Math.max(112, Array.from(badge).length * 24 + 38);
+    const bw = Math.max(136, Array.from(badge).length * 32 + 44);
     parts.push(
-      `<rect x="${padX}" y="${y - 34}" width="${bw}" height="40" rx="4" fill="${t.accent}"/>`,
-      `<text x="${padX + 19}" y="${y - 7}" font-family="${escapeXml(FONT_STACK)}" font-size="20" font-weight="500" letter-spacing="2" fill="${t.accentText}">${escapeXml(badge)}</text>`,
+      `<rect x="${padX}" y="${y - 40}" width="${bw}" height="48" rx="6" fill="${t.accent}"/>`,
+      `<text x="${padX + 22}" y="${y - 7}" font-family="${escapeXml(FONT_STACK)}" font-size="28" font-weight="500" letter-spacing="2" fill="${t.accentText}">${escapeXml(badge)}</text>`,
     );
-    y += 52;
+    y += 66;
   }
   for (const line of titleLines) {
     parts.push(
-      `<text x="${padX}" y="${y + 20}" font-family="${escapeXml(FONT_STACK)}" font-size="54" font-weight="600" letter-spacing="1" fill="${titleStyle.color}">${escapeXml(line)}</text>`,
+      `<text x="${padX}" y="${y + 24}" font-family="${escapeXml(FONT_STACK)}" font-size="64" font-weight="600" letter-spacing="1" fill="${titleStyle.color}">${escapeXml(line)}</text>`,
     );
-    y += 70;
+    y += 82;
   }
   for (const line of subLines) {
     parts.push(
-      `<text x="${padX}" y="${y + 10}" font-family="${escapeXml(FONT_STACK)}" font-size="27" font-weight="400" letter-spacing="1" fill="${subStyle.color}">${escapeXml(line)}</text>`,
+      `<text x="${padX}" y="${y + 12}" font-family="${escapeXml(FONT_STACK)}" font-size="36" font-weight="400" letter-spacing="1" fill="${subStyle.color}">${escapeXml(line)}</text>`,
     );
-    y += 38;
+    y += 48;
   }
   for (const line of bodyLines) {
     parts.push(
-      `<text x="${padX}" y="${y + 8}" font-family="${escapeXml(FONT_STACK)}" font-size="24" fill="${subStyle.color}">${escapeXml(line)}</text>`,
+      `<text x="${padX}" y="${y + 10}" font-family="${escapeXml(FONT_STACK)}" font-size="32" fill="${subStyle.color}">${escapeXml(line)}</text>`,
     );
-    y += 34;
+    y += 44;
   }
   if (price) {
     parts.push(
-      `<text x="${padX}" y="${y + 26}" font-family="${escapeXml(FONT_STACK)}" font-size="42" font-weight="600" fill="${accentStyle.color}">${escapeXml(price)}</text>`,
+      `<text x="${padX}" y="${y + 30}" font-family="${escapeXml(FONT_STACK)}" font-size="52" font-weight="600" fill="${accentStyle.color}">${escapeXml(price)}</text>`,
     );
   }
   parts.push(`</svg>`);
@@ -1425,7 +1427,8 @@ function buildCustomElementsOverlaySvg(params: {
     const pxX = Math.round((Number(el.x || 0) / 100) * width);
     const pxY = Math.round((Number(el.y || 0) / 100) * height);
     const pxW = Math.max(40, Math.round((Number(el.width ?? (el.kind === "badge" ? 28 : 80)) / 100) * width));
-    const fontSize = Math.max(12, Math.round(Number(el.fontSize || 32) * scale));
+    const minReadablePx = width >= 1000 ? 24 : 20;
+    const fontSize = Math.max(minReadablePx, Math.round(Number(el.fontSize || 34) * scale));
     const fontWeight = el.fontWeight || (el.role === "headline" ? "600" : "500");
     const fontStack = el.fontFamily === "serif" ? OVERLAY_FONT_STACKS.serif : OVERLAY_FONT_STACKS.sans;
     const letterSpacing = Number.isFinite(Number(el.letterSpacing)) ? Math.round(Number(el.letterSpacing) * scale) : 0;
@@ -2992,7 +2995,7 @@ export async function handleDetailCommerce(
     const systemPrompt = [
       "你是顶尖电商服装详情页创意总监与品牌视觉文案专家。",
       "请结合商品真实资料、当前模块列表与公司知识库规范，输出整套高转化且严禁违反广告法极限词（严禁最/第一/顶级/100%绝对化表述）的详情页增强策划。",
-      '严格输出合法 JSON：{"summary":"一句话策划亮点","brandTone":"品牌视觉调性(<=80字)","brandIntro":"品牌简介(<=200字)","sellingPoints":["核心卖点1","卖点2"],"recommendedTheme":"morandi_orient|editorial_light|editorial_dark|minimal_luxury|promo_bold","visualGuideline":"用于AI底图生成的统一光影构图配色守则(<=500字，严禁抄录保密笔记原文)","moduleUpdates":[{"moduleId":"对应模块ID","headline":"主标题(<=22字)","subheadline":"副标题(<=40字)","body":"正文卖点(<=140字)","badgeText":"角标(<=10字，可空)"}]}。',
+      '严格输出合法 JSON：{"summary":"一句话策划亮点","brandTone":"品牌视觉调性(<=80字)","brandIntro":"品牌简介(<=200字)","sellingPoints":["核心卖点短句1(<=14字)","卖点短句2(<=14字)"],"recommendedTheme":"morandi_orient|editorial_light|editorial_dark|minimal_luxury|promo_bold","visualGuideline":"用于AI底图生成的统一光影构图配色守则(<=500字，严禁抄录保密笔记原文)","moduleUpdates":[{"moduleId":"对应模块ID","headline":"主标题(<=12字)","subheadline":"副标题(<=18字)","body":"正文卖点(<=36字)","badgeText":"角标(<=6字，可空)"}]}。',
       kb.promptBlock ? `\n${kb.promptBlock}` : "",
     ]
       .filter(Boolean)
@@ -3778,7 +3781,7 @@ export async function handleDetailCommerce(
   "shortTitle": "高定画册短标题，不超过 10 个字，禁止【】或促销词",
   "primaryColor": "直观主色调，如 莫兰迪藕灰 / 象牙白",
   "materialHint": "肉眼可见的材质肌理或质感描述，若无法确定百分比请不要写百分比",
-  "sellingPoints": ["3~4 条克制真实、符合广告法的视觉亮点"],
+  "sellingPoints": ["3~4 条克制真实、符合广告法的短句视觉亮点，每条严格不超过 14 字（如：拉贡皮毛一体 · 细腻垂坠保暖）"],
   "designDetails": [{"name":"领型或结构","value":"具体可见特征"}],
   "slotSuggestions": [{"index": 0, "slot": "front | back | side | detail"}]
 }`,

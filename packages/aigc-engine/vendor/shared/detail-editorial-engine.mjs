@@ -358,10 +358,18 @@ export function distillEditorialCopy(project) {
     .filter(Boolean)
     .slice(0, 2)
     .join(" · ");
-  const shortSubtitle = [materialClean, toneFirst]
+  const firstSellingClause = (Array.isArray(product.sellingPoints) ? product.sellingPoints : [])
+    .map((s) =>
+      String(s || "")
+        .split(/[，,。；;！!\n]+/)
+        .map((part) => part.trim())
+        .filter(Boolean)[0] || "",
+    )
+    .find(Boolean) || "";
+  const shortSubtitleRaw = [materialClean, toneFirst]
     .filter(Boolean)
-    .join(" · ")
-    .slice(0, 18);
+    .join(" · ");
+  const shortSubtitle = (shortSubtitleRaw || firstSellingClause).slice(0, 18);
 
   return {
     shortTitle: shortTitle || "新品画册",
@@ -849,7 +857,7 @@ function resolveModuleTypographySpec(module, project, sizeChart, hemlineDrop, ro
     if (sizeChart) {
       return `文案语言：${copyLang}。极简大牌建筑感规格页（Lemaire / COS 风格），宣纸暖灰纯色底色，四周留白 ≥ 45%，严禁拼贴真人模特照或装饰花边。顶部纤细衬线/无衬线主标题「${module.content?.headline || "SIZE & FABRIC"}」，下方极简三线表（仅极细水平分隔线，无厚重色块表头与竖线框）：\n${sizeChart.markdownTable}\n${[matLine, fitLine, sizeChart.note].filter(Boolean).join(" | ")}`;
     }
-    return `文案语言：${copyLang}。极简纯色留白规格卡（四周留白 ≥ 45%，思源黑体/思源宋体风格，最小字号 ≥ 16px，仅极细横线分隔）：标题「${module.content?.headline || module.name}」；${[matLine, fitLine, module.content?.body].filter(Boolean).join("；")}。`;
+    return `文案语言：${copyLang}。极简纯色留白规格卡（四周留白 ≥ 40%，思源黑体/思源宋体风格，移动端高可读大字号，参数字不放大也能清晰扫读，仅极细横线分隔）：标题「${module.content?.headline || module.name}」；${[matLine, fitLine, module.content?.body].filter(Boolean).join("；")}。`;
   }
 
   const headline = module.content?.headline || "";
@@ -865,7 +873,7 @@ function resolveModuleTypographySpec(module, project, sizeChart, hemlineDrop, ro
   }
 
   const contrastRule =
-    "文字配色高对比铁律：文字优先排布在干净留白区，且字色必须与所在局部背景及服装形成鲜明高对比（WCAG ≥ 4.5:1）——浅色留白底用深炭/墨黑字，深色暗调底用纯净象牙白/浅米白字，严禁深字压深衣或浅字压亮墙融色看不清。";
+    "文字配色高对比与移动端大字阶铁律：文字优先排布在干净留白区，字色必须与所在局部背景及服装形成鲜明高对比（WCAG ≥ 4.5:1）——浅色留白底用深炭/墨黑字，深色暗调底用纯净象牙白/浅米白字，严禁融色看不清；主标题醒目大气（约占画宽 55%–75%），副标题约为主标题 55%–60% 大小，确保手机 375px 屏宽下无需放大即可轻松扫读，严禁米粒级极细小字或密集文字墙，单屏不超过 2 个文字层级。";
 
   if (role === "macro_still") {
     const label = headline && headline !== module.autoContent?.headline
@@ -874,7 +882,7 @@ function resolveModuleTypographySpec(module, project, sizeChart, hemlineDrop, ro
         ? (module.name || "工艺溯源")
         : "";
     return label
-      ? `极简留白静物微距页（留白 ≥ 45%），仅允许在角落放置 1 句 ≤ 10 字的极细标注「${label}」（思源宋体/细黑，最小字号 ≥ 16px），严禁长段文字墙或贴纸角标。${contrastRule}`
+      ? `极简留白静物微距页（留白 ≥ 45%），仅允许在角落放置 1 句 ≤ 10 字的清晰标注「${label}」（思源宋体/细黑，手机端清晰大字号），严禁长段文字墙或贴纸角标。${contrastRule}`
       : "100% 纯净织物与工艺微距摄影，无文字、无标签、无边框，依靠光影与纤维肌理说话。";
   }
 
@@ -887,7 +895,7 @@ function resolveModuleTypographySpec(module, project, sizeChart, hemlineDrop, ro
       subheadline && subheadline !== module.autoContent?.subheadline
         ? subheadline
         : distilled.shortSubtitle;
-    return `文案语言：${copyLang}。极简高定杂志封面排版（负空间留白 ≥ 45%，思源宋体/思源细黑，最小字号 ≥ 16px）：仅允许克制品牌名「${brand.name || ""}」、短标题「${coverTitle}」${coverSub ? `与 1 行极细副标题「${coverSub}」` : ""}；严禁堆砌卖点清单、促销角标、价格签或把长搜索标题印在画面上。${contrastRule}`;
+    return `文案语言：${copyLang}。极简高定杂志封面排版（负空间留白 ≥ 45%，思源宋体/思源细黑，移动端高可读大字阶）：仅允许克制品牌名「${brand.name || ""}」、大号短标题「${coverTitle}」${coverSub ? `与 1 行清晰副标题「${coverSub}」` : ""}；严禁堆砌卖点清单、促销角标、价格签或把长搜索标题印在画面上。${contrastRule}`;
   }
 
   if (role === "ending") {
@@ -899,7 +907,7 @@ function resolveModuleTypographySpec(module, project, sizeChart, hemlineDrop, ro
     return `文案语言：${copyLang}。高定画册封底（宣纸暖灰纯底色，负空间留白 ≥ 60%），居中克制排布：${pieces.join(" · ") || "品牌落版"}。严禁繁复花纹与信息堆砌。${contrastRule}`;
   }
 
-  return `文案语言：${copyLang}。极简画册排版（留白 ≥ 40%，思源宋体/思源黑体，最小字号 ≥ 16px）：${headline ? `短标题「${headline.slice(0, 14)}」` : "以纯画面为主，仅留极细 LOOKBOOK 眉标"}。严禁压脸或文字堆叠。${contrastRule}`;
+  return `文案语言：${copyLang}。极简画册排版（留白 ≥ 40%，思源宋体/思源黑体，移动端清晰大字号）：${headline ? `短标题「${headline.slice(0, 12)}」` : "以纯画面为主，仅留极细 LOOKBOOK 眉标"}。严禁压脸或文字堆叠。${contrastRule}`;
 }
 
 /** 构造模块的标准构图与机位动作描述 */

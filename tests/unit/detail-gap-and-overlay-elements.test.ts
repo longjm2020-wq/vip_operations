@@ -519,26 +519,38 @@ describe("详情页屏间自定义间距与可视化元素编辑", () => {
     expect(elZ).toBeGreaterThan(patchZ);
   });
 
-  it("fitElementBoxForText 在单行文本撞到右边界仍超宽时温和微缩字号防折行", () => {
-    const edgeEl = {
-      id: "det-edge",
+  it("fitElementBoxForText 对超边界短标题温和微缩且硬锁 ≥ 26px，超长文案优先折行不缩字", () => {
+    const shortTitleEl = {
+      id: "det-edge-short",
       kind: "text" as const,
       source: "detected" as const,
-      text: "拉贡皮毛一体 × 绵羊皮革拼接 · 序缇冬日新作",
-      origText: "拉贡皮毛一体 × 绵羊皮革拼接 · 序缇冬日新作",
-      x: 4,
+      text: "拉贡皮毛一体秋冬高定款",
+      origText: "拉贡皮毛一体秋冬高定款",
+      x: 40,
       y: 35,
-      width: 90,
+      width: 54,
       height: 4,
       fontSize: 64,
       align: "left" as const,
       letterSpacing: 0,
     };
-    const fitted = fitElementBoxForText(edgeEl, edgeEl.text);
-    expect(fitted.x + fitted.width).toBeLessThanOrEqual(98.01);
-    expect(fitted.fontSize).toBeDefined();
-    expect(fitted.fontSize!).toBeLessThan(64);
-    expect(fitted.fontSize!).toBeGreaterThanOrEqual(12);
+    const fittedShort = fitElementBoxForText(shortTitleEl, shortTitleEl.text);
+    expect(fittedShort.x + fittedShort.width).toBeLessThanOrEqual(98.01);
+    expect(fittedShort.fontSize).toBeDefined();
+    expect(fittedShort.fontSize!).toBeLessThan(64);
+    expect(fittedShort.fontSize!).toBeGreaterThanOrEqual(26);
+
+    const longEdgeEl = {
+      ...shortTitleEl,
+      id: "det-edge-long",
+      text: "拉贡皮毛一体 × 绵羊皮革拼接 · 序缇冬日新作",
+      origText: "拉贡皮毛一体 × 绵羊皮革拼接 · 序缇冬日新作",
+      x: 4,
+      width: 90,
+    };
+    const fittedLong = fitElementBoxForText(longEdgeEl, longEdgeEl.text);
+    expect(fittedLong.x + fittedLong.width).toBeLessThanOrEqual(98.01);
+    expect(fittedLong.fontSize).toBeUndefined();
   });
 
   it("已引入思源宋体 Web 字体、单行紧贴框高字号不缩水且保留 elementsVersion", async () => {
@@ -1132,5 +1144,92 @@ describe("详情页屏间自定义间距与可视化元素编辑", () => {
     expect(leftStats!.meanLuma).toBeGreaterThan(200);
     expect(rightStats!.meanLuma).toBeLessThan(60);
     expect(splitStats!.p85Luma - splitStats!.p15Luma).toBeGreaterThan(150);
+  });
+
+  it("buildDefaultOverlayElements 满足移动端高可读字阶并在长文案下按真实行数顺移无重叠", () => {
+    const project = {
+      brand: { name: "XUTI 序缇" },
+      product: { name: "拉贡皮毛一体外套" },
+      assets: { brand: [] },
+    };
+    const heroEls = buildDefaultOverlayElements(
+      {
+        id: "DP-01",
+        type: "hero",
+        content: {
+          headline: "拉贡皮毛一体温润东方韵味大衣",
+          subheadline: "绵羊皮拼接 · 低饱和葡萄紫显白",
+          body: "天然厚实毛绒细腻垂坠保暖",
+        },
+        overlay: { badgeText: "秋冬高定", priceText: "¥2,980" },
+      },
+      project,
+      "morandi_orient",
+    );
+    const byRole = (els: typeof heroEls, role: string) => els.find((e) => e.role === role);
+    expect(byRole(heroEls, "headline")!.fontSize).toBeGreaterThanOrEqual(60);
+    expect(byRole(heroEls, "subheadline")!.fontSize).toBeGreaterThanOrEqual(34);
+    expect(byRole(heroEls, "body")!.fontSize).toBeGreaterThanOrEqual(30);
+    expect(byRole(heroEls, "badge")!.fontSize).toBeGreaterThanOrEqual(28);
+    expect(byRole(heroEls, "price")!.y).toBeGreaterThan(byRole(heroEls, "body")!.y);
+    expect(byRole(heroEls, "body")!.y).toBeGreaterThan(byRole(heroEls, "subheadline")!.y);
+    expect(byRole(heroEls, "subheadline")!.y).toBeGreaterThan(byRole(heroEls, "divider")!.y);
+    expect(byRole(heroEls, "divider")!.y).toBeGreaterThan(byRole(heroEls, "headline")!.y);
+
+    const stdEls = buildDefaultOverlayElements(
+      {
+        id: "DP-06A",
+        type: "model",
+        content: {
+          headline: "柔光微侧邂逅温润东方韵味",
+          subheadline: "侧身回眸视角展现肩背线条",
+          body: "柔和侧光突出立体剪裁与皮毛细腻光泽",
+        },
+        overlay: { badgeText: "实拍精修" },
+      },
+      project,
+      "morandi_orient",
+    );
+    expect(byRole(stdEls, "headline")!.fontSize).toBeGreaterThanOrEqual(60);
+    expect(byRole(stdEls, "subheadline")!.fontSize).toBeGreaterThanOrEqual(34);
+    expect(byRole(stdEls, "body")!.fontSize).toBeGreaterThanOrEqual(30);
+    expect(byRole(stdEls, "badge")!.fontSize).toBeGreaterThanOrEqual(28);
+    expect(byRole(stdEls, "body")!.y).toBeGreaterThan(byRole(stdEls, "subheadline")!.y);
+    expect(byRole(stdEls, "subheadline")!.y).toBeGreaterThan(byRole(stdEls, "divider")!.y);
+    expect(byRole(stdEls, "divider")!.y).toBeGreaterThan(byRole(stdEls, "headline")!.y);
+    expect(byRole(stdEls, "headline")!.y).toBeGreaterThan(byRole(stdEls, "badge")!.y);
+  });
+
+  it("fitElementBoxForText 硬锁移动端最小字号 ≥ 26px，长文案优先折行不缩成米粒字", () => {
+    const shortTitle = {
+      id: "t-short",
+      kind: "text" as const,
+      role: "headline" as const,
+      text: "秋冬高定外套",
+      x: 50,
+      y: 20,
+      width: 44,
+      fontSize: 30,
+      align: "right" as const,
+    };
+    const fittedShort = fitElementBoxForText(shortTitle, "秋冬高定拉贡皮毛一体外套新品");
+    expect(fittedShort.fontSize === undefined || fittedShort.fontSize >= 26).toBe(true);
+
+    const longBody = {
+      id: "t-long",
+      kind: "text" as const,
+      role: "body" as const,
+      text: "短句",
+      x: 6,
+      y: 60,
+      width: 60,
+      fontSize: 32,
+      align: "left" as const,
+    };
+    const fittedLong = fitElementBoxForText(
+      longBody,
+      "拉贡皮毛一体羊毛皮，毛绒细腻厚实，兼具自然垂坠与保暖体验",
+    );
+    expect(fittedLong.fontSize).toBeUndefined();
   });
 });

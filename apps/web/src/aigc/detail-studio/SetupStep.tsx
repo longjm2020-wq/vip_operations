@@ -882,7 +882,7 @@ export const SetupStep = memo(function SetupStep(props: SetupStepProps) {
             <Form.Item label="核心卖点（每行一条）">
               <Input.TextArea
                 rows={3}
-                placeholder="输入经核实的材质、工艺、版型亮点"
+                placeholder="建议每条 8～14 字短句，例如：拉贡皮毛一体 · 细腻垂坠保暖"
                 value={(draft.product?.sellingPoints || []).join("\n")}
                 onChange={(e) =>
                   patch({
@@ -893,6 +893,58 @@ export const SetupStep = memo(function SetupStep(props: SetupStepProps) {
                   })
                 }
               />
+              {(() => {
+                const rawLines: string[] = Array.isArray(draft.product?.sellingPoints)
+                  ? draft.product.sellingPoints
+                  : [];
+                const longItems = rawLines
+                  .map((line, idx) => ({ idx: idx + 1, len: Array.from(String(line || "").trim()).length }))
+                  .filter((item) => item.len > 16);
+                if (!longItems.length) return null;
+                const condenseLine = (line: string) => {
+                  const trimmed = String(line || "").trim();
+                  if (Array.from(trimmed).length <= 16) return trimmed;
+                  const clauses = trimmed
+                    .split(/[，,、；;。！!]+/)
+                    .map((s) => s.trim())
+                    .filter(Boolean);
+                  const picked = clauses.length >= 2 ? `${clauses[0]} · ${clauses[1]}` : clauses[0] || trimmed;
+                  return Array.from(picked).slice(0, 16).join("");
+                };
+                return (
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 8,
+                      marginTop: 6,
+                      fontSize: 12,
+                      color: "var(--app-text-warning, #f59e0b)",
+                    }}
+                  >
+                    <span>
+                      第 {longItems.map((i) => i.idx).join("、")} 条超过 16 字（建议 8～14 字，移动端单行更易扫读）
+                    </span>
+                    <Button
+                      size="small"
+                      type="link"
+                      style={{ padding: 0, height: "auto", flexShrink: 0 }}
+                      onClick={() => {
+                        patch({
+                          product: {
+                            ...draft.product,
+                            sellingPoints: rawLines.map(condenseLine),
+                          },
+                        });
+                        onSuccess("已精炼为移动端短句，可继续手动微调");
+                      }}
+                    >
+                      精炼为短句
+                    </Button>
+                  </div>
+                );
+              })()}
             </Form.Item>
 
             {(draft.linkedLibraries?.knowledgeNotes?.length > 0 || draft.brand?.name) && (

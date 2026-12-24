@@ -48,6 +48,29 @@ export interface DetailOverlayElement {
 
 export const OVERLAY_ELEMENTS_SCHEMA_VERSION: number;
 
+export const MOBILE_READABLE_TYPOGRAPHY: {
+  minFontSize: number;
+  minBodyFontSize: number;
+  headline: number;
+  coverHeadline: number;
+  subheadline: number;
+  coverSubheadline: number;
+  body: number;
+  coverBody: number;
+  badge: number;
+  eyebrow: number;
+  brand: number;
+  price: number;
+};
+
+export function estimateTextBlockHeightPct(
+  text: string,
+  widthPct: number,
+  fontSize: number,
+  letterSpacing?: number,
+  canvasHeight?: number,
+): number;
+
 export const OVERLAY_FONT_STACKS: Record<DetailOverlayFontFamily, string>;
 
 export function measureCjkTextUnits(line: string): number;

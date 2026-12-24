@@ -150,6 +150,10 @@ function moduleScope(mod: Item): "detail" | "main" | "parse" {
   return "detail";
 }
 
+function sanitizeDownloadSlug(raw: string, fallback: string) {
+  return raw.replace(/[^\w\u4e00-\u9fff-]+/g, "_").slice(0, 32) || fallback;
+}
+
 export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
   const {
     draft,
@@ -651,9 +655,6 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
     window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
     onSuccess("已下载《高定策划与独立提示词.md》工作包");
   };
-
-  const sanitizeDownloadSlug = (raw: string, fallback: string) =>
-    raw.replace(/[^\w\u4e00-\u9fff-]+/g, "_").slice(0, 32) || fallback;
 
   const handleDownloadSinglePsd = async () => {
     if (!selectedModule || downloadingKind !== null) return;

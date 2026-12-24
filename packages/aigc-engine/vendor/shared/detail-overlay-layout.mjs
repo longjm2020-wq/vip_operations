@@ -99,7 +99,50 @@ function isMainModule(mod) {
 }
 
 /**
- * 根据模块现有内容与项目品牌信息，生成高定杂志级、100% 独立透明分层的默认矢量元素列表。
+ * 移动端（375pt 逻辑屏宽）高可读字阶常量（基于 1200px 标准画布，缩放系数 ≈ 0.3125）。
+ */
+export const MOBILE_READABLE_TYPOGRAPHY = {
+  minFontSize: 26,
+  minBodyFontSize: 32,
+  headline: 64,
+  coverHeadline: 62,
+  subheadline: 36,
+  coverSubheadline: 34,
+  body: 32,
+  coverBody: 30,
+  badge: 30,
+  eyebrow: 26,
+  brand: 32,
+  price: 52,
+};
+
+/**
+ * 根据文案长度、框宽、字号与字距估算文本块在画布中的真实百分比高度，防止大字号折行后重叠。
+ */
+export function estimateTextBlockHeightPct(
+  text,
+  widthPct,
+  fontSize,
+  letterSpacing = 0,
+  canvasHeight = 1600,
+) {
+  const safeW = Math.max(8, Number(widthPct) || 50);
+  const safeFont = Math.max(16, Number(fontSize) || 32);
+  const boxPxW = (safeW / 100) * 1200;
+  const effCharW = Math.max(1, safeFont + Math.max(0, Number(letterSpacing) || 0));
+  const unitsPerLine = Math.max(2, (boxPxW / effCharW) * 0.96);
+  const rawLines = String(text || "").split(/\r?\n/);
+  let lineCount = 0;
+  for (const rawLine of rawLines) {
+    const units = measureCjkTextUnits(rawLine);
+    lineCount += Math.max(1, Math.ceil(Math.max(0.1, units) / unitsPerLine));
+  }
+  const pxH = lineCount * safeFont * 1.38;
+  return Math.round(((pxH / Math.max(800, Number(canvasHeight) || 1600)) * 100) * 10) / 10;
+}
+
+/**
+ * 根据模块现有内容与项目品牌信息，生成高定杂志级、移动端高可读且防重叠的默认矢量元素列表。
  * 所有元素均标记 `source: "layered"` 且不带 `origBox`，拖动/改字/删隐零损底图。
  */
 export function buildDefaultOverlayElements(mod, project, themeOverride) {
@@ -107,6 +150,7 @@ export function buildDefaultOverlayElements(mod, project, themeOverride) {
   const themeKey = themeOverride || mod.overlay?.theme || "morandi_orient";
   const t = DETAIL_OVERLAY_THEME_TOKENS[themeKey] || DETAIL_OVERLAY_THEME_TOKENS.morandi_orient;
   const defaultFontFamily = themeKey === "promo_bold" ? "sans" : "serif";
+  const typo = MOBILE_READABLE_TYPOGRAPHY;
   const elements = [];
   const logoAllowed = isMainModule(mod) || mod.id === "DP-01" || mod.id === "DP-07";
   const brandAssetId = logoAllowed ? project?.assets?.brand?.[0] : undefined;
@@ -133,7 +177,7 @@ export function buildDefaultOverlayElements(mod, project, themeOverride) {
       x: 5.5,
       y: 4.5,
       width: 18,
-      fontSize: 22,
+      fontSize: typo.eyebrow,
       fontWeight: "500",
       align: "left",
       letterSpacing: 0,
@@ -149,8 +193,8 @@ export function buildDefaultOverlayElements(mod, project, themeOverride) {
       text: brandName,
       x: 5.5,
       y: 4.5,
-      width: 36,
-      fontSize: 26,
+      width: 40,
+      fontSize: typo.brand,
       fontWeight: "500",
       fontFamily: defaultFontFamily,
       color: t.textPrimary,
@@ -160,7 +204,7 @@ export function buildDefaultOverlayElements(mod, project, themeOverride) {
     });
   }
 
-  // 封面首屏未显式指定靠底时，采用右侧杂志留白区构图（LOGO 左上 + 标题/细线/副标右上）
+  // 封面首屏未显式指定靠底时，采用右侧杂志留白区构图（按真实折行数动态顺移避免重叠）
   if (mod.type === "hero" && mod.overlay?.position !== "bottom") {
     let curY = 12;
     if (badge) {
@@ -171,10 +215,10 @@ export function buildDefaultOverlayElements(mod, project, themeOverride) {
         source: "layered",
         label: "角标",
         text: badge,
-        x: 64,
-        y: curY,
-        width: 30,
-        fontSize: 20,
+        x: 58,
+        y: Math.round(curY * 10) / 10,
+        width: 36,
+        fontSize: typo.badge,
         fontWeight: "500",
         fontFamily: "sans",
         color: t.accentText,
@@ -183,9 +227,11 @@ export function buildDefaultOverlayElements(mod, project, themeOverride) {
         letterSpacing: 2,
         visible: true,
       });
-      curY += 5.2;
+      curY += Math.max(4.4, estimateTextBlockHeightPct(badge, 36, typo.badge, 2) * 1.15) + 1.4;
     }
     if (headline) {
+      const headW = 60;
+      const headX = 34;
       elements.push({
         id: "headline",
         kind: "text",
@@ -193,10 +239,10 @@ export function buildDefaultOverlayElements(mod, project, themeOverride) {
         source: "layered",
         label: "主标题",
         text: headline,
-        x: 42,
-        y: curY,
-        width: 52,
-        fontSize: 48,
+        x: headX,
+        y: Math.round(curY * 10) / 10,
+        width: headW,
+        fontSize: typo.coverHeadline,
         fontWeight: "600",
         fontFamily: defaultFontFamily,
         color: t.textPrimary,
@@ -204,24 +250,25 @@ export function buildDefaultOverlayElements(mod, project, themeOverride) {
         letterSpacing: 1,
         visible: true,
       });
-      curY += headline.length > 10 || headline.includes("\n") ? 10.5 : 5.6;
+      curY += estimateTextBlockHeightPct(headline, headW, typo.coverHeadline, 1) + 1.6;
       elements.push({
         id: "divider-hero",
         kind: "divider",
         role: "divider",
         source: "layered",
         label: "装饰细线",
-        x: 80,
+        x: 78,
         y: Math.round(curY * 10) / 10,
-        width: 14,
+        width: 16,
         height: 0.25,
         color: t.divider,
         align: "right",
         visible: true,
       });
-      curY += 2.2;
+      curY += 2.0;
     }
     if (subheadline) {
+      const subW = 60;
       elements.push({
         id: "subheadline",
         kind: "text",
@@ -229,10 +276,10 @@ export function buildDefaultOverlayElements(mod, project, themeOverride) {
         source: "layered",
         label: "副标题",
         text: subheadline,
-        x: 42,
+        x: 34,
         y: Math.round(curY * 10) / 10,
-        width: 52,
-        fontSize: 24,
+        width: subW,
+        fontSize: typo.coverSubheadline,
         fontWeight: "400",
         fontFamily: defaultFontFamily,
         color: t.textSecondary,
@@ -240,9 +287,10 @@ export function buildDefaultOverlayElements(mod, project, themeOverride) {
         letterSpacing: 1,
         visible: true,
       });
-      curY += 4.2;
+      curY += estimateTextBlockHeightPct(subheadline, subW, typo.coverSubheadline, 1) + 1.4;
     }
     if (body) {
+      const bodyW = 58;
       elements.push({
         id: "body",
         kind: "text",
@@ -250,10 +298,10 @@ export function buildDefaultOverlayElements(mod, project, themeOverride) {
         source: "layered",
         label: "正文",
         text: body,
-        x: 44,
+        x: 36,
         y: Math.round(curY * 10) / 10,
-        width: 50,
-        fontSize: 22,
+        width: bodyW,
+        fontSize: typo.coverBody,
         fontWeight: "400",
         fontFamily: defaultFontFamily,
         color: t.textSecondary,
@@ -261,7 +309,7 @@ export function buildDefaultOverlayElements(mod, project, themeOverride) {
         letterSpacing: 0,
         visible: true,
       });
-      curY += 5.0;
+      curY += estimateTextBlockHeightPct(body, bodyW, typo.coverBody, 0) + 1.5;
     }
     if (price) {
       elements.push({
@@ -271,10 +319,10 @@ export function buildDefaultOverlayElements(mod, project, themeOverride) {
         source: "layered",
         label: "价格",
         text: price,
-        x: 54,
+        x: 48,
         y: Math.round(curY * 10) / 10,
-        width: 40,
-        fontSize: 40,
+        width: 46,
+        fontSize: typo.price,
         fontWeight: "600",
         fontFamily: defaultFontFamily,
         color: t.accent,
@@ -294,15 +342,15 @@ export function buildDefaultOverlayElements(mod, project, themeOverride) {
       source: "layered",
       label: "眉标",
       text: eyebrow,
-      x: 52,
+      x: 48,
       y: 4.5,
-      width: 42.5,
-      fontSize: 18,
+      width: 46.5,
+      fontSize: typo.eyebrow,
       fontWeight: "400",
       fontFamily: "sans",
       color: t.accent,
       align: "right",
-      letterSpacing: 3,
+      letterSpacing: 2,
       visible: true,
     });
   }
@@ -316,15 +364,15 @@ export function buildDefaultOverlayElements(mod, project, themeOverride) {
       source: "layered",
       label: "角标",
       text: badge,
-      width: 28,
-      fontSize: 20,
+      width: 34,
+      fontSize: typo.badge,
       fontWeight: "500",
       fontFamily: "sans",
       color: t.accentText,
       bgColor: t.accent,
       align: "center",
       letterSpacing: 2,
-      estHeight: 4.5,
+      estHeight: Math.max(4.6, estimateTextBlockHeightPct(badge, 34, typo.badge, 2) * 1.15),
     });
   }
   if (headline) {
@@ -335,14 +383,14 @@ export function buildDefaultOverlayElements(mod, project, themeOverride) {
       source: "layered",
       label: "主标题",
       text: headline,
-      width: 84,
-      fontSize: 50,
+      width: 88,
+      fontSize: typo.headline,
       fontWeight: "600",
       fontFamily: defaultFontFamily,
       color: t.textPrimary,
       align: "left",
       letterSpacing: 1,
-      estHeight: headline.length > 12 || headline.includes("\n") ? 9.5 : 5.5,
+      estHeight: estimateTextBlockHeightPct(headline, 88, typo.headline, 1),
     });
     stack.push({
       id: `divider-${mod.id || "sec"}`,
@@ -350,11 +398,11 @@ export function buildDefaultOverlayElements(mod, project, themeOverride) {
       role: "divider",
       source: "layered",
       label: "装饰细线",
-      width: 14,
+      width: 16,
       height: 0.25,
       color: t.divider,
       align: "left",
-      estHeight: 1.6,
+      estHeight: 1.5,
     });
   }
   if (subheadline) {
@@ -365,14 +413,14 @@ export function buildDefaultOverlayElements(mod, project, themeOverride) {
       source: "layered",
       label: "副标题",
       text: subheadline,
-      width: 82,
-      fontSize: 26,
+      width: 88,
+      fontSize: typo.subheadline,
       fontWeight: "400",
       fontFamily: defaultFontFamily,
       color: t.textSecondary,
       align: "left",
       letterSpacing: 1,
-      estHeight: 4.2,
+      estHeight: estimateTextBlockHeightPct(subheadline, 88, typo.subheadline, 1),
     });
   }
   if (body) {
@@ -383,14 +431,14 @@ export function buildDefaultOverlayElements(mod, project, themeOverride) {
       source: "layered",
       label: "正文",
       text: body,
-      width: 84,
-      fontSize: 23,
+      width: 88,
+      fontSize: typo.body,
       fontWeight: "400",
       fontFamily: defaultFontFamily,
       color: t.textSecondary,
       align: "left",
       letterSpacing: 0,
-      estHeight: body.length > 26 ? 6.5 : 3.8,
+      estHeight: estimateTextBlockHeightPct(body, 88, typo.body, 0),
     });
   }
   if (price) {
@@ -401,20 +449,21 @@ export function buildDefaultOverlayElements(mod, project, themeOverride) {
       source: "layered",
       label: "价格",
       text: price,
-      width: 40,
-      fontSize: 40,
+      width: 48,
+      fontSize: typo.price,
       fontWeight: "600",
       fontFamily: defaultFontFamily,
       color: t.accent,
       align: "left",
       letterSpacing: 0,
-      estHeight: 5,
+      estHeight: estimateTextBlockHeightPct(price, 48, typo.price, 0),
     });
   }
 
   if (stack.length) {
-    const totalH = stack.reduce((sum, item) => sum + item.estHeight, 0) + (stack.length - 1) * 1.1;
-    let curY = position === "top" ? 13 : Math.max(18, 94 - totalH);
+    const gapPct = 1.4;
+    const totalH = stack.reduce((sum, item) => sum + item.estHeight, 0) + (stack.length - 1) * gapPct;
+    let curY = position === "top" ? 13 : Math.max(16, 94 - totalH);
     for (const item of stack) {
       const { estHeight, ...rest } = item;
       elements.push({
@@ -423,7 +472,7 @@ export function buildDefaultOverlayElements(mod, project, themeOverride) {
         y: Math.round(curY * 10) / 10,
         visible: true,
       });
-      curY += estHeight + 1.1;
+      curY += estHeight + gapPct;
     }
   }
 
@@ -489,7 +538,7 @@ export function estimateDetectedFontSize({ text, widthPct, heightPct, imageWidth
     lineCount === 1 ? boxPxH / 1.12 : boxPxH / (lineCount * 1.35 - 0.25);
   const byWidth = (boxPxW / maxUnits) * 0.92;
   const raw = Math.min(byHeight, byWidth);
-  return Math.round(Math.max(14, Math.min(96, raw)));
+  return Math.round(Math.max(24, Math.min(96, raw)));
 }
 
 /**
@@ -536,12 +585,15 @@ export function fitElementBoxForText(el, nextText) {
     nextX = curX;
   }
   const out = { x: round2(nextX), width: round2(nextW) };
+  // 长文本优先正常折行，仅对较短单行标题/角标温和缩字且硬锁 ≥ 26px 移动端可读底线
   if (!textStr.includes("\n") && el?.kind !== "logo" && neededW > nextW + 0.2) {
-    const fittedFontSize = Math.round(
-      Math.max(12, Math.max(fontSize * 0.72, fontSize * (nextW / neededW))),
-    );
-    if (fittedFontSize < fontSize) {
-      out.fontSize = fittedFontSize;
+    if (el?.kind === "badge" || maxUnits <= 16) {
+      const fittedFontSize = Math.round(
+        Math.max(MOBILE_READABLE_TYPOGRAPHY.minFontSize, Math.max(fontSize * 0.82, fontSize * (nextW / neededW))),
+      );
+      if (fittedFontSize < fontSize) {
+        out.fontSize = fittedFontSize;
+      }
     }
   }
   return out;

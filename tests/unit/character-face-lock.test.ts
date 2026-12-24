@@ -216,7 +216,7 @@ describe("全项目角色库人脸锁定（唯一事实源）", () => {
     expect(shot.face_lock_asset_id).toBe("shot-c-crop");
     expect(shot.positive_prompt).toContain("Image 1（第1张参考图 / <IMAGE_1>）");
     expect(shot.positive_prompt).toContain("double-eyelid fold");
-    expect(hero.positive_prompt).toContain("文字配色高对比铁律");
+    expect(hero.positive_prompt).toContain("文字配色高对比与移动端大字阶铁律");
     // 不含会覆盖参考图五官妆容的强制词
     expect(shot.positive_prompt).not.toContain("野生自然眉");
     expect(shot.positive_prompt).not.toContain("裸粉唇色");

@@ -371,17 +371,17 @@ def draw_data_card(width: int, height: int, theme_key: str, mod: dict, project: 
         overlay.get("badgeText")
         or ("实测参数" if mod_type == "size" else "面料档案" if mod_type == "material" else "试穿参考")
     )
-    font_badge = load_font(22, bold=True)
-    font_brand = load_font(22, bold=False)
-    font_title = load_font(52, bold=True)
-    font_sub = load_font(28, bold=False)
-    font_label = load_font(26, bold=True)
-    font_val = load_font(27, bold=False)
-    font_foot = load_font(20, bold=False)
+    font_badge = load_font(26, bold=True)
+    font_brand = load_font(28, bold=False)
+    font_title = load_font(60, bold=True)
+    font_sub = load_font(34, bold=False)
+    font_label = load_font(30, bold=True)
+    font_val = load_font(32, bold=False)
+    font_foot = load_font(24, bold=False)
 
-    badge_w = max(128, len(badge) * 26 + 44)
-    draw.rounded_rectangle([pad_x + 16, 100, pad_x + 16 + badge_w, 144], radius=8, fill=t["accent"])
-    draw.text((pad_x + 36, 108), badge, font=font_badge, fill=t["accent_text"])
+    badge_w = max(144, len(badge) * 30 + 48)
+    draw.rounded_rectangle([pad_x + 16, 98, pad_x + 16 + badge_w, 148], radius=8, fill=t["accent"])
+    draw.text((pad_x + 38, 108), badge, font=font_badge, fill=t["accent_text"])
 
     brand_name = str((project.get("brand") or {}).get("name") or "")
     if brand_name:
@@ -389,23 +389,23 @@ def draw_data_card(width: int, height: int, theme_key: str, mod: dict, project: 
 
     headline = str(content.get("headline") or mod.get("name") or "")
     subheadline = str(content.get("subheadline") or (project.get("product") or {}).get("name") or "")
-    title_lines = wrap_cjk_text(headline, 14, 2)
-    sub_lines = wrap_cjk_text(subheadline, 24, 2)
+    title_lines = wrap_cjk_text(headline, 12, 2)
+    sub_lines = wrap_cjk_text(subheadline, 20, 2)
 
-    y = 176
+    y = 180
     for line in title_lines:
         draw.text((pad_x + 16, y), line, font=font_title, fill=t["text_primary"])
-        y += 66
+        y += 76
     for line in sub_lines:
         draw.text((pad_x + 16, y), line, font=font_sub, fill=t["text_secondary"])
-        y += 40
+        y += 46
 
-    table_start_y = max(y + 44, 250 + len(title_lines) * 64 + len(sub_lines) * 36)
+    table_start_y = max(y + 44, 268 + len(title_lines) * 76 + len(sub_lines) * 46)
     draw.line([(pad_x + 16, table_start_y - 24), (width - pad_x - 16, table_start_y - 24)], fill=t["divider"], width=2)
 
     rows = resolve_table_rows(mod, project)
     if rows:
-        row_h = min(82, max(60, (height - table_start_y - 140) // max(len(rows), 4)))
+        row_h = min(86, max(64, (height - table_start_y - 140) // max(len(rows), 4)))
         inner_w = width - (pad_x + 16) * 2
         label_col_w = round(inner_w * 0.34)
         for idx, row in enumerate(rows[:12]):
@@ -416,17 +416,17 @@ def draw_data_card(width: int, height: int, theme_key: str, mod: dict, project: 
                     radius=8,
                     fill=t["row_alt"],
                 )
-            label_txt = (wrap_cjk_text(str(row.get("label") or ""), 9, 1) or [""])[0]
-            val_txt = (wrap_cjk_text(str(row.get("value") or ""), 18, 1) or [""])[0]
+            label_txt = (wrap_cjk_text(str(row.get("label") or ""), 8, 1) or [""])[0]
+            val_txt = (wrap_cjk_text(str(row.get("value") or ""), 15, 1) or [""])[0]
             cy = ry + row_h // 2
             draw.text((pad_x + 44, cy), label_txt, font=font_label, fill=t["text_secondary"], anchor="lm")
             draw.text((pad_x + 16 + label_col_w, cy), val_txt, font=font_val, fill=t["text_primary"], anchor="lm")
     else:
         body_txt = str(content.get("body") or "请补充已核实的商品数据后刷新排版。")
-        by = table_start_y + 18
-        for line in wrap_cjk_text(body_txt, 24, 6):
+        by = table_start_y + 22
+        for line in wrap_cjk_text(body_txt, 20, 6):
             draw.text((pad_x + 16, by), line, font=font_sub, fill=t["text_secondary"])
-            by += 46
+            by += 50
 
     draw.text(
         (pad_x + 16, height - 96),
@@ -631,7 +631,8 @@ def draw_custom_elements(canvas: Image.Image, t: dict, elements: list) -> Image.
         px_y = round((float(el.get("y") or 0) / 100.0) * height)
         default_w = 28 if kind == "badge" else 80
         px_w = max(40, round((float(el.get("width") if el.get("width") is not None else default_w) / 100.0) * width))
-        font_size = max(12, round(float(el.get("fontSize") or 32) * scale))
+        min_readable = 24 if width >= 1000 else 20
+        font_size = max(min_readable, round(float(el.get("fontSize") or 34) * scale))
         weight = str(el.get("fontWeight") or ("600" if el.get("role") == "headline" else "500"))
         is_serif = str(el.get("fontFamily") or "") == "serif"
         font = load_font(font_size, bold=weight in ("600", "700"), serif=is_serif)
@@ -729,34 +730,34 @@ def draw_visual_module(
 
     draw = ImageDraw.Draw(canvas, "RGBA")
     pad_x = 64
-    font_badge = load_font(22, bold=True)
-    font_title = load_font(54, bold=True)
-    font_sub = load_font(28, bold=False)
-    font_body = load_font(24, bold=False)
-    font_price = load_font(44, bold=True)
+    font_badge = load_font(28, bold=True)
+    font_title = load_font(64, bold=True)
+    font_sub = load_font(36, bold=False)
+    font_body = load_font(32, bold=False)
+    font_price = load_font(52, bold=True)
 
     if badge:
-        bw = max(120, len(badge) * 26 + 40)
-        draw.rounded_rectangle([pad_x, 56, pad_x + bw, 100], radius=8, fill=t["accent"])
-        draw.text((pad_x + 20, 78), badge, font=font_badge, fill=t["accent_text"], anchor="lm")
+        bw = max(140, len(badge) * 32 + 44)
+        draw.rounded_rectangle([pad_x, 56, pad_x + bw, 108], radius=8, fill=t["accent"])
+        draw.text((pad_x + 22, 82), badge, font=font_badge, fill=t["accent_text"], anchor="lm")
 
-    title_lines = wrap_cjk_text(headline, 13 if price else 16, 2)
-    sub_lines = wrap_cjk_text(subheadline, 22, 2)
-    body_lines = wrap_cjk_text(body, 26, 3)
+    title_lines = wrap_cjk_text(headline, 11 if price else 13, 2)
+    sub_lines = wrap_cjk_text(subheadline, 18, 2)
+    body_lines = wrap_cjk_text(body, 22, 3)
 
-    text_block_h = len(title_lines) * 66 + len(sub_lines) * 38 + len(body_lines) * 34
-    start_y = height - 72 - text_block_h
+    text_block_h = len(title_lines) * 82 + len(sub_lines) * 48 + len(body_lines) * 44
+    start_y = height - 76 - text_block_h
     cur_y = start_y
 
     for line in title_lines:
         draw.text((pad_x, cur_y), line, font=font_title, fill=t["text_primary"])
-        cur_y += 66
+        cur_y += 82
     for line in sub_lines:
         draw.text((pad_x, cur_y), line, font=font_sub, fill=t["text_secondary"])
-        cur_y += 38
+        cur_y += 48
     for line in body_lines:
         draw.text((pad_x, cur_y), line, font=font_body, fill=t["text_secondary"])
-        cur_y += 34
+        cur_y += 44
 
     if price:
         pw = max(150, len(price) * 30 + 48)
