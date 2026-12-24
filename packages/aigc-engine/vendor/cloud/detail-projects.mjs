@@ -71,8 +71,12 @@ export async function changeDetailProjectState(store, user, id, action) {
 export function detailProjectAssetPaths(project) {
   const paths = new Set();
   if (project?.editorialConfig?.styleAnchorAssetId) paths.add(project.editorialConfig.styleAnchorAssetId);
+  if (project?.editorialConfig?.faceAnchorAssetId) paths.add(project.editorialConfig.faceAnchorAssetId);
+  if (project?.editorialConfig?.faceAnchorCropAssetId) paths.add(project.editorialConfig.faceAnchorCropAssetId);
   for (const snapshot of [project, ...(project.versions || []).map(version => version.snapshot)]) {
     if (snapshot?.editorialConfig?.styleAnchorAssetId) paths.add(snapshot.editorialConfig.styleAnchorAssetId);
+    if (snapshot?.editorialConfig?.faceAnchorAssetId) paths.add(snapshot.editorialConfig.faceAnchorAssetId);
+    if (snapshot?.editorialConfig?.faceAnchorCropAssetId) paths.add(snapshot.editorialConfig.faceAnchorCropAssetId);
     for (const ids of Object.values(snapshot?.assets || {})) for (const id of ids) paths.add(id);
     for (const module of snapshot?.modules || []) {
       if (module?.selectedAssetId) paths.add(module.selectedAssetId);

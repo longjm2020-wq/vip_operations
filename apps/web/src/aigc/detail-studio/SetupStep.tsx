@@ -309,8 +309,9 @@ export const SetupStep = memo(function SetupStep(props: SetupStepProps) {
   const sceneIds: string[] = draft.assets?.scene || [];
   const personIds: string[] = draft.assets?.person || [];
   const linkedCharacter = draft.linkedLibraries?.character;
+  const explicitFaceAnchorId = String(editorial.faceAnchorAssetId || "");
   const lockedFaceAssetId: string | undefined =
-    linkedCharacter?.faceAssetId || (linkedCharacter?.id ? personIds[0] : undefined);
+    explicitFaceAnchorId || linkedCharacter?.faceAssetId || personIds[0];
   const canSaveBrandGroup =
     brandIds.length > 0 ||
     Boolean(draft.brand?.name || draft.brand?.tone || draft.brand?.intro || draft.brand?.story) ||
@@ -649,12 +650,37 @@ export const SetupStep = memo(function SetupStep(props: SetupStepProps) {
                     </strong>
                     <span className="dst-lib-meta-text">
                       {personIds.length || localBindings.person.length
-                        ? linkedCharacter?.id
-                          ? "已锁定角色库人脸 · 锁骨相 · 禁原图运动内搭"
-                          : "锁骨相 · 禁原图运动内搭"
+                        ? explicitFaceAnchorId
+                          ? "已指定人脸锁死主锚点 · 1:1 锁骨相防漂移"
+                          : linkedCharacter?.id
+                            ? "已锁定角色库人脸 · 锁骨相 · 禁原图运动内搭"
+                            : "默认首张锁骨相 · 禁原图运动内搭"
                         : "选角色后自动切换虚拟试穿"}
                     </span>
                   </div>
+                  {personIds.length > 1 && (
+                    <div className="dst-face-pick-strip" role="group" aria-label="切换主锁脸基准图">
+                      <span>主锁脸基准：</span>
+                      {personIds.slice(0, 6).map((id: string, idx: number) => {
+                        const active = lockedFaceAssetId === id;
+                        return (
+                          <button
+                            key={id}
+                            type="button"
+                            className={`dst-face-pick-chip${active ? " is-active" : ""}`}
+                            onClick={() =>
+                              patchEditorial({
+                                faceAnchorAssetId: id,
+                                faceAnchorCropAssetId: undefined,
+                              })
+                            }
+                          >
+                            {active ? `🔒 图C-${idx + 1}` : `图C-${idx + 1}`}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                   {renderLocalBucketStrip("person")}
                 </>
               }

@@ -7,67 +7,67 @@ export const DETAIL_OVERLAY_THEME_TOKENS = {
   morandi_orient: {
     canvasBg: "#F4F1EC",
     panelBg: "rgba(251,249,245,0.94)",
-    panelBorder: "rgba(140,90,60,0.22)",
-    textPrimary: "#24211E",
-    textSecondary: "#6C665F",
-    accent: "#8C5A3C",
+    panelBorder: "rgba(140,90,60,0.28)",
+    textPrimary: "#1E1B18",
+    textSecondary: "#3F3A35",
+    accent: "#7A4B2F",
     accentText: "#FBF9F5",
     rowAlt: "#EBE5DC",
     gradientTop: "rgba(244,241,236,0)",
     gradientBottom: "rgba(244,241,236,0.95)",
-    divider: "rgba(140,90,60,0.18)",
+    divider: "rgba(140,90,60,0.45)",
   },
   editorial_light: {
     canvasBg: "#F7F5F2",
     panelBg: "rgba(255,255,255,0.92)",
-    panelBorder: "rgba(24,24,27,0.08)",
+    panelBorder: "rgba(24,24,27,0.12)",
     textPrimary: "#18181B",
-    textSecondary: "#52525B",
+    textSecondary: "#3F3F46",
     accent: "#18181B",
     accentText: "#FFFFFF",
     rowAlt: "#F1EFEA",
     gradientTop: "rgba(255,255,255,0)",
     gradientBottom: "rgba(247,245,242,0.96)",
-    divider: "rgba(24,24,27,0.1)",
+    divider: "rgba(24,24,27,0.36)",
   },
   editorial_dark: {
     canvasBg: "#111216",
     panelBg: "rgba(20,22,28,0.88)",
-    panelBorder: "rgba(255,255,255,0.12)",
-    textPrimary: "#F4F4F5",
-    textSecondary: "#A1A1AA",
+    panelBorder: "rgba(255,255,255,0.16)",
+    textPrimary: "#F7F7F8",
+    textSecondary: "#D4D4D8",
     accent: "#E4E4E7",
     accentText: "#111216",
     rowAlt: "rgba(255,255,255,0.04)",
     gradientTop: "rgba(17,18,22,0)",
     gradientBottom: "rgba(17,18,22,0.95)",
-    divider: "rgba(255,255,255,0.1)",
+    divider: "rgba(255,255,255,0.42)",
   },
   minimal_luxury: {
     canvasBg: "#FBF9F6",
     panelBg: "rgba(251,249,246,0.9)",
-    panelBorder: "rgba(120,98,74,0.16)",
-    textPrimary: "#2B2620",
-    textSecondary: "#6B6257",
-    accent: "#7C5F42",
+    panelBorder: "rgba(120,98,74,0.24)",
+    textPrimary: "#231F1A",
+    textSecondary: "#433C34",
+    accent: "#6B5035",
     accentText: "#FFFFFF",
     rowAlt: "#F3EEE7",
     gradientTop: "rgba(251,249,246,0)",
     gradientBottom: "rgba(251,249,246,0.96)",
-    divider: "rgba(120,98,74,0.14)",
+    divider: "rgba(120,98,74,0.42)",
   },
   promo_bold: {
     canvasBg: "#FFFFFF",
     panelBg: "rgba(255,255,255,0.96)",
-    panelBorder: "rgba(194,65,12,0.18)",
+    panelBorder: "rgba(194,65,12,0.22)",
     textPrimary: "#18181B",
-    textSecondary: "#52525B",
+    textSecondary: "#3F3F46",
     accent: "#B45309",
     accentText: "#FFFFFF",
     rowAlt: "#FEF3C7",
     gradientTop: "rgba(255,255,255,0)",
     gradientBottom: "rgba(255,255,255,0.96)",
-    divider: "rgba(24,24,27,0.1)",
+    divider: "rgba(24,24,27,0.36)",
   },
 };
 
@@ -573,4 +573,235 @@ export function isDetectedElementDirty(el) {
     return Boolean(el.deleted || el.visible === false || el.modified);
   }
   return Boolean(el.origBox);
+}
+
+/**
+ * 解析 CSS 颜色字符串为 RGB(0..255) 与 Alpha(0..1)，支持 #RGB/#RRGGBB/rgb()/rgba()。
+ */
+export function parseCssColor(color) {
+  const s = String(color || "").trim();
+  if (!s) return null;
+  const hex6 = /^#([0-9a-fA-F]{2})([0-9a-fA-F]{2})([0-9a-fA-F]{2})(?:[0-9a-fA-F]{2})?$/.exec(s);
+  if (hex6) {
+    return {
+      r: parseInt(hex6[1], 16),
+      g: parseInt(hex6[2], 16),
+      b: parseInt(hex6[3], 16),
+      a: 1,
+    };
+  }
+  const hex3 = /^#([0-9a-fA-F])([0-9a-fA-F])([0-9a-fA-F])$/.exec(s);
+  if (hex3) {
+    return {
+      r: parseInt(hex3[1] + hex3[1], 16),
+      g: parseInt(hex3[2] + hex3[2], 16),
+      b: parseInt(hex3[3] + hex3[3], 16),
+      a: 1,
+    };
+  }
+  const rgba = /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*(?:,\s*(0|1|0?\.\d+)\s*)?\)$/i.exec(s);
+  if (rgba) {
+    return {
+      r: Math.min(255, Math.max(0, Number(rgba[1]))),
+      g: Math.min(255, Math.max(0, Number(rgba[2]))),
+      b: Math.min(255, Math.max(0, Number(rgba[3]))),
+      a: rgba[4] !== undefined ? Math.min(1, Math.max(0, Number(rgba[4]))) : 1,
+    };
+  }
+  return null;
+}
+
+/**
+ * 计算 sRGB 颜色的 WCAG 2.1 相对亮度（0 = 纯黑, 1 = 纯白）。
+ */
+export function relativeLuminance(r, g, b) {
+  const linearize = (v) => {
+    const s = Math.max(0, Math.min(255, Number(v) || 0)) / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b);
+}
+
+/**
+ * 计算两个相对亮度值之间的 WCAG 2.1 对比度（1.0 .. 21.0）。
+ */
+export function wcagContrastRatio(lumA, lumB) {
+  const l1 = Math.max(Number(lumA) || 0, Number(lumB) || 0);
+  const l2 = Math.min(Number(lumA) || 0, Number(lumB) || 0);
+  return (l1 + 0.05) / (l2 + 0.05);
+}
+
+/**
+ * 判断 CSS 颜色是否属于浅色系（用于前端与服务端 SVG 自动匹配克制的反向护读微描边/投影）。
+ */
+export function isLightHexOrRgba(color) {
+  const parsed = parseCssColor(color);
+  if (!parsed) return false;
+  return relativeLuminance(parsed.r, parsed.g, parsed.b) >= 0.42;
+}
+
+/**
+ * 估算元素在画布上的百分比边界框，供前端 Canvas 与服务端 Sharp 采样局部底图明暗。
+ */
+export function estimateElementBoxPct(el) {
+  const x = Math.max(0, Math.min(98, Number(el?.x || 0)));
+  const y = Math.max(0, Math.min(98, Number(el?.y || 0)));
+  const width = Math.max(2, Math.min(100 - x, Number(el?.width ?? (el?.kind === "badge" ? 28 : 60))));
+  if (el?.kind === "divider") {
+    return { x, y: Math.max(0, y - 0.8), width, height: Math.max(1.8, Number(el?.height || 0.25) + 1.6) };
+  }
+  if (el?.height && Number(el.height) > 0.5) {
+    return { x, y, width, height: Math.min(100 - y, Number(el.height)) };
+  }
+  const fontSize = Number(el?.fontSize || 32);
+  const letterSpacing = Number(el?.letterSpacing || 0);
+  const text = String(el?.text || "");
+  if (el?.kind === "badge") {
+    const hPct = ((fontSize * 1.9) / 1600) * 100;
+    return { x, y, width, height: Math.max(2.5, Math.min(100 - y, hPct)) };
+  }
+  const pxW = (width / 100) * 1200;
+  const charW = Math.max(1, fontSize + Math.max(0, letterSpacing));
+  const maxUnits = Math.max(2, (pxW / charW) * 1.04);
+  const rawLines = text ? text.split(/\r?\n/) : [""];
+  let totalLines = 0;
+  for (const ln of rawLines) {
+    totalLines += Math.max(1, Math.ceil(measureCjkTextUnits(ln) / maxUnits));
+  }
+  totalLines = Math.min(8, Math.max(1, totalLines));
+  const estPxH = totalLines * fontSize * 1.35 + 8;
+  // 按 3:4 标准竖屏 (1200×1600) 估算高度百分比
+  const hPct = (estPxH / 1600) * 100;
+  return { x, y, width, height: Math.max(2.8, Math.min(100 - y, hPct)) };
+}
+
+/**
+ * 基于局部底图像素明暗统计（0..255），计算符合 WCAG 高对比度要求的元素文字/细线/角标配色。
+ * - 均匀深色底：纯净浅米白字 + 透明底
+ * - 均匀浅色底：深炭墨黑字 + 透明底（强调色对比不足时自动加深）
+ * - 跨明暗高反差交界区（如同时压在浅墙与深色裙摆上）：自动切换高对比字色并叠加克制柔雾衬底
+ */
+export function resolveReadableTextStyle(sample, options = {}) {
+  const themeKey = options.themeKey || "morandi_orient";
+  const tokens = DETAIL_OVERLAY_THEME_TOKENS[themeKey] || DETAIL_OVERLAY_THEME_TOKENS.morandi_orient;
+  const kind = options.kind || "text";
+  const role = options.role || "custom";
+
+  const meanLuma = Number.isFinite(Number(sample?.meanLuma)) ? Number(sample.meanLuma) : 200;
+  const p15Luma = Number.isFinite(Number(sample?.p15Luma)) ? Number(sample.p15Luma) : meanLuma;
+  const p85Luma = Number.isFinite(Number(sample?.p85Luma)) ? Number(sample.p85Luma) : meanLuma;
+  const spread = Math.max(0, p85Luma - p15Luma);
+  const bgLum = relativeLuminance(meanLuma, meanLuma, meanLuma);
+
+  if (kind === "badge") {
+    const curBg = parseCssColor(options.currentBgColor || tokens.accent);
+    const curBgLum = curBg ? relativeLuminance(curBg.r, curBg.g, curBg.b) : 0.1;
+    const contrast = wcagContrastRatio(curBgLum, bgLum);
+    if (contrast >= 2.4 && spread < 80) {
+      const textOnCur = curBgLum < 0.35 ? "#FAF8F4" : "#181614";
+      return { color: textOnCur, bgColor: options.currentBgColor || tokens.accent, mode: "keep" };
+    }
+    if (meanLuma < 140) {
+      return { color: "#181614", bgColor: "#F8F5F0", mode: "dark-bg" };
+    }
+    return { color: "#FAF8F4", bgColor: "#1C1917", mode: "light-bg" };
+  }
+
+  const isSplitZone = spread >= 75;
+  const isUniformDark = !isSplitZone && meanLuma < 128 && p85Luma < 175;
+  const isAccentRole = role === "eyebrow" || role === "price";
+  const isSecondaryRole = role === "subheadline" || role === "body";
+
+  if (kind === "divider") {
+    if (isSplitZone) {
+      return { color: meanLuma < 145 ? "#FAF8F4" : "rgba(24,22,20,0.72)", bgColor: undefined, mode: "split" };
+    }
+    if (isUniformDark) {
+      return { color: "rgba(250,248,244,0.72)", bgColor: undefined, mode: "dark-bg" };
+    }
+    return { color: "rgba(24,22,20,0.52)", bgColor: undefined, mode: "light-bg" };
+  }
+
+  if (isSplitZone) {
+    // 跨浅墙与深衣交界区：仅靠单一字色无法同时看清，必须配合克制柔雾衬底保证 WCAG ≥ 7:1
+    if (meanLuma < 145) {
+      return {
+        color: isAccentRole ? "#F6E9D7" : isSecondaryRole ? "#F5F2EC" : "#FFFFFF",
+        bgColor: "rgba(20,18,16,0.54)",
+        mode: "split-dark",
+      };
+    }
+    return {
+      color: isAccentRole ? "#5C341F" : isSecondaryRole ? "#2D2925" : "#161412",
+      bgColor: "rgba(248,245,240,0.82)",
+      mode: "split-light",
+    };
+  }
+
+  if (isUniformDark) {
+    return {
+      color: isAccentRole ? "#F5E8D8" : isSecondaryRole ? "#EDEAE4" : "#FAF8F4",
+      bgColor: undefined,
+      mode: "dark-bg",
+    };
+  }
+
+  // 均匀浅色底（或亮部占优的轻度过渡区）
+  let accentColor = tokens.accent;
+  const parsedAccent = parseCssColor(accentColor);
+  if (parsedAccent) {
+    const accentLum = relativeLuminance(parsedAccent.r, parsedAccent.g, parsedAccent.b);
+    if (wcagContrastRatio(accentLum, bgLum) < 4.5) {
+      accentColor = bgLum > 0.35 ? "#5C341F" : "#FAF8F4";
+    }
+  } else {
+    accentColor = "#181614";
+  }
+
+  const useLightForMidDark = meanLuma < 138;
+  if (useLightForMidDark) {
+    return {
+      color: isAccentRole ? "#F5E8D8" : isSecondaryRole ? "#F2EFE9" : "#FFFFFF",
+      bgColor: p85Luma >= 180 ? "rgba(20,18,16,0.48)" : undefined,
+      mode: "dark-bg",
+    };
+  }
+
+  return {
+    color: isAccentRole ? accentColor : isSecondaryRole ? "#2F2B27" : "#181614",
+    bgColor: undefined,
+    mode: "light-bg",
+  };
+}
+
+/**
+ * 对一组叠层元素执行自动高对比度适配（跳过 LOGO 与未改动的原图检测热区）。
+ */
+export function applyAutoContrastToElements(elements, sampleFn, themeKey = "morandi_orient", options = {}) {
+  const list = Array.isArray(elements) ? elements : [];
+  let changed = 0;
+  const next = list.map((el) => {
+    if (!el || el.deleted === true || el.visible === false || el.kind === "logo") return el;
+    if (el.source === "detected" && !el.modified && !options.includePristineDetected) return el;
+    const box = estimateElementBoxPct(el);
+    const sample = typeof sampleFn === "function" ? sampleFn(box, el) : null;
+    if (!sample) return el;
+    const styled = resolveReadableTextStyle(sample, {
+      themeKey,
+      kind: el.kind,
+      role: el.role,
+      currentBgColor: el.bgColor,
+    });
+    const nextColor = styled.color;
+    const nextBg = el.kind === "badge" ? styled.bgColor : styled.bgColor;
+    const colorDiff = nextColor !== el.color;
+    const bgDiff = (nextBg || undefined) !== (el.bgColor || undefined);
+    if (!colorDiff && !bgDiff) return el;
+    changed++;
+    const updated = { ...el, color: nextColor };
+    if (nextBg) updated.bgColor = nextBg;
+    else delete updated.bgColor;
+    return updated;
+  });
+  return { elements: next, changed };
 }

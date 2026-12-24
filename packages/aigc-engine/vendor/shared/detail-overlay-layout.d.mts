@@ -101,3 +101,30 @@ export function resolveModuleOverlayElements(
   project: any,
   themeOverride?: string,
 ): DetailOverlayElement[];
+
+export interface RegionLumaStats {
+  meanLuma: number;
+  p15Luma: number;
+  p85Luma: number;
+}
+
+export function parseCssColor(color?: string | null): { r: number; g: number; b: number; a: number } | null;
+export function relativeLuminance(r: number, g: number, b: number): number;
+export function wcagContrastRatio(lumA: number, lumB: number): number;
+export function isLightHexOrRgba(color?: string | null): boolean;
+export function estimateElementBoxPct(el: DetailOverlayElement): DetailOverlayOrigBox;
+export function resolveReadableTextStyle(
+  sample: RegionLumaStats | null | undefined,
+  options?: {
+    themeKey?: string;
+    kind?: DetailOverlayElementKind;
+    role?: DetailOverlayElementRole;
+    currentBgColor?: string;
+  },
+): { color: string; bgColor?: string; mode: string };
+export function applyAutoContrastToElements(
+  elements: DetailOverlayElement[],
+  sampleFn: (box: DetailOverlayOrigBox, el: DetailOverlayElement) => RegionLumaStats | null | undefined,
+  themeKey?: string,
+  options?: { includePristineDetected?: boolean },
+): { elements: DetailOverlayElement[]; changed: number };

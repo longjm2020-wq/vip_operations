@@ -12,11 +12,14 @@ import {
   DETAIL_OVERLAY_THEME_TOKENS,
   OVERLAY_FONT_STACKS,
   OVERLAY_ROLE_LABELS,
+  applyAutoContrastToElements,
   fitElementBoxForText,
   isDetectedElementDirty,
   isElementEquivalentToOriginal,
+  isLightHexOrRgba,
   type DetailOverlayElement,
   type DetailOverlayOrigBox,
+  type RegionLumaStats,
 } from "../../../../../packages/aigc-engine/vendor/shared/detail-overlay-layout.mjs";
 
 export interface InteractiveOverlayCanvasProps {
@@ -103,6 +106,95 @@ export function sampleEraseBgFromImg(
   } catch {
     return { eraseBg: fallbackHex, textColor: contrastFor(fallbackHex) };
   }
+}
+
+/**
+ * 从已加载的底图 <img> 中采样指定百分比区域的明暗统计（mean / p15 / p85，范围 0..255）。
+ */
+export function sampleElementRegionStatsFromImg(
+  img: HTMLImageElement | null,
+  box: DetailOverlayOrigBox,
+): RegionLumaStats | null {
+  if (!img || !img.naturalWidth || !img.naturalHeight) return null;
+  try {
+    const maxW = 480;
+    const scale = Math.min(1, maxW / img.naturalWidth);
+    const w = Math.max(16, Math.round(img.naturalWidth * scale));
+    const h = Math.max(16, Math.round(img.naturalHeight * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    ctx.drawImage(img, 0, 0, w, h);
+    const x0 = Math.max(0, Math.min(w - 1, Math.floor((box.x / 100) * w)));
+    const y0 = Math.max(0, Math.min(h - 1, Math.floor((box.y / 100) * h)));
+    const x1 = Math.max(x0 + 1, Math.min(w, Math.ceil(((box.x + box.width) / 100) * w)));
+    const y1 = Math.max(y0 + 1, Math.min(h, Math.ceil(((box.y + box.height) / 100) * h)));
+    const sw = Math.max(1, x1 - x0);
+    const sh = Math.max(1, y1 - y0);
+    const data = ctx.getImageData(x0, y0, sw, sh).data;
+    const area = sw * sh;
+    const step = Math.max(1, Math.floor(Math.sqrt(area / 600)));
+    const lumas: number[] = [];
+    let sum = 0;
+    for (let ly = 0; ly < sh; ly += step) {
+      for (let lx = 0; lx < sw; lx += step) {
+        const idx = (ly * sw + lx) * 4;
+        const luma = 0.2126 * data[idx] + 0.7152 * data[idx + 1] + 0.0722 * data[idx + 2];
+        lumas.push(luma);
+        sum += luma;
+      }
+    }
+    if (!lumas.length) return null;
+    lumas.sort((a, b) => a - b);
+    return {
+      meanLuma: Math.round((sum / lumas.length) * 10) / 10,
+      p15Luma: Math.round(lumas[Math.floor((lumas.length - 1) * 0.15)] * 10) / 10,
+      p85Luma: Math.round(lumas[Math.floor((lumas.length - 1) * 0.85)] * 10) / 10,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 异步加载指定图片地址，并对其上所有叠层元素执行 WCAG 高对比度自动配色适配。
+ * 跨域或加载失败时安全返回原数组，绝不抛出错误阻断界面。
+ */
+export async function computeAutoContrastForUrl(
+  imageUrl: string,
+  elements: DetailOverlayElement[],
+  themeKey: string,
+  options?: { includePristineDetected?: boolean },
+): Promise<{ elements: DetailOverlayElement[]; changed: number }> {
+  if (!imageUrl || !Array.isArray(elements) || !elements.length) {
+    return { elements, changed: 0 };
+  }
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    const timer = window.setTimeout(() => resolve({ elements, changed: 0 }), 6000);
+    img.onload = () => {
+      window.clearTimeout(timer);
+      try {
+        const res = applyAutoContrastToElements(
+          elements,
+          (box) => sampleElementRegionStatsFromImg(img, box),
+          themeKey,
+          options,
+        );
+        resolve(res);
+      } catch {
+        resolve({ elements, changed: 0 });
+      }
+    };
+    img.onerror = () => {
+      window.clearTimeout(timer);
+      resolve({ elements, changed: 0 });
+    };
+    img.src = imageUrl;
+  });
 }
 
 /**
@@ -1055,8 +1147,17 @@ export const InteractiveOverlayCanvas = memo(function InteractiveOverlayCanvas({
                       color: el.color || tokens.textPrimary,
                       background: el.bgColor || "transparent",
                       letterSpacing: `${letterPx}px`,
-                      padding: el.bgColor ? `${Math.max(2, Math.round(10 * scale))}px` : undefined,
-                      borderRadius: el.bgColor ? `${Math.max(3, Math.round(8 * scale))}px` : undefined,
+                      padding: el.bgColor
+                        ? `${Math.max(2, Math.round(10 * scale))}px ${Math.max(4, Math.round(14 * scale))}px`
+                        : undefined,
+                      borderRadius: el.bgColor ? `${Math.max(4, Math.round(10 * scale))}px` : undefined,
+                      backdropFilter: el.bgColor ? "blur(4px)" : undefined,
+                      WebkitBackdropFilter: el.bgColor ? "blur(4px)" : undefined,
+                      textShadow: el.bgColor
+                        ? undefined
+                        : isLightHexOrRgba(el.color || tokens.textPrimary)
+                          ? "0 1px 3px rgba(16, 14, 12, 0.52), 0 0 1px rgba(16, 14, 12, 0.45)"
+                          : "0 1px 2px rgba(255, 255, 255, 0.55), 0 0 1px rgba(255, 255, 255, 0.45)",
                     }}
                   >
                     {el.text}

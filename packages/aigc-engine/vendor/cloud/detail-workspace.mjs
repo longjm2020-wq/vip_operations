@@ -179,6 +179,13 @@ function cleanEditorialConfig(raw, previousConfig) {
     ...(typeof src.styleAnchorAssetId === "string" && src.styleAnchorAssetId.trim()
       ? { styleAnchorAssetId: src.styleAnchorAssetId.trim().slice(0, 80) }
       : {}),
+    ...(typeof src.faceAnchorAssetId === "string" && src.faceAnchorAssetId.trim()
+      ? { faceAnchorAssetId: src.faceAnchorAssetId.trim().slice(0, 80) }
+      : {}),
+    ...(typeof src.faceAnchorAssetId === "string" && src.faceAnchorAssetId.trim() &&
+        typeof src.faceAnchorCropAssetId === "string" && src.faceAnchorCropAssetId.trim()
+      ? { faceAnchorCropAssetId: src.faceAnchorCropAssetId.trim().slice(0, 80) }
+      : {}),
     ...(Number.isInteger(modelShotCount) && modelShotCount >= 0 && modelShotCount <= 10 ? { modelShotCount } : {}),
     targetAudience: str(src.targetAudience, 300),
     copyLanguage: str(src.copyLanguage, 40) || "简体中文",
@@ -425,6 +432,16 @@ function cleanProject(store, user, input, previous) {
   if (cleanedEditorial) {
     if (cleanedEditorial.styleAnchorAssetId && store.data.assets[cleanedEditorial.styleAnchorAssetId]?.ownerId !== user.id) {
       delete cleanedEditorial.styleAnchorAssetId;
+    }
+    if (cleanedEditorial.faceAnchorAssetId && store.data.assets[cleanedEditorial.faceAnchorAssetId]?.ownerId !== user.id) {
+      delete cleanedEditorial.faceAnchorAssetId;
+      delete cleanedEditorial.faceAnchorCropAssetId;
+    }
+    if (cleanedEditorial.faceAnchorCropAssetId && store.data.assets[cleanedEditorial.faceAnchorCropAssetId]?.ownerId !== user.id) {
+      delete cleanedEditorial.faceAnchorCropAssetId;
+    }
+    if (!cleanedEditorial.faceAnchorAssetId) {
+      delete cleanedEditorial.faceAnchorCropAssetId;
     }
     project.editorialConfig = cleanedEditorial;
   } else {
@@ -842,7 +859,11 @@ export function compileDetailPrompts(project, rules = defaultKeywords) {
   const stylingAnchor = buildStylingAnchor(project);
   const rawStyleAnchor = project.editorialConfig?.styleAnchorAssetId;
   const styleAnchorAssetId = typeof rawStyleAnchor === "string" && rawStyleAnchor.trim() ? rawStyleAnchor.trim() : undefined;
-  const roleLegend = buildAssetRoleLegend(project, parseSheetAssetId, styleAnchorAssetId);
+  const rawFaceAnchor = project.editorialConfig?.faceAnchorAssetId;
+  const explicitFaceAnchorId = typeof rawFaceAnchor === "string" && rawFaceAnchor.trim() ? rawFaceAnchor.trim() : undefined;
+  const rawFaceCrop = project.editorialConfig?.faceAnchorCropAssetId;
+  const explicitFaceCropId = explicitFaceAnchorId && typeof rawFaceCrop === "string" && rawFaceCrop.trim() ? rawFaceCrop.trim() : undefined;
+  const roleLegend = buildAssetRoleLegend(project, parseSheetAssetId, styleAnchorAssetId, explicitFaceCropId || explicitFaceAnchorId);
 
   const docSnippets = [];
   let docChars = 0;
@@ -873,17 +894,26 @@ export function compileDetailPrompts(project, rules = defaultKeywords) {
   const categoryTplForLock = resolveCategoryTemplate(project.editorialConfig?.productCategory);
   const isNonApparelForLock = categoryTplForLock.id !== "apparel";
   const linkedChar = project.linkedLibraries?.character;
-  const candidateFaceId =
+  const linkedCharFaceId =
     (typeof linkedChar?.faceAssetId === "string" && linkedChar.faceAssetId.trim()) ||
-    (project.assets?.person?.[0] || "");
+    undefined;
+  const primaryFaceAssetId =
+    explicitFaceCropId ||
+    explicitFaceAnchorId ||
+    linkedCharFaceId ||
+    (project.assets?.person?.[0] || undefined);
   const characterFaceAssetId =
-    candidateFaceId && (project.assets?.person?.includes(candidateFaceId) || linkedChar?.faceAssetId === candidateFaceId)
-      ? candidateFaceId
+    primaryFaceAssetId &&
+    (explicitFaceAnchorId ||
+      explicitFaceCropId ||
+      project.assets?.person?.includes(primaryFaceAssetId) ||
+      linkedCharFaceId === primaryFaceAssetId)
+      ? primaryFaceAssetId
       : undefined;
+  const isFromExplicitFaceAnchor = Boolean(explicitFaceAnchorId);
   const characterLockEnabled = Boolean(
-    hasPersonAssets &&
     characterFaceAssetId &&
-    (linkedChar?.lockedFace !== false),
+    (explicitFaceAnchorId || (hasPersonAssets && linkedChar?.lockedFace !== false)),
   );
 
   /** 当总参考图超过模型上限时，保底保全「角色人脸锁脸锚点 + 产品解析图 + 至少 1~2 张产品实拍图」 */
@@ -917,7 +947,7 @@ export function compileDetailPrompts(project, rules = defaultKeywords) {
     const pureDataModule = layered && PURE_DATA_MODULE_TYPES.has(module.type);
     const visualRole = resolveModuleVisualRole(module);
     const needsModel =
-      hasPersonAssets &&
+      (hasPersonAssets || Boolean(explicitFaceAnchorId)) &&
       !isNonApparelForLock &&
       !isParseSheet &&
       visualRole !== "spec_sheet" &&
@@ -927,30 +957,46 @@ export function compileDetailPrompts(project, rules = defaultKeywords) {
     const bindings = module.asset_bindings || {};
     const pick = (key, fallback) => bindings[key]?.length ? bindings[key] : fallback;
     const isSpecOrEnding = PURE_DATA_MODULE_TYPES.has(module.type) || module.type === "ending";
+    const lockThisModule = Boolean(needsModel && characterLockEnabled && characterFaceAssetId);
     const includeStyleAnchor = Boolean(
       styleAnchorAssetId &&
       !isParseSheet &&
       !isSpecOrEnding &&
       module.selectedAssetId !== styleAnchorAssetId,
     );
+    const styleAnchorIsFaceAnchor = Boolean(
+      includeStyleAnchor &&
+      lockThisModule &&
+      styleAnchorAssetId === characterFaceAssetId,
+    );
     const isSpecInLayered = pureDataModule;
     const isSpecInDirect = !layered && PURE_DATA_MODULE_TYPES.has(module.type);
 
     const moduleProducts = pick("product_asset_ids", allProductAssets);
+    // 开启锁脸时收敛多余商品实拍图（已有 16:9 解析图时最多带 2 张，显式绑定时最多 3 张），避免商品图内他人脸部稀释锁脸注意力
+    const hasExplicitProductBindings = Boolean(bindings.product_asset_ids?.length);
+    const effectiveModuleProducts =
+      lockThisModule && !isParseSheet && !isSpecInLayered && !isSpecInDirect
+        ? moduleProducts.slice(0, parseSheetAssetId ? (hasExplicitProductBindings ? 3 : 2) : 3)
+        : moduleProducts;
     const moduleScenes = !isParseSheet && !PURE_DATA_MODULE_TYPES.has(module.type) ? pick("scene_asset_ids", project.assets?.scene || []) : [];
     const moduleBrands = !isParseSheet && !PURE_DATA_MODULE_TYPES.has(module.type) && !layered && logoAllowed ? pick("brand_asset_ids", project.assets?.brand || []) : [];
     const modulePersonsRaw = pick("person_asset_ids", project.assets?.person || []);
 
-    // 为绑定角色库的出镜模块强制将面部特写（faceAssetId）置顶在 <IMAGE_1>（boundAssets[0]）
-    const lockThisModule = Boolean(needsModel && characterLockEnabled && characterFaceAssetId);
+    // 为锁脸出镜模块强制将人脸锁死主锚点（特写/基准原图/角色库 faceAssetId）置顶在 <IMAGE_1>（boundAssets[0]）
     let orderedPersonAssets = modulePersonsRaw;
     if (lockThisModule) {
-      orderedPersonAssets = [
-        characterFaceAssetId,
+      const secondaryCandidates = [
+        ...(productionMode === "model_retouch" && modulePersonsRaw[0] && modulePersonsRaw[0] !== characterFaceAssetId
+          ? [modulePersonsRaw[0]]
+          : []),
+        ...(explicitFaceCropId && explicitFaceAnchorId && explicitFaceCropId !== explicitFaceAnchorId
+          ? [explicitFaceAnchorId]
+          : []),
         ...modulePersonsRaw.filter(id => id !== characterFaceAssetId),
         ...(project.assets?.person || []).filter(id => id !== characterFaceAssetId),
       ];
-      orderedPersonAssets = [...new Set(orderedPersonAssets)].slice(0, 2);
+      orderedPersonAssets = [...new Set([characterFaceAssetId, ...secondaryCandidates])].slice(0, 2);
     }
 
     let boundAssets = [...new Set([
@@ -963,8 +1009,8 @@ export function compileDetailPrompts(project, rules = defaultKeywords) {
           : isParseSheet
             ? pick("product_asset_ids", allProductAssets)
             : productionMode === "model_retouch"
-              ? [...(lockThisModule ? orderedPersonAssets : modulePersonsRaw), ...(parseSheetAssetId ? [parseSheetAssetId] : []), ...(includeStyleAnchor ? [styleAnchorAssetId] : []), ...moduleProducts]
-              : [...(lockThisModule ? orderedPersonAssets : []), ...(parseSheetAssetId ? [parseSheetAssetId] : []), ...(includeStyleAnchor ? [styleAnchorAssetId] : []), ...moduleProducts, ...(!lockThisModule && needsModel ? modulePersonsRaw : [])]),
+              ? [...(lockThisModule ? orderedPersonAssets : modulePersonsRaw), ...(parseSheetAssetId ? [parseSheetAssetId] : []), ...(includeStyleAnchor ? [styleAnchorAssetId] : []), ...effectiveModuleProducts]
+              : [...(lockThisModule ? orderedPersonAssets : []), ...(parseSheetAssetId ? [parseSheetAssetId] : []), ...(includeStyleAnchor ? [styleAnchorAssetId] : []), ...effectiveModuleProducts, ...(!lockThisModule && needsModel ? modulePersonsRaw : [])]),
       ...moduleScenes,
       ...moduleBrands,
     ])];
@@ -981,44 +1027,53 @@ export function compileDetailPrompts(project, rules = defaultKeywords) {
       }
     }
 
-    // 超出模型最大参考图张数时，保底保留人脸锚点、产品解析图和前 2 张商品实拍图
+    // 超出模型最大参考图张数时，保底保留人脸锚点、产品解析图、光影基准图和前 2 张商品实拍图
     const protectedIds = [
       ...(lockThisModule ? [characterFaceAssetId] : []),
       ...(!isParseSheet && !isSpecInLayered && !isSpecInDirect && parseSheetAssetId ? [parseSheetAssetId] : []),
-      ...(!isSpecInLayered ? moduleProducts.slice(0, 2) : []),
+      ...(includeStyleAnchor && !styleAnchorIsFaceAnchor ? [styleAnchorAssetId] : []),
+      ...(!isSpecInLayered ? effectiveModuleProducts.slice(0, 2) : []),
     ];
     boundAssets = trimBoundAssetsPreservingAnchors(boundAssets, model.maxImages, protectedIds);
 
-    // 构造精确到 <IMAGE_N> 的参考图索引角色说明
+    // 构造精确到 <IMAGE_N> 及自然序数（第N张参考图 / Image N）的角色说明
     const personAuxSet = new Set(orderedPersonAssets.filter(id => id !== characterFaceAssetId));
-    const productSet = new Set(moduleProducts);
+    const productSet = new Set(effectiveModuleProducts);
     const sceneSet = new Set(moduleScenes);
     const brandSet = new Set(moduleBrands);
     const charNameForLegend = linkedChar?.name || person.name || "角色库固定模特";
     const imageIndexLegend = boundAssets.map((id, i) => {
+      const ordinal = `（第${i + 1}张参考图 / Image ${i + 1}）`;
       const tag = `<IMAGE_${i + 1}>`;
       if (lockThisModule && id === characterFaceAssetId) {
-        return `${tag}：【最高优先级 · 角色库人脸锁死主锚点】[图C·人脸基准] 角色「${charNameForLegend}」面部特写——1:1 严格锁定五官比例、脸型骨相与原生气质，严禁换脸/改脸/网红脸，仅取人脸身份不继承原图无关衣物`;
+        if (!isFromExplicitFaceAnchor) {
+          return `${tag}：【最高优先级 · 角色库人脸锁死主锚点】${ordinal}[图C·人脸基准] 角色「${charNameForLegend}」面部特写——1:1 严格锁定五官比例、脸型骨相与原生气质，严禁换脸/改脸/网红脸，仅取人脸身份不继承原图无关衣物`;
+        }
+        const anchorKind = explicitFaceCropId && id === explicitFaceCropId
+          ? "[高清头肩人脸特写锚点]"
+          : "[锁脸基准原图]";
+        const dualSuffix = styleAnchorIsFaceAnchor ? " + [光影与色调基准图]" : "";
+        return `${tag}：【最高优先级 · 指定人脸锁死主锚点】${ordinal}${anchorKind}${dualSuffix}——1:1 严格锁定此模特的五官比例、眼鼻唇形态、脸型骨相与原生气质，严禁换脸/改脸/漂移，仅取人脸身份不继承原图无关衣物`;
       }
       if (needsModel && personAuxSet.has(id)) {
-        return `${tag}：[图C·角色同人辅助视图] 同一角色「${charNameForLegend}」发型/侧背轮廓/体态参考，不可借用其无关衣物`;
+        return `${tag}：${ordinal}[图C·角色同人辅助视图] 同一模特「${charNameForLegend}」发型/侧背轮廓/体态参考（若为精修模式则作为姿态与服装底图），人脸五官始终严格以 Image 1 为唯一真值`;
       }
       if (!isParseSheet && id === parseSheetAssetId) {
-        return `${tag}：[产品解析图] 最高优先级服装结构、版型与工艺微距锚点，严禁改款融合`;
+        return `${tag}：${ordinal}[产品解析图] 最高优先级服装结构、版型与工艺微距锚点，严禁改款融合`;
       }
       if (includeStyleAnchor && id === styleAnchorAssetId) {
-        return `${tag}：[光影与色调基准图] 整套画册色温、影调与光感统一基准`;
+        return `${tag}：${ordinal}[光影与色调基准图] 整套画册色温、影调与光感统一基准${lockThisModule ? "；仅对齐光影色温，禁止用此图人物替换 Image 1 的脸" : ""}`;
       }
       if (brandSet.has(id)) {
-        return `${tag}：[图A·品牌 LOGO] 禁止重绘变形，仅允许单色反差适配`;
+        return `${tag}：${ordinal}[图A·品牌 LOGO] 禁止重绘变形，仅允许单色反差适配`;
       }
       if (sceneSet.has(id)) {
-        return `${tag}：[图B·参考场景] 仅锁定空间结构、建筑材质与光线方向，严禁借用场景中任何人物脸部`;
+        return `${tag}：${ordinal}[图B·参考场景] 仅锁定空间结构、建筑材质与光线方向，严禁借用场景中任何人物脸部`;
       }
       if (productSet.has(id) || allProductAssets.includes(id)) {
-        return `${tag}：[图D·产品实拍] 仅提取商品主色、版型、辅料与织物纹理；若图中含他人脸部绝对禁止借用！`;
+        return `${tag}：${ordinal}[图D·产品实拍] 仅提取服装款式/色彩/纹理，彻底忽略图中任何其他模特的脸与头部！`;
       }
-      return `${tag}：参考素材`;
+      return `${tag}：${ordinal}参考素材`;
     });
 
     const editorialUnit = buildEditorialPromptUnit({
@@ -1030,7 +1085,7 @@ export function compileDetailPrompts(project, rules = defaultKeywords) {
       layered,
       pureDataModule,
       productionMode,
-      hasPersonAssets,
+      hasPersonAssets: hasPersonAssets || Boolean(explicitFaceAnchorId),
       logoAllowed,
       parseSheetAssetId,
       styleAnchorAssetId,
@@ -1048,6 +1103,11 @@ export function compileDetailPrompts(project, rules = defaultKeywords) {
             locked: true,
             characterName: charNameForLegend,
             faceIndex: Math.max(1, boundAssets.indexOf(characterFaceAssetId) + 1),
+            isSeparateFromBaseShot: Boolean(
+              productionMode === "model_retouch" &&
+              modulePersonsRaw[0] &&
+              modulePersonsRaw[0] !== characterFaceAssetId,
+            ),
           }
         : undefined,
     });
@@ -1062,6 +1122,8 @@ export function compileDetailPrompts(project, rules = defaultKeywords) {
       moduleId: module.id,
       title: module.name,
       stage: Math.floor(idx / batchSize) + 1,
+      needs_model: needsModel,
+      ...(lockThisModule ? { face_lock_asset_id: characterFaceAssetId } : {}),
       ...(pureDataModule ? { pureDataModule: true } : {}),
       positive_prompt: editorialUnit.positive_prompt,
       negative_prompt: editorialUnit.negative_prompt,
@@ -1085,6 +1147,8 @@ export function compileDetailPrompts(project, rules = defaultKeywords) {
         stylingAnchor,
         parseSheetAssetId: parseSheetAssetId || null,
         styleAnchorAssetId: styleAnchorAssetId || null,
+        faceAnchorAssetId: explicitFaceAnchorId || null,
+        faceAnchorCropAssetId: explicitFaceCropId || null,
       },
       hemlineDrop,
       sizeChart,
@@ -1131,11 +1195,16 @@ export async function queueDetailImages(store, config, user, id, onlyModuleId, o
     shouldMarkAutoPilot = true;
   } else {
     const batchUnits = compiled.units.filter(unit => !unit.pureDataModule && !(autoPilot && parseSheetDone && unit.moduleId === "DP-00"));
-    units = onlyModuleId
-      ? compiled.units.filter(unit => unit.moduleId === onlyModuleId)
-      : Number.isInteger(onlyStage) && onlyStage >= 1
-        ? batchUnits.filter(unit => unit.stage === onlyStage)
-        : batchUnits;
+    const requestedModuleIds = Array.isArray(options?.moduleIds)
+      ? [...new Set(options.moduleIds.map(v => String(v || "").trim()).filter(Boolean))]
+      : [];
+    units = requestedModuleIds.length
+      ? batchUnits.filter(unit => requestedModuleIds.includes(unit.moduleId))
+      : onlyModuleId
+        ? compiled.units.filter(unit => unit.moduleId === onlyModuleId)
+        : Number.isInteger(onlyStage) && onlyStage >= 1
+          ? batchUnits.filter(unit => unit.stage === onlyStage)
+          : batchUnits;
   }
   if (!units.length) fail("没有需要 AI 生成底图的模块（纯数据卡片模块可在「排版与导出」中免费渲染）");
   for (const unit of units) {
@@ -1221,7 +1290,13 @@ async function processSingleDetailJob(store, config, job) {
       const images = [];
       for (const id of ids) {
         const asset = await store.readAsset(id);
-        const buffer = await sharp(asset.buffer).rotate().resize({ width: 1600, height: 1600, fit: "inside", withoutEnlargement: true }).jpeg({ quality: 82 }).toBuffer();
+        // 人脸锁死主锚点采用 q=95 + 4:4:4 无色度子采样高保真编码，保留五官锐度与微肌理
+        const isFaceLockAnchor = Boolean(job.unit.face_lock_asset_id && id === job.unit.face_lock_asset_id);
+        const buffer = await sharp(asset.buffer)
+          .rotate()
+          .resize({ width: 1600, height: 1600, fit: "inside", withoutEnlargement: true })
+          .jpeg(isFaceLockAnchor ? { quality: 95, chromaSubsampling: "4:4:4" } : { quality: 82 })
+          .toBuffer();
         images.push(`data:image/jpeg;base64,${buffer.toString("base64")}`);
       }
       const body = keyframeImageBody(route, { prompt: `${job.unit.positive_prompt}\n排除：${job.unit.negative_prompt}`, images, aspectRatio: job.unit.output_ratio });

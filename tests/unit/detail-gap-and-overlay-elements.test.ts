@@ -6,6 +6,7 @@ import {
   buildDetailPlatformExportZip,
   composeDetailModuleImage,
   renderModuleLayerPackage,
+  sampleRegionLumaStatsFromRaw,
   type DetailProjectLike,
 } from "../../apps/api/src/modules/aigc/detail-commerce.js";
 import {
@@ -17,12 +18,17 @@ import { saveDetailProject } from "../../packages/aigc-engine/vendor/cloud/detai
 import {
   OVERLAY_ELEMENTS_SCHEMA_VERSION,
   OVERLAY_FONT_STACKS,
+  applyAutoContrastToElements,
   buildDefaultOverlayElements,
   estimateDetectedFontSize,
   fitElementBoxForText,
   isDetectedElementDirty,
   isElementEquivalentToOriginal,
+  isLightHexOrRgba,
+  relativeLuminance,
   resolveModuleOverlayElements,
+  resolveReadableTextStyle,
+  wcagContrastRatio,
 } from "../../packages/aigc-engine/vendor/shared/detail-overlay-layout.mjs";
 import { extractDownloadFileName } from "../../apps/web/src/aigc/detail-studio/download-utils.js";
 
@@ -1047,5 +1053,84 @@ describe("详情页屏间自定义间距与可视化元素编辑", () => {
     expect(pkg.width).toBeGreaterThan(pkg.height);
     expect(Math.abs(pkg.width / pkg.height - 16 / 9)).toBeLessThan(0.05);
     expect(pkg.psdBuffer.toString("ascii", 0, 4)).toBe("8BPS");
+  });
+
+  it("WCAG 2.1 高对比度算法正确处理深底、浅底与跨明暗交界区（自动加柔雾衬底）", () => {
+    expect(wcagContrastRatio(relativeLuminance(0, 0, 0), relativeLuminance(255, 255, 255))).toBeCloseTo(21, 0);
+    expect(isLightHexOrRgba("#FAF8F4")).toBe(true);
+    expect(isLightHexOrRgba("#181614")).toBe(false);
+
+    // 均匀深色裙摆底 → 纯净浅字 + 透明底
+    const darkStyled = resolveReadableTextStyle(
+      { meanLuma: 38, p15Luma: 22, p85Luma: 55 },
+      { themeKey: "morandi_orient", kind: "text", role: "headline" },
+    );
+    expect(isLightHexOrRgba(darkStyled.color)).toBe(true);
+    expect(darkStyled.bgColor).toBeUndefined();
+
+    // 均匀浅色墙面底 → 深炭墨黑字 + 透明底
+    const lightStyled = resolveReadableTextStyle(
+      { meanLuma: 225, p15Luma: 205, p85Luma: 242 },
+      { themeKey: "morandi_orient", kind: "text", role: "headline" },
+    );
+    expect(isLightHexOrRgba(lightStyled.color)).toBe(false);
+    expect(lightStyled.bgColor).toBeUndefined();
+
+    // 跨浅墙与深色裙摆高反差交界区 → 高对比字色 + 克制柔雾衬底
+    const splitDark = resolveReadableTextStyle(
+      { meanLuma: 112, p15Luma: 28, p85Luma: 215 },
+      { themeKey: "morandi_orient", kind: "text", role: "headline" },
+    );
+    expect(splitDark.color).toBe("#FFFFFF");
+    expect(splitDark.bgColor).toContain("rgba(20,18,16");
+
+    const splitLight = resolveReadableTextStyle(
+      { meanLuma: 185, p15Luma: 35, p85Luma: 228 },
+      { themeKey: "morandi_orient", kind: "text", role: "headline" },
+    );
+    expect(isLightHexOrRgba(splitLight.color)).toBe(false);
+    expect(splitLight.bgColor).toContain("rgba(248,245,240");
+
+    // 批量应用跳过 LOGO 和未改动检测热区
+    const out = applyAutoContrastToElements(
+      [
+        { id: "h", kind: "text", role: "headline", source: "layered", text: "轻盈漫步", x: 6, y: 60, width: 80, color: "#1E1B18" },
+        { id: "l", kind: "logo", role: "logo", assetId: "logo-1", x: 5, y: 4, width: 18 },
+        { id: "d", kind: "text", role: "body", source: "detected", text: "原字", x: 6, y: 70, width: 50, color: "#1E1B18" },
+      ],
+      () => ({ meanLuma: 40, p15Luma: 25, p85Luma: 58 }),
+      "morandi_orient",
+    );
+    expect(out.changed).toBe(1);
+    expect(isLightHexOrRgba(out.elements[0].color)).toBe(true);
+    expect(out.elements[2].color).toBe("#1E1B18");
+  });
+
+  it("sampleRegionLumaStatsFromRaw 准确计算左亮右暗交界区像素亮度分布", async () => {
+    const raw = await sharp({
+      create: { width: 100, height: 100, channels: 3, background: "#ECE8E1" },
+    })
+      .composite([
+        {
+          input: await sharp({
+            create: { width: 50, height: 100, channels: 3, background: "#1E1B18" },
+          })
+            .png()
+            .toBuffer(),
+          left: 50,
+          top: 0,
+        },
+      ])
+      .removeAlpha()
+      .raw()
+      .toBuffer();
+
+    const leftStats = sampleRegionLumaStatsFromRaw(raw, 100, 100, 3, { x: 2, y: 10, width: 40, height: 40 });
+    const rightStats = sampleRegionLumaStatsFromRaw(raw, 100, 100, 3, { x: 55, y: 10, width: 40, height: 40 });
+    const splitStats = sampleRegionLumaStatsFromRaw(raw, 100, 100, 3, { x: 20, y: 10, width: 60, height: 40 });
+
+    expect(leftStats!.meanLuma).toBeGreaterThan(200);
+    expect(rightStats!.meanLuma).toBeLessThan(60);
+    expect(splitStats!.p85Luma - splitStats!.p15Luma).toBeGreaterThan(150);
   });
 });

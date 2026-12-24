@@ -53,6 +53,7 @@ export const DEFAULT_PROMPT_PREFIX: string;
 export const DEFAULT_PHOTOGRAPHY_PRESET: string;
 export const DEFAULT_STILL_LIFE_PHOTOGRAPHY_PRESET: string;
 export const PORTRAIT_REALISM_RULES: string;
+export const FACE_LOCKED_PORTRAIT_REALISM_RULES: string;
 export const GLOBAL_NEGATIVE_RULES: string;
 export const QUIET_LUXURY_DIRECTIVE: string;
 export const DEFAULT_CRAFT_KEYWORDS: Record<string, string[]>;
@@ -110,6 +111,7 @@ export function buildAssetRoleLegend(
   project?: Record<string, any> | null,
   parseSheetAssetId?: string | null,
   styleAnchorAssetId?: string | null,
+  faceAnchorAssetId?: string | null,
 ): string[];
 export function buildEditorialPromptUnit(params: Record<string, any>): {
   positive_prompt: string;

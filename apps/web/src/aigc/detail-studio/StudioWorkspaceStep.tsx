@@ -17,6 +17,7 @@ import {
   Input,
   InputNumber,
   Modal,
+  Popconfirm,
   Popover,
   Segmented,
   Select,
@@ -34,6 +35,7 @@ import {
   AlignRightOutlined,
   ArrowDownOutlined,
   ArrowUpOutlined,
+  BgColorsOutlined,
   BorderOutlined,
   CopyOutlined,
   DeleteOutlined,
@@ -43,6 +45,7 @@ import {
   EyeInvisibleOutlined,
   EyeOutlined,
   HolderOutlined,
+  LockOutlined,
   PlusOutlined,
   ReloadOutlined,
   ScissorOutlined,
@@ -120,6 +123,9 @@ export interface StudioWorkspaceStepProps {
   localFolderConnected: boolean;
   localComposedPreviews: Record<string, string>;
   replaceModuleImage: (moduleId: string, file: File) => Promise<void>;
+  lockFaceAnchor: (assetId: string | null) => Promise<void>;
+  regenerateOtherModelModules: (excludeModuleId?: string) => Promise<void>;
+  optimizeModuleContrast: (moduleId: string) => Promise<void>;
   runAction: (action: string, input?: Item, successText?: string) => Promise<unknown>;
   onSuccess: (msg: string) => void;
   onError: (msg: string) => void;
@@ -178,6 +184,9 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
     localFolderConnected,
     localComposedPreviews,
     replaceModuleImage,
+    lockFaceAnchor,
+    regenerateOtherModelModules,
+    optimizeModuleContrast,
     runAction,
     onSuccess,
     onError,
@@ -214,8 +223,24 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
     screenGapPx > 0 ? Math.max(2, Math.round((screenGapPx * 392) / 750)) : 0;
 
   const linkedChar = draft.linkedLibraries?.character;
+  const faceAnchorId = String(editorial.faceAnchorAssetId || "");
+  const faceAnchorCropId = String(editorial.faceAnchorCropAssetId || "");
   const lockedFaceAssetId: string | undefined =
-    linkedChar?.faceAssetId || (linkedChar?.id ? draft.assets?.person?.[0] : undefined);
+    faceAnchorCropId || faceAnchorId || linkedChar?.faceAssetId || draft.assets?.person?.[0];
+  const hasFaceCropAnchor = Boolean(faceAnchorCropId && faceAnchorId);
+  const otherModelModuleCount = useMemo(
+    () =>
+      enabledModules.filter((m) => {
+        if (m.id === selectedModule?.id) return false;
+        if (["parse_sheet", "size", "material", "fitting", "detail", "story", "ending"].includes(m.type)) {
+          return false;
+        }
+        const rawId = activeRawAssetForModule(m, outputs);
+        if (faceAnchorId && rawId === faceAnchorId) return false;
+        return true;
+      }).length,
+    [enabledModules, faceAnchorId, outputs, selectedModule?.id],
+  );
 
   const parseSheetModule = useMemo(
     () => modules.find((m) => m.type === "parse_sheet"),
@@ -317,6 +342,9 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
   );
   const isCurrentStyleAnchor = Boolean(
     selectedRawAsset && styleAnchorId === selectedRawAsset,
+  );
+  const isCurrentFaceAnchor = Boolean(
+    selectedRawAsset && faceAnchorId === selectedRawAsset,
   );
   const selectedUnit = useMemo(() => {
     if (!selectedModule) return undefined;
@@ -1082,6 +1110,11 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                           </div>
                         </div>
                       )}
+                      {Boolean(faceAnchorId && rawId === faceAnchorId) && (
+                        <span className="dst-face-anchor-badge" title="已锁定此屏模特人脸为全套基准">
+                          <LockOutlined /> 人脸基准
+                        </span>
+                      )}
                     </div>
                   );
                 })}
@@ -1250,6 +1283,15 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                                   LOGO
                                 </Button>
                               )}
+                              <Tooltip title="按底图与服装明暗自动调整文字高对比度，跨明暗交界区自动叠加柔雾衬底">
+                                <Button
+                                  size="small"
+                                  icon={<BgColorsOutlined />}
+                                  onClick={() => void optimizeModuleContrast(selectedModule.id)}
+                                >
+                                  高对比
+                                </Button>
+                              </Tooltip>
                               <Dropdown
                                 trigger={["click"]}
                                 placement="bottomRight"
@@ -1841,24 +1883,64 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                         {selectedRawAsset && (
                           <Space wrap style={{ marginBottom: 10 }}>
                             {selectedModule.type !== "parse_sheet" && !selectedIsPureData && (
-                              <Button
-                                size="small"
-                                type={isCurrentStyleAnchor ? "primary" : "default"}
-                                icon={<SunOutlined />}
-                                onClick={() => {
-                                  const nextAnchor = isCurrentStyleAnchor
-                                    ? undefined
-                                    : selectedRawAsset;
-                                  window.dispatchEvent(
-                                    new CustomEvent("xuti-detail-style-anchor", {
-                                      detail: { assetId: nextAnchor },
-                                    }),
-                                  );
-                                }}
-                              >
-                                {isCurrentStyleAnchor ? "已设光影基准" : "设为光影基准"}
-                              </Button>
+                              <>
+                                <Tooltip title="将此屏模特人脸锁定为全套唯一基准（自动提取高清头肩特写并置顶到 Image 1）">
+                                  <Button
+                                    size="small"
+                                    type={isCurrentFaceAnchor ? "primary" : "default"}
+                                    icon={<LockOutlined />}
+                                    loading={busy === "lock-face"}
+                                    onClick={() =>
+                                      void lockFaceAnchor(
+                                        isCurrentFaceAnchor ? null : selectedRawAsset,
+                                      )
+                                    }
+                                  >
+                                    {isCurrentFaceAnchor ? "已锁人脸基准" : "锁定此人脸"}
+                                  </Button>
+                                </Tooltip>
+                                <Button
+                                  size="small"
+                                  type={isCurrentStyleAnchor ? "primary" : "default"}
+                                  icon={<SunOutlined />}
+                                  onClick={() => {
+                                    const nextAnchor = isCurrentStyleAnchor
+                                      ? undefined
+                                      : selectedRawAsset;
+                                    window.dispatchEvent(
+                                      new CustomEvent("xuti-detail-style-anchor", {
+                                        detail: { assetId: nextAnchor },
+                                      }),
+                                    );
+                                  }}
+                                >
+                                  {isCurrentStyleAnchor ? "已设光影基准" : "设为光影基准"}
+                                </Button>
+                              </>
                             )}
+                            {faceAnchorId &&
+                              otherModelModuleCount > 0 &&
+                              selectedModule.type !== "parse_sheet" &&
+                              !selectedIsPureData && (
+                                <Popconfirm
+                                  title={`按已锁定人脸重绘其余 ${otherModelModuleCount} 张出镜分镜？`}
+                                  description="将提交云端生图队列并按供应商回执计量，不影响纯规格表与当前基准屏。"
+                                  okText="确认重绘"
+                                  cancelText="取消"
+                                  onConfirm={() =>
+                                    void regenerateOtherModelModules(selectedModule.id)
+                                  }
+                                >
+                                  <Button
+                                    size="small"
+                                    icon={<ReloadOutlined />}
+                                    disabled={!imageModelConfigured}
+                                    loading={busy === "generate"}
+                                  >
+                                    重绘其他屏 ({otherModelModuleCount})
+                                  </Button>
+                                </Popconfirm>
+                              )}
                             <Button
                               size="small"
                               icon={<ExpandOutlined />}
@@ -1952,7 +2034,9 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                                         alt="人脸锁死锚点"
                                         decoding="async"
                                       />
-                                      <span className="dst-bind-thumb-tag">🔒锁脸</span>
+                                      <span className="dst-bind-thumb-tag">
+                                        {hasFaceCropAnchor ? "🔒锁脸特写" : "🔒锁脸"}
+                                      </span>
                                     </div>
                                   )}
                                 {parseSheetDoneId &&

@@ -28,6 +28,8 @@ export function compileDetailPrompts(
       stylingAnchor: string;
       parseSheetAssetId: string | null;
       styleAnchorAssetId?: string | null;
+      faceAnchorAssetId?: string | null;
+      faceAnchorCropAssetId?: string | null;
     };
     hemlineDrop: any;
     sizeChart: any;
@@ -42,6 +44,6 @@ export function queueDetailImages(
   id: string,
   onlyModuleId?: string,
   onlyStage?: number,
-  options?: { autoPilot?: boolean },
+  options?: { autoPilot?: boolean; moduleIds?: string[] },
 ): Promise<any[]>;
 export function processDetailJobs(store: any, config: any): Promise<void>;

@@ -34,9 +34,12 @@ import {
   OVERLAY_FONT_STACKS,
   estimateDetectedFontSize,
   isDetectedElementDirty,
+  isLightHexOrRgba,
   measureCjkTextUnits,
   resolveModuleOverlayElements,
+  resolveReadableTextStyle,
   type DetailOverlayElement,
+  type RegionLumaStats,
 } from "../../../../../packages/aigc-engine/vendor/shared/detail-overlay-layout.mjs";
 import { encodeLayeredPsd, type PsdLayerInput } from "./psd-writer.js";
 import { extractJsonObject, extractMessageText } from "../../ai-chat-response.js";
@@ -195,67 +198,67 @@ const THEME_TOKENS: Record<
   morandi_orient: {
     canvasBg: "#F4F1EC",
     panelBg: "rgba(251,249,245,0.94)",
-    panelBorder: "rgba(140,90,60,0.22)",
-    textPrimary: "#24211E",
-    textSecondary: "#6C665F",
-    accent: "#8C5A3C",
+    panelBorder: "rgba(140,90,60,0.28)",
+    textPrimary: "#1E1B18",
+    textSecondary: "#3F3A35",
+    accent: "#7A4B2F",
     accentText: "#FBF9F5",
     rowAlt: "#EBE5DC",
     gradientTop: "rgba(244,241,236,0)",
     gradientBottom: "rgba(244,241,236,0.95)",
-    divider: "rgba(140,90,60,0.18)",
+    divider: "rgba(140,90,60,0.45)",
   },
   editorial_light: {
     canvasBg: "#F7F5F2",
     panelBg: "rgba(255,255,255,0.92)",
-    panelBorder: "rgba(24,24,27,0.08)",
+    panelBorder: "rgba(24,24,27,0.12)",
     textPrimary: "#18181B",
-    textSecondary: "#52525B",
+    textSecondary: "#3F3F46",
     accent: "#18181B",
     accentText: "#FFFFFF",
     rowAlt: "#F1EFEA",
     gradientTop: "rgba(255,255,255,0)",
     gradientBottom: "rgba(247,245,242,0.96)",
-    divider: "rgba(24,24,27,0.1)",
+    divider: "rgba(24,24,27,0.36)",
   },
   editorial_dark: {
     canvasBg: "#111216",
     panelBg: "rgba(20,22,28,0.88)",
-    panelBorder: "rgba(255,255,255,0.12)",
-    textPrimary: "#F4F4F5",
-    textSecondary: "#A1A1AA",
+    panelBorder: "rgba(255,255,255,0.16)",
+    textPrimary: "#F7F7F8",
+    textSecondary: "#D4D4D8",
     accent: "#E4E4E7",
     accentText: "#111216",
     rowAlt: "rgba(255,255,255,0.04)",
     gradientTop: "rgba(17,18,22,0)",
     gradientBottom: "rgba(17,18,22,0.95)",
-    divider: "rgba(255,255,255,0.1)",
+    divider: "rgba(255,255,255,0.42)",
   },
   minimal_luxury: {
     canvasBg: "#FBF9F6",
     panelBg: "rgba(251,249,246,0.9)",
-    panelBorder: "rgba(120,98,74,0.16)",
-    textPrimary: "#2B2620",
-    textSecondary: "#6B6257",
-    accent: "#7C5F42",
+    panelBorder: "rgba(120,98,74,0.24)",
+    textPrimary: "#231F1A",
+    textSecondary: "#433C34",
+    accent: "#6B5035",
     accentText: "#FFFFFF",
     rowAlt: "#F3EEE7",
     gradientTop: "rgba(251,249,246,0)",
     gradientBottom: "rgba(251,249,246,0.96)",
-    divider: "rgba(120,98,74,0.14)",
+    divider: "rgba(120,98,74,0.42)",
   },
   promo_bold: {
     canvasBg: "#FFFFFF",
     panelBg: "rgba(255,255,255,0.96)",
-    panelBorder: "rgba(194,65,12,0.18)",
+    panelBorder: "rgba(194,65,12,0.22)",
     textPrimary: "#18181B",
-    textSecondary: "#52525B",
+    textSecondary: "#3F3F46",
     accent: "#B45309",
     accentText: "#FFFFFF",
     rowAlt: "#FEF3C7",
     gradientTop: "rgba(255,255,255,0)",
     gradientBottom: "rgba(255,255,255,0.96)",
-    divider: "rgba(24,24,27,0.1)",
+    divider: "rgba(24,24,27,0.36)",
   },
 };
 
@@ -843,16 +846,186 @@ function buildDataCardSvg(params: {
   return parts.join("");
 }
 
-/** 构造杂志画册级底图叠加文字 SVG（纤细眉标 + 柔雾渐变 + 安全留白） */
+/**
+ * 从已解码的 raw RGB/RGBA 缓冲中采样百分比区域的明暗统计（mean / p15 / p85，范围 0..255）。
+ * 与前端 InteractiveOverlayCanvas 离屏 Canvas 采样口径完全一致，供对比度引擎复用。
+ */
+export function sampleRegionLumaStatsFromRaw(
+  rawBuf: Buffer,
+  width: number,
+  height: number,
+  channels: number,
+  box: { x: number; y: number; width: number; height: number },
+): RegionLumaStats | null {
+  if (!rawBuf?.length || width < 1 || height < 1 || channels < 3) return null;
+  const x0 = Math.max(0, Math.min(width - 1, Math.floor((Number(box.x || 0) / 100) * width)));
+  const y0 = Math.max(0, Math.min(height - 1, Math.floor((Number(box.y || 0) / 100) * height)));
+  const x1 = Math.max(x0 + 1, Math.min(width, Math.ceil(((Number(box.x || 0) + Number(box.width || 10)) / 100) * width)));
+  const y1 = Math.max(y0 + 1, Math.min(height, Math.ceil(((Number(box.y || 0) + Number(box.height || 5)) / 100) * height)));
+  const area = (x1 - x0) * (y1 - y0);
+  const step = Math.max(1, Math.floor(Math.sqrt(area / 600)));
+  const lumas: number[] = [];
+  let sum = 0;
+  for (let py = y0; py < y1; py += step) {
+    for (let px = x0; px < x1; px += step) {
+      const idx = (py * width + px) * channels;
+      if (idx + 2 >= rawBuf.length) continue;
+      const luma = 0.2126 * rawBuf[idx] + 0.7152 * rawBuf[idx + 1] + 0.0722 * rawBuf[idx + 2];
+      lumas.push(luma);
+      sum += luma;
+    }
+  }
+  if (!lumas.length) return null;
+  lumas.sort((a, b) => a - b);
+  return {
+    meanLuma: Math.round((sum / lumas.length) * 10) / 10,
+    p15Luma: Math.round(lumas[Math.floor((lumas.length - 1) * 0.15)] * 10) / 10,
+    p85Luma: Math.round(lumas[Math.floor((lumas.length - 1) * 0.85)] * 10) / 10,
+  };
+}
+
+/**
+ * 依据归一化人脸框（0..1000）计算商业头肩特写裁切矩形。
+ * 若人脸高度已占原图 ≥ 48%（本身已是清晰大头特写）或坐标非法，返回 null（直接使用原图）。
+ */
+export function computeHeadshotCropRect(
+  width: number,
+  height: number,
+  faceBox?: { ymin?: number; xmin?: number; ymax?: number; xmax?: number } | null,
+): { left: number; top: number; width: number; height: number } | null {
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width < 160 || height < 160) return null;
+  if (!faceBox || typeof faceBox !== "object") return null;
+  const ymin = Number(faceBox.ymin);
+  const xmin = Number(faceBox.xmin);
+  const ymax = Number(faceBox.ymax);
+  const xmax = Number(faceBox.xmax);
+  if (![ymin, xmin, ymax, xmax].every(Number.isFinite)) return null;
+  if (xmin < 0 || ymin < 0 || xmax > 1000 || ymax > 1000 || xmax <= xmin || ymax <= ymin) return null;
+  const fwNorm = (xmax - xmin) / 1000;
+  const fhNorm = (ymax - ymin) / 1000;
+  if (fwNorm < 0.04 || fhNorm < 0.04 || fwNorm > 0.95 || fhNorm > 0.95) return null;
+  // 本身已是清晰大头特写时无需多余裁切
+  if (fhNorm >= 0.48) return null;
+
+  const fx0 = (xmin / 1000) * width;
+  const fy0 = (ymin / 1000) * height;
+  const fx1 = (xmax / 1000) * width;
+  const fy1 = (ymax / 1000) * height;
+  const fw = fx1 - fx0;
+  const fh = fy1 - fy0;
+  const cx = (fx0 + fx1) / 2;
+
+  // 按黄金商业头肩特写外扩：保发顶/发际线(+0.65h)、下颌/颈部(+0.75h)、耳廓/鬓角(±0.65w)
+  let cropTop = Math.max(0, fy0 - fh * 0.65);
+  let cropBottom = Math.min(height, fy1 + fh * 0.75);
+  const cropH = cropBottom - cropTop;
+  let cropW = Math.max(fw * 2.3, cropH * 0.8);
+  cropW = Math.min(width, cropW);
+  let cropLeft = cx - cropW / 2;
+  if (cropLeft < 0) cropLeft = 0;
+  if (cropLeft + cropW > width) cropLeft = width - cropW;
+  const left = Math.max(0, Math.round(cropLeft));
+  const top = Math.max(0, Math.round(cropTop));
+  const outW = Math.min(width - left, Math.round(cropW));
+  const outH = Math.min(height - top, Math.round(cropBottom - cropTop));
+  if (outW < 120 || outH < 120) return null;
+  return { left, top, width: outW, height: outH };
+}
+
+/**
+ * 复用站内 aigc_compile 视觉模型定位主模特人脸框，并从原始高清图像无损裁出头肩特写锚点。
+ * 任何离线、低置信度或异常情况均安全返回 null（优雅回退使用原图作为锁脸基准）。
+ */
+async function extractHeadshotFaceCrop(
+  buffer: Buffer,
+): Promise<{ croppedBuffer: Buffer | null; reason?: string }> {
+  try {
+    const rotated = sharp(buffer, { limitInputPixels: 64_000_000 }).rotate();
+    const meta = await rotated.clone().metadata();
+    const origW = meta.width || 0;
+    const origH = meta.height || 0;
+    if (origW < 160 || origH < 160) {
+      return { croppedBuffer: null, reason: "原图尺寸较小，直接使用原图" };
+    }
+    const probe = await rotated
+      .clone()
+      .resize({ width: 768, height: 768, fit: "inside", withoutEnlargement: true })
+      .jpeg({ quality: 82 })
+      .toBuffer();
+    const routed = await executeChatWithQuotaFallback({
+      feature: "aigc_compile",
+      needsVision: true,
+      needsStructured: true,
+      maxTokens: 400,
+      responseFormat: { type: "json_object" },
+      messages: [
+        {
+          role: "system",
+          content: "你是精确的人脸边界框检测助手，只输出合法 JSON，不输出解释文本。",
+        },
+        {
+          role: "user",
+          content: [
+            {
+              type: "text",
+              text: '请定位图中主模特（面积最大、最清晰的人物）的人脸边界框（仅面部五官轮廓，含额头与下巴），按 0~1000 归一化坐标严格返回 JSON：{"hasFace": true, "confidence": 0.95, "faceBox": {"ymin": 0, "xmin": 0, "ymax": 0, "xmax": 0}}。若无清晰人脸则返回 {"hasFace": false, "confidence": 0, "faceBox": null}。',
+            },
+            {
+              type: "image_url",
+              image_url: { url: `data:image/jpeg;base64,${probe.toString("base64")}` },
+            },
+          ],
+        },
+      ],
+    });
+    const rawText = extractMessageText(routed.payload?.choices?.[0]?.message) || routed.rawText || "";
+    const parsed = extractJsonObject(rawText) as Record<string, any> | null;
+    if (!parsed || parsed.hasFace !== true || Number(parsed.confidence || 0) < 0.55) {
+      return { croppedBuffer: null, reason: "未检出高置信度人脸，直接使用原图锁定" };
+    }
+    const rect = computeHeadshotCropRect(origW, origH, parsed.faceBox);
+    if (!rect) {
+      return { croppedBuffer: null, reason: "当前已是清晰人脸特写，直接使用原图锁定" };
+    }
+    const croppedBuffer = await sharp(buffer, { limitInputPixels: 64_000_000 })
+      .rotate()
+      .extract(rect)
+      .resize({ width: 1024, height: 1280, fit: "inside", withoutEnlargement: true })
+      .jpeg({ quality: 95, chromaSubsampling: "4:4:4" })
+      .toBuffer();
+    return { croppedBuffer };
+  } catch {
+    return { croppedBuffer: null, reason: "视觉特写提取暂不可用，已自动回退使用原图锁定" };
+  }
+}
+
+/** 构造杂志画册级底图叠加文字 SVG（纤细眉标 + 柔雾渐变 + 安全留白 + 自动高对比度） */
 function buildPhotoOverlaySvg(params: {
   width: number;
   height: number;
   theme: DetailOverlayTheme;
   module: DetailModuleInput;
   project: DetailProjectLike;
+  bgSample?: RegionLumaStats | null;
 }): string {
-  const { width, height, module, project } = params;
+  const { width, height, module, project, bgSample } = params;
   const t = THEME_TOKENS[params.theme] || THEME_TOKENS.editorial_light;
+  const titleStyle = bgSample
+    ? resolveReadableTextStyle(bgSample, { themeKey: params.theme, kind: "text", role: "headline" })
+    : { color: t.textPrimary, bgColor: undefined, mode: "default" };
+  const subStyle = bgSample
+    ? resolveReadableTextStyle(bgSample, { themeKey: params.theme, kind: "text", role: "subheadline" })
+    : { color: t.textSecondary, bgColor: undefined, mode: "default" };
+  const accentStyle = bgSample
+    ? resolveReadableTextStyle(bgSample, { themeKey: params.theme, kind: "text", role: "price" })
+    : { color: t.accent, bgColor: undefined, mode: "default" };
+  const isDarkBgSample = Boolean(bgSample && titleStyle.mode.includes("dark"));
+  const effectiveGradBottom = isDarkBgSample
+    ? "rgba(18,16,14,0.88)"
+    : titleStyle.mode === "split-light"
+      ? "rgba(248,245,240,0.92)"
+      : t.gradientBottom;
+  const effectiveGradTop = isDarkBgSample ? "rgba(18,16,14,0)" : t.gradientTop;
   const padX = 68;
   const headline = module.content?.headline || (module.type === "hero" ? project.product?.name : "") || "";
   const subheadline = module.content?.subheadline || "";
@@ -901,9 +1074,9 @@ function buildPhotoOverlaySvg(params: {
   const parts: string[] = [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
     `<defs><linearGradient id="${gradId}" x1="0" y1="${position === "top" ? "1" : "0"}" x2="0" y2="${position === "top" ? "0" : "1"}">`,
-    `<stop offset="0%" stop-color="${t.gradientTop}"/>`,
-    `<stop offset="68%" stop-color="${t.gradientBottom}" stop-opacity="0.78"/>`,
-    `<stop offset="100%" stop-color="${t.gradientBottom}"/>`,
+    `<stop offset="0%" stop-color="${effectiveGradTop}"/>`,
+    `<stop offset="68%" stop-color="${effectiveGradBottom}" stop-opacity="0.78"/>`,
+    `<stop offset="100%" stop-color="${effectiveGradBottom}"/>`,
     `</linearGradient></defs>`,
   ];
 
@@ -939,25 +1112,25 @@ function buildPhotoOverlaySvg(params: {
   }
   for (const line of titleLines) {
     parts.push(
-      `<text x="${padX}" y="${y + 20}" font-family="${escapeXml(FONT_STACK)}" font-size="54" font-weight="600" letter-spacing="1" fill="${t.textPrimary}">${escapeXml(line)}</text>`,
+      `<text x="${padX}" y="${y + 20}" font-family="${escapeXml(FONT_STACK)}" font-size="54" font-weight="600" letter-spacing="1" fill="${titleStyle.color}">${escapeXml(line)}</text>`,
     );
     y += 70;
   }
   for (const line of subLines) {
     parts.push(
-      `<text x="${padX}" y="${y + 10}" font-family="${escapeXml(FONT_STACK)}" font-size="27" font-weight="400" letter-spacing="1" fill="${t.textSecondary}">${escapeXml(line)}</text>`,
+      `<text x="${padX}" y="${y + 10}" font-family="${escapeXml(FONT_STACK)}" font-size="27" font-weight="400" letter-spacing="1" fill="${subStyle.color}">${escapeXml(line)}</text>`,
     );
     y += 38;
   }
   for (const line of bodyLines) {
     parts.push(
-      `<text x="${padX}" y="${y + 8}" font-family="${escapeXml(FONT_STACK)}" font-size="24" fill="${t.textSecondary}">${escapeXml(line)}</text>`,
+      `<text x="${padX}" y="${y + 8}" font-family="${escapeXml(FONT_STACK)}" font-size="24" fill="${subStyle.color}">${escapeXml(line)}</text>`,
     );
     y += 34;
   }
   if (price) {
     parts.push(
-      `<text x="${padX}" y="${y + 26}" font-family="${escapeXml(FONT_STACK)}" font-size="42" font-weight="600" fill="${t.accent}">${escapeXml(price)}</text>`,
+      `<text x="${padX}" y="${y + 26}" font-family="${escapeXml(FONT_STACK)}" font-size="42" font-weight="600" fill="${accentStyle.color}">${escapeXml(price)}</text>`,
     );
   }
   parts.push(`</svg>`);
@@ -1294,12 +1467,18 @@ function buildCustomElementsOverlaySvg(params: {
     const tx = align === "center" ? Math.round(pxX + pxW / 2) : align === "right" ? pxX + pxW : pxX;
     const boxH = el.height ? Math.round((Number(el.height) / 100) * height) : 0;
     const singleCentered = lines.length === 1 && boxH > fontSize * 1.05;
+    // 无衬底透明文字自动施加克制反向护读微描边（paint-order="stroke fill"），确保 librsvg 渲染锐利抗融色
+    const strokeAttrs = el.bgColor
+      ? ""
+      : isLightHexOrRgba(color)
+        ? ` paint-order="stroke fill" stroke="rgba(16,14,12,0.42)" stroke-width="${Math.max(1.5, Math.round(fontSize * 0.065 * 10) / 10)}" stroke-linejoin="round"`
+        : ` paint-order="stroke fill" stroke="rgba(255,255,255,0.48)" stroke-width="${Math.max(1.2, Math.round(fontSize * 0.055 * 10) / 10)}" stroke-linejoin="round"`;
     lines.forEach((line, idx) => {
       const ty = singleCentered
         ? pxY + Math.round((boxH + fontSize * 0.78) / 2)
         : pxY + fontSize + idx * lineHeight;
       parts.push(
-        `<text x="${tx}" y="${ty}" text-anchor="${textAnchor}" font-family="${escapeXml(fontStack)}" font-size="${fontSize}" font-weight="${escapeXml(fontWeight)}" letter-spacing="${letterSpacing}" fill="${escapeXml(color)}">${escapeXml(line)}</text>`,
+        `<text x="${tx}" y="${ty}" text-anchor="${textAnchor}" font-family="${escapeXml(fontStack)}" font-size="${fontSize}" font-weight="${escapeXml(fontWeight)}" letter-spacing="${letterSpacing}" fill="${escapeXml(color)}"${strokeAttrs}>${escapeXml(line)}</text>`,
       );
     });
   }
@@ -1635,7 +1814,25 @@ export async function composeDetailModuleImage(params: {
     return { buffer, width, height };
   }
 
-  const svg = buildPhotoOverlaySvg({ width, height, theme, module, project });
+  // 对传统无 elements 的叠层路径按局部底图明暗动态适配高对比字色与渐层衬底
+  let bgSample: RegionLumaStats | null = null;
+  if (baseImage) {
+    try {
+      const { data: rawData, info } = await base
+        .clone()
+        .removeAlpha()
+        .raw()
+        .toBuffer({ resolveWithObject: true });
+      const sampleBox =
+        module.overlay?.position === "top"
+          ? { x: 4, y: 2, width: 92, height: 32 }
+          : { x: 4, y: 62, width: 92, height: 36 };
+      bgSample = sampleRegionLumaStatsFromRaw(rawData, info.width, info.height, info.channels, sampleBox);
+    } catch {
+      bgSample = null;
+    }
+  }
+  const svg = buildPhotoOverlaySvg({ width, height, theme, module, project, bgSample });
   const buffer = await base
     .composite([{ input: Buffer.from(svg), top: 0, left: 0 }])
     .png({ compressionLevel: 8 })
@@ -2164,8 +2361,10 @@ export async function handleDetailCommerce(
         editorialConfig: sourceProject.editorialConfig
           ? {
               ...sourceProject.editorialConfig,
-              // 不继承具体款的光影基准图，避免跨款污染色调
+              // 不继承具体款的光影基准图与人脸成图基准，避免跨款串图污染
               styleAnchorAssetId: undefined,
+              faceAnchorAssetId: undefined,
+              faceAnchorCropAssetId: undefined,
             }
           : undefined,
         assets: {
@@ -2296,7 +2495,12 @@ export async function handleDetailCommerce(
           personFit: templateProj?.personFit || {},
           scene: templateProj?.scene || { name: "", preset: "智能适配", notes: "" },
           editorialConfig: templateProj?.editorialConfig
-            ? { ...templateProj.editorialConfig, styleAnchorAssetId: undefined }
+            ? {
+                ...templateProj.editorialConfig,
+                styleAnchorAssetId: undefined,
+                faceAnchorAssetId: undefined,
+                faceAnchorCropAssetId: undefined,
+              }
             : { productCategory: "apparel", visualStylePreset: "morandi_orient", includeParseSheet: true, compactLuxury: true, modelShotCount: 4 },
           productArchive: { productId: product.id, styleNo: product.styleNo },
           product: {
@@ -2339,7 +2543,7 @@ export async function handleDetailCommerce(
   }
 
   const match =
-    /^\/detail-projects\/([^/]+)\/(import-product|import-library|sync-to-vault|compose|export-zip|export-psd|qa|editorial-pack|apply-default-preset|vision-autofill|knowledge-enhance|extract-elements|split-layers)$/.exec(
+    /^\/detail-projects\/([^/]+)\/(import-product|import-library|sync-to-vault|compose|export-zip|export-psd|qa|editorial-pack|apply-default-preset|vision-autofill|knowledge-enhance|extract-elements|split-layers|lock-face-anchor)$/.exec(
       suffix,
     );
   if (!match) return false;
@@ -2352,6 +2556,87 @@ export async function handleDetailCommerce(
     role: actor.permissions.includes("aigc.manage") ? "super_admin" : "operator",
   };
   const project = getDetailProject(studio.store, user, projectId) as DetailProjectLike;
+
+  if (action === "lock-face-anchor" && req.method === "POST") {
+    const input = parse(
+      z
+        .object({
+          assetId: z.string().trim().min(1).max(80).nullable(),
+          extractFaceCrop: z.boolean().optional(),
+        })
+        .strict(),
+      await readJson(),
+    );
+    if (input.assetId === null) {
+      await studio.store.mutate((data: Record<string, any>) => {
+        const saved = data.detailProjects[projectId];
+        if (!saved) return;
+        const cfg = { ...(saved.editorialConfig || {}) };
+        delete cfg.faceAnchorAssetId;
+        delete cfg.faceAnchorCropAssetId;
+        saved.editorialConfig = cfg;
+        saved.updatedAt = new Date().toISOString();
+        saved.version = Number(saved.version || 0) + 1;
+      });
+      res.json({
+        project: getDetailProject(studio.store, user, projectId),
+        faceAnchorAssetId: null,
+        faceAnchorCropAssetId: null,
+        cropped: false,
+        notice: "已取消人脸锁死基准",
+      });
+      return true;
+    }
+
+    const meta = studio.store.data.assets?.[input.assetId];
+    if (!meta || meta.ownerId !== user.id || !String(meta.mime || "").startsWith("image/")) {
+      fail("ASSET_NOT_FOUND", "图片不存在或不属于当前账号", 404);
+    }
+
+    let croppedAssetId: string | undefined;
+    let notice = "已锁定此模特人脸为全套基准";
+    if (input.extractFaceCrop !== false) {
+      const read = await studio.store.readAsset(input.assetId);
+      if (read?.buffer?.length) {
+        const extracted = await extractHeadshotFaceCrop(read.buffer);
+        if (extracted.croppedBuffer?.length) {
+          const savedCrop = await studio.store.putAsset({
+            buffer: extracted.croppedBuffer,
+            name: "face-anchor-crop.jpg",
+            kind: "model",
+            mime: "image/jpeg",
+            ownerId: user.id,
+            projectId,
+            source: "detail-face-anchor",
+          });
+          croppedAssetId = savedCrop.path;
+          notice = "已锁定此模特人脸为全套基准（已自动提取高清头肩特写锚点）";
+        } else if (extracted.reason) {
+          notice = `已锁定此模特人脸为全套基准（${extracted.reason}）`;
+        }
+      }
+    }
+
+    await studio.store.mutate((data: Record<string, any>) => {
+      const saved = data.detailProjects[projectId];
+      if (!saved) return;
+      const cfg = { ...(saved.editorialConfig || {}), faceAnchorAssetId: input.assetId };
+      if (croppedAssetId) cfg.faceAnchorCropAssetId = croppedAssetId;
+      else delete cfg.faceAnchorCropAssetId;
+      saved.editorialConfig = cfg;
+      saved.updatedAt = new Date().toISOString();
+      saved.version = Number(saved.version || 0) + 1;
+    });
+
+    res.json({
+      project: getDetailProject(studio.store, user, projectId),
+      faceAnchorAssetId: input.assetId,
+      faceAnchorCropAssetId: croppedAssetId || null,
+      cropped: Boolean(croppedAssetId),
+      notice,
+    });
+    return true;
+  }
 
   if (action === "knowledge-enhance" && req.method === "POST") {
     const input = parse(detailKnowledgeEnhanceSchema, await readJson());
@@ -3330,6 +3615,8 @@ export async function handleDetailCommerce(
           ...(saved.editorialConfig || {}),
           ...preset.editorialConfig,
           styleAnchorAssetId: undefined,
+          faceAnchorAssetId: undefined,
+          faceAnchorCropAssetId: undefined,
         };
       }
       saved.assets = saved.assets || {};

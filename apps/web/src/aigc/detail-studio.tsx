@@ -47,7 +47,7 @@ import {
   type DetailLocalComposeResult,
   type DetailLocalFolderSession,
 } from "../desktop-client";
-import { studioApi, type Item } from "./api";
+import { studioApi, assetPreviewUrl, type Item } from "./api";
 import { AigcKnowledgeBar } from "./knowledge-bridge";
 import type { AigcKnowledgeHitSummary } from "../../../../packages/contracts/src/aigc-knowledge";
 import {
@@ -58,6 +58,7 @@ import {
 } from "../../../../packages/aigc-engine/vendor/shared/detail-overlay-layout.mjs";
 import { SetupStep } from "./detail-studio/SetupStep";
 import { StudioWorkspaceStep } from "./detail-studio/StudioWorkspaceStep";
+import { computeAutoContrastForUrl } from "./detail-studio/InteractiveOverlayCanvas";
 import { LibraryModals } from "./detail-studio/LibraryModals";
 import {
   EMPTY_FLATLAY,
@@ -250,6 +251,7 @@ export function DetailStudio({
   const savedResetTimerRef = useRef<number | undefined>(undefined);
   const syncSeqRef = useRef(0);
   const autoExtractedRef = useRef<Set<string>>(new Set());
+  const autoContrastedRef = useRef<Set<string>>(new Set());
   const inFlightExtractKeysRef = useRef<Set<string>>(new Set());
   const extractFailCountRef = useRef<Map<string, number>>(new Map());
   const preloadEpochRef = useRef(0);
@@ -999,6 +1001,106 @@ export function DetailStudio({
   const parseSheetDoneId =
     parseSheetJob?.status === "done" ? parseSheetJob.outputAssetId : undefined;
   const styleAnchorId = String(draft.editorialConfig?.styleAnchorAssetId || "");
+  const faceAnchorId = String(draft.editorialConfig?.faceAnchorAssetId || "");
+  const faceAnchorCropId = String(draft.editorialConfig?.faceAnchorCropAssetId || "");
+  const hasAnyFaceLock = Boolean(faceAnchorId || linkedChar?.id || draft.assets?.person?.length);
+
+  /** 锁定/取消锁定指定分镜的人脸作为全套唯一基准（服务端自动尝试裁出高清头肩特写） */
+  const lockFaceAnchor = useCallback(
+    async (assetId: string | null) => {
+      setBusy("lock-face");
+      try {
+        const saved = await save();
+        const res = await studioApi(`/detail-projects/${saved.id}/lock-face-anchor`, "POST", {
+          assetId,
+          extractFaceCrop: Boolean(assetId),
+        });
+        if (res?.project) {
+          setDraft(res.project);
+          setOutputs(res.project.jobs || []);
+          onDirty(false);
+        }
+        message.success(
+          res?.notice || (assetId ? "已锁定此模特人脸为全套基准" : "已取消人脸锁死基准"),
+        );
+        refresh();
+      } catch (e: unknown) {
+        message.error(e instanceof Error ? e.message : "设置人脸锁死基准失败");
+      } finally {
+        setBusy("");
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [draft, message, onDirty, refresh],
+  );
+
+  /** 按当前锁定的基准人脸一键定向重绘其余出镜模特屏 */
+  const regenerateOtherModelModules = useCallback(
+    async (excludeModuleId?: string) => {
+      const targetIds = enabledModules
+        .filter((m) => {
+          if (m.id === excludeModuleId) return false;
+          if (["parse_sheet", "size", "material", "fitting", "detail", "story", "ending"].includes(m.type)) {
+            return false;
+          }
+          const rawId = activeRawAssetForModule(m, outputs);
+          if (faceAnchorId && rawId === faceAnchorId) return false;
+          return true;
+        })
+        .map((m) => m.id);
+      if (!targetIds.length) {
+        message.info("没有需要重绘的其他出镜分镜");
+        return;
+      }
+      await runAction(
+        "generate",
+        { moduleIds: targetIds },
+        `已按锁定人脸提交重绘 ${targetIds.length} 张出镜分镜`,
+      );
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [enabledModules, faceAnchorId, message, outputs],
+  );
+
+  /** 按底图与服装明暗自动一键重算指定屏文字的高对比度配色（跨明暗交界区自动叠加柔雾衬底） */
+  const optimizeModuleContrast = useCallback(
+    async (moduleId: string) => {
+      const mod = (latestDraftRef.current.modules || []).find((m: Item) => m.id === moduleId);
+      if (!mod) return;
+      const rawId = mod.overlay?.cleanBaseAssetId || activeRawAssetForModule(mod, outputs);
+      if (!rawId) {
+        message.info("请先生成或上传该屏底图再适配高对比配色");
+        return;
+      }
+      const curElements: DetailOverlayElement[] = Array.isArray(mod.overlay?.elements)
+        ? mod.overlay.elements
+        : [];
+      if (!curElements.length) {
+        message.info("当前屏暂无可调整的文字或细线元素");
+        return;
+      }
+      const modTheme = mod.overlay?.theme || globalTheme;
+      const res = await computeAutoContrastForUrl(
+        assetPreviewUrl(rawId),
+        curElements,
+        modTheme,
+      );
+      if (!res.changed) {
+        message.success("当前文字与底图对比度已良好，无需调整");
+        return;
+      }
+      commitModuleChange(moduleId, (m) => ({
+        ...m,
+        overlay: {
+          ...m.overlay,
+          enabled: true,
+          elements: res.elements,
+        },
+      }));
+      message.success(`已自动优化 ${res.changed} 处元素为高对比配色`);
+    },
+    [commitModuleChange, globalTheme, message, outputs],
+  );
 
   useEffect(() => {
     if (!selectedModuleId && modules[0]?.id) {
@@ -1106,6 +1208,36 @@ export function DetailStudio({
             };
           }),
         }));
+        // 首次自动注入分层文字后，异步采样底图真实明暗自动切换高对比度字色与柔雾衬底
+        for (const [modId, hit] of updates.entries()) {
+          const contrastKey = `${modId}:${hit.rawId}`;
+          if (autoContrastedRef.current.has(contrastKey)) continue;
+          autoContrastedRef.current.add(contrastKey);
+          void computeAutoContrastForUrl(
+            assetPreviewUrl(hit.rawId),
+            hit.elements,
+            globalTheme,
+          ).then((res) => {
+            if (!res.changed) return;
+            setDraft((prev: Item) => ({
+              ...prev,
+              modules: (prev.modules || []).map((m: Item) => {
+                if (m.id !== modId) return m;
+                const curEls: DetailOverlayElement[] = Array.isArray(m.overlay?.elements)
+                  ? m.overlay.elements
+                  : [];
+                if (!curEls.length || curEls.some((el) => el.modified)) return m;
+                return {
+                  ...m,
+                  overlay: {
+                    ...m.overlay,
+                    elements: res.elements,
+                  },
+                };
+              }),
+            }));
+          });
+        }
       }
       return;
     }
@@ -1941,8 +2073,18 @@ export function DetailStudio({
               {stats.failed > 0 && (
                 <span className="dst-inline-pill is-failed">失败 {stats.failed}</span>
               )}
-              {linkedChar?.id && (
-                <Tooltip title={`已锁角色人脸：${linkedChar.name}`}>
+              {hasAnyFaceLock && (
+                <Tooltip
+                  title={
+                    faceAnchorId
+                      ? faceAnchorCropId
+                        ? "已锁定指定人脸基准（含高清头肩特写锚点）"
+                        : "已锁定指定模特人脸基准"
+                      : linkedChar?.id
+                        ? `已锁角色库人脸：${linkedChar.name}`
+                        : "已锁图C首张人脸作为主锚点"
+                  }
+                >
                   <span className="dst-status-icon is-lock">
                     <LockOutlined />
                   </span>
@@ -2174,6 +2316,9 @@ export function DetailStudio({
           localFolderConnected={Boolean(localFolder)}
           localComposedPreviews={localComposedPreviews}
           replaceModuleImage={replaceModuleImage}
+          lockFaceAnchor={lockFaceAnchor}
+          regenerateOtherModelModules={regenerateOtherModelModules}
+          optimizeModuleContrast={optimizeModuleContrast}
           runAction={runAction}
           onSuccess={(msg) => message.success(msg)}
           onError={(msg) => message.error(msg)}
