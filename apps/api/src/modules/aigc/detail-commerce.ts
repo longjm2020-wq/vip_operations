@@ -66,6 +66,7 @@ import {
   resolveAigcKnowledgeContext,
 } from "./aigc-knowledge.js";
 import { evaluateImageQa, type MediaQaReport } from "./media-qa.js";
+import { swapFacePhysical, verifyFaceIdentity } from "./cloud-face-lock.js";
 
 export type DetailOverlayTheme =
   | "morandi_orient"
@@ -2095,6 +2096,165 @@ function latestDoneAssetForModule(
   return jobs[0]?.outputAssetId;
 }
 
+/** 按优先级解析当前项目归属于该用户的人脸锁死基准资产 ID */
+function resolveProjectFaceAnchorAssetId(
+  project: DetailProjectLike,
+  store: Studio["store"],
+  userId: string,
+): string | undefined {
+  const editorial = (project as Record<string, any>).editorialConfig;
+  const linkedChar = (project as Record<string, any>).linkedLibraries?.character;
+  const candidates = [
+    editorial?.faceAnchorCropAssetId,
+    editorial?.faceAnchorAssetId,
+    linkedChar?.faceAssetId,
+    ...(Array.isArray(project.assets?.person) ? project.assets.person : []),
+  ];
+  for (const id of candidates) {
+    if (typeof id === "string" && id && store.data.assets?.[id]?.ownerId === userId) {
+      return id;
+    }
+  }
+  return undefined;
+}
+
+const faceLockRepairSchema = z
+  .object({
+    moduleId: z.string().min(1).max(64).optional(),
+    moduleIds: z.array(z.string().min(1).max(64)).min(1).max(24).optional(),
+    sourceAssetId: z.string().min(1).max(80).optional(),
+    enhance: z.boolean().optional(),
+  })
+  .strict();
+
+const applyFaceLockSchema = z
+  .object({
+    moduleId: z.string().min(1).max(64),
+    imageBase64: z.string().min(32),
+    beforeScore: z.number().min(0).max(100).optional(),
+    afterScore: z.number().min(0).max(100).optional(),
+    beforeCosine: z.number().min(-1).max(1).nullable().optional(),
+    afterCosine: z.number().min(-1).max(1).nullable().optional(),
+    provider: z.string().max(64).optional(),
+    durationMs: z.number().min(0).max(600000).optional(),
+    enhanced: z.boolean().optional(),
+  })
+  .strict();
+
+/** 将 0 Token 物理锁脸新底图落盘为新版本资产，不覆盖历史抽卡记录 */
+async function commitFaceLockedModuleAsset(params: {
+  studio: Studio;
+  user: { id: string };
+  project: DetailProjectLike;
+  projectId: string;
+  mod: DetailModuleInput;
+  repairedBuffer: Buffer;
+  sourceLabel: string;
+  meta: {
+    beforeScore?: number;
+    afterScore?: number;
+    beforeCosine?: number | null;
+    afterCosine?: number | null;
+    provider?: string;
+    durationMs?: number;
+    enhanced?: boolean;
+  };
+}): Promise<{ assetId: string; composedAssetId?: string }> {
+  const { studio, user, project, projectId, mod, repairedBuffer, sourceLabel, meta } = params;
+  const stored = await studio.store.putAsset({
+    buffer: repairedBuffer,
+    name: `${mod.id}-face-locked.png`,
+    kind: "output",
+    mime: "image/png",
+    ownerId: user.id,
+    projectId,
+    source: sourceLabel,
+  });
+
+  // 若模块已有分层排版成品或属于分层模式且非纯数据卡，使用新底图自动重渲染成品图
+  let nextComposedAssetId: string | undefined;
+  if (!PURE_DATA_TYPES.has(mod.type) && mod.type !== "parse_sheet" && mod.composedAssetId) {
+    try {
+      const modWithNewBase: DetailModuleInput = {
+        ...mod,
+        selectedAssetId: stored.path,
+        overlay: mod.overlay ? { ...mod.overlay, cleanBaseAssetId: undefined } : undefined,
+      };
+      const rendered = await composeDetailModuleImage({
+        module: modWithNewBase,
+        project,
+        baseImage: repairedBuffer,
+        readAssetBuffer: async (assetId) => {
+          if (studio.store.data.assets[assetId]?.ownerId !== user.id) return undefined;
+          const loaded = await studio.store.readAsset(assetId).catch(() => undefined);
+          return loaded?.buffer;
+        },
+      });
+      const composedStored = await studio.store.putAsset({
+        buffer: rendered.buffer,
+        name: `${mod.id}-layered.png`,
+        kind: "output",
+        mime: "image/png",
+        ownerId: user.id,
+        projectId,
+        source: "detail-composed",
+      });
+      nextComposedAssetId = composedStored.path;
+    } catch {
+      nextComposedAssetId = undefined;
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  const jobId = randomUUID();
+  await studio.store.mutate((data: Record<string, any>) => {
+    const saved = data.detailProjects?.[projectId];
+    if (!saved) return;
+    const prevJobs = Array.isArray(saved.jobs) ? saved.jobs : [];
+    const nextVersion =
+      prevJobs.filter((j: { moduleId?: string }) => j.moduleId === mod.id).length + 1;
+    const jobRecord = {
+      id: jobId,
+      projectId,
+      ownerId: user.id,
+      moduleId: mod.id,
+      moduleName: mod.name,
+      outputType: isMainModule(mod) ? "main_image" : "detail_page",
+      status: "done",
+      version: nextVersion,
+      outputAssetId: stored.path,
+      imageModelId: meta.provider || "0-token-onnx-face-lock",
+      faceLockMeta: meta,
+      createdAt: nowIso,
+      completedAt: nowIso,
+    };
+    saved.jobs = [...prevJobs, jobRecord];
+    data.detailJobs = data.detailJobs || {};
+    data.detailJobs[jobId] = jobRecord;
+    saved.modules = (saved.modules as DetailModuleInput[]).map((item) => {
+      if (item.id !== mod.id) return item;
+      const updated: DetailModuleInput = {
+        ...item,
+        selectedAssetId: stored.path,
+      };
+      if (nextComposedAssetId) {
+        updated.composedAssetId = nextComposedAssetId;
+      } else if (item.composedAssetId) {
+        // 清理过期旧底图排版引用，确保界面立即呈现修复后的人脸
+        delete updated.composedAssetId;
+      }
+      if (updated.overlay?.cleanBaseAssetId) {
+        updated.overlay = { ...updated.overlay, cleanBaseAssetId: undefined };
+      }
+      return updated;
+    });
+    saved.updatedAt = nowIso;
+    saved.version = Number(saved.version || 0) + 1;
+  });
+
+  return { assetId: stored.path, composedAssetId: nextComposedAssetId };
+}
+
 /** 拦截处理电商详情页商业增强接口，其余路径返回 false 交由原引擎处理 */
 export async function handleDetailCommerce(
   studio: Studio,
@@ -2543,7 +2703,7 @@ export async function handleDetailCommerce(
   }
 
   const match =
-    /^\/detail-projects\/([^/]+)\/(import-product|import-library|sync-to-vault|compose|export-zip|export-psd|qa|editorial-pack|apply-default-preset|vision-autofill|knowledge-enhance|extract-elements|split-layers|lock-face-anchor)$/.exec(
+    /^\/detail-projects\/([^/]+)\/(import-product|import-library|sync-to-vault|compose|export-zip|export-psd|qa|editorial-pack|apply-default-preset|vision-autofill|knowledge-enhance|extract-elements|split-layers|lock-face-anchor|face-lock-repair|apply-face-lock)$/.exec(
       suffix,
     );
   if (!match) return false;
@@ -2634,6 +2794,174 @@ export async function handleDetailCommerce(
       faceAnchorCropAssetId: croppedAssetId || null,
       cropped: Boolean(croppedAssetId),
       notice,
+    });
+    return true;
+  }
+
+  if (action === "face-lock-repair" && req.method === "POST") {
+    const input = parse(faceLockRepairSchema, await readJson());
+    const explicitSource =
+      input.sourceAssetId && studio.store.data.assets?.[input.sourceAssetId]?.ownerId === user.id
+        ? input.sourceAssetId
+        : undefined;
+    const sourceId = explicitSource || resolveProjectFaceAnchorAssetId(project, studio.store, user.id);
+    if (!sourceId) {
+      fail("FACE_ANCHOR_REQUIRED", "请先点击「锁定此人脸」或上传固定模特图作为锁脸基准", 422);
+    }
+    const sourceRead = await studio.store.readAsset(sourceId);
+    if (!sourceRead?.buffer?.length) {
+      fail("FACE_ANCHOR_MISSING", "基准人脸图片读取失败，请重新锁定基准人脸", 422);
+    }
+
+    const wantedIds = input.moduleIds?.length
+      ? input.moduleIds
+      : input.moduleId
+        ? [input.moduleId]
+        : [];
+    if (!wantedIds.length) {
+      fail("MODULE_REQUIRED", "请指定需要执行 0 Token 物理锁脸的分镜", 422);
+    }
+    const wantedSet = new Set(wantedIds);
+    const targets = (project.modules || []).filter(
+      (m) => wantedSet.has(m.id) && !PURE_DATA_TYPES.has(m.type) && m.type !== "parse_sheet",
+    );
+    if (!targets.length) {
+      fail("NOT_FOUND", "未找到可执行物理锁脸的人像分镜", 404);
+    }
+
+    const repaired: Array<{
+      moduleId: string;
+      assetId: string;
+      beforeScore: number;
+      afterScore: number;
+      beforeCosine: number | null;
+      afterCosine: number | null;
+      enhanced: boolean;
+      provider: string;
+      durationMs: number;
+    }> = [];
+    const skipped: Array<{ moduleId: string; reason: string }> = [];
+
+    for (const mod of targets) {
+      const selectedId =
+        mod.selectedAssetId && studio.store.data.assets[mod.selectedAssetId]?.ownerId === user.id
+          ? mod.selectedAssetId
+          : undefined;
+      const targetId = selectedId || latestDoneAssetForModule(project, mod.id);
+      if (!targetId || studio.store.data.assets[targetId]?.ownerId !== user.id) {
+        skipped.push({ moduleId: mod.id, reason: "当前分镜尚无底图" });
+        continue;
+      }
+      const targetRead = await studio.store.readAsset(targetId);
+      if (!targetRead?.buffer?.length) {
+        skipped.push({ moduleId: mod.id, reason: "底图读取失败" });
+        continue;
+      }
+      try {
+        const result = await swapFacePhysical(sourceRead.buffer, targetRead.buffer, {
+          enhance: input.enhance !== false,
+        });
+        const committed = await commitFaceLockedModuleAsset({
+          studio,
+          user,
+          project,
+          projectId,
+          mod,
+          repairedBuffer: result.buffer,
+          sourceLabel: "detail-face-lock-cloud",
+          meta: {
+            beforeScore: result.beforeScore,
+            afterScore: result.afterScore,
+            beforeCosine: result.beforeCosine,
+            afterCosine: result.afterCosine,
+            provider: result.provider,
+            durationMs: result.durationMs,
+            enhanced: result.enhanced,
+          },
+        });
+        repaired.push({
+          moduleId: mod.id,
+          assetId: committed.assetId,
+          beforeScore: result.beforeScore,
+          afterScore: result.afterScore,
+          beforeCosine: result.beforeCosine,
+          afterCosine: result.afterCosine,
+          enhanced: result.enhanced,
+          provider: result.provider,
+          durationMs: result.durationMs,
+        });
+      } catch (err) {
+        skipped.push({
+          moduleId: mod.id,
+          reason: err instanceof Error ? err.message : "物理锁脸执行失败",
+        });
+      }
+    }
+
+    if (!repaired.length) {
+      fail(
+        "FACE_LOCK_FAILED",
+        skipped[0]?.reason || "未完成任何分镜的物理锁脸，请确认图片中包含清晰正侧脸",
+        422,
+      );
+    }
+
+    res.json({
+      project: getDetailProject(studio.store, user, projectId),
+      repaired,
+      skipped,
+    });
+    return true;
+  }
+
+  if (action === "apply-face-lock" && req.method === "POST") {
+    const input = parse(applyFaceLockSchema, await readJson());
+    const mod = (project.modules || []).find((m) => m.id === input.moduleId);
+    if (!mod) {
+      fail("NOT_FOUND", "未找到对应的详情页分镜模块", 404);
+    }
+    const rawBase64 = input.imageBase64.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, "").trim();
+    const decoded = Buffer.from(rawBase64, "base64");
+    if (!decoded.length || decoded.byteLength > 25 * 1024 * 1024) {
+      fail("INVALID_IMAGE", "回传的修脸图片为空或超过 25 MB 上限", 422);
+    }
+    let normalizedPng: Buffer;
+    try {
+      const meta = await sharp(decoded, { limitInputPixels: 64_000_000 }).metadata();
+      if (!meta.width || !meta.height) {
+        throw new Error("missing dimensions");
+      }
+      normalizedPng = await sharp(decoded, { limitInputPixels: 64_000_000 })
+        .png({ compressionLevel: 6 })
+        .toBuffer();
+    } catch {
+      fail("INVALID_IMAGE", "回传的修脸文件不是有效图片", 422);
+    }
+    const committed = await commitFaceLockedModuleAsset({
+      studio,
+      user,
+      project,
+      projectId,
+      mod,
+      repairedBuffer: normalizedPng,
+      sourceLabel: "detail-face-lock-desktop",
+      meta: {
+        beforeScore: input.beforeScore,
+        afterScore: input.afterScore,
+        beforeCosine: input.beforeCosine,
+        afterCosine: input.afterCosine,
+        provider: input.provider || "DirectML GPU",
+        durationMs: input.durationMs,
+        enhanced: input.enhanced,
+      },
+    });
+    res.json({
+      project: getDetailProject(studio.store, user, projectId),
+      moduleId: mod.id,
+      assetId: committed.assetId,
+      beforeScore: input.beforeScore ?? null,
+      afterScore: input.afterScore ?? null,
+      provider: input.provider || "DirectML GPU",
     });
     return true;
   }
@@ -4454,6 +4782,13 @@ export async function handleDetailCommerce(
       const read = await studio.store.readAsset(refId).catch(() => undefined);
       referenceBuffer = read?.buffer;
     }
+    const editorialFaceAnchorId = (project as Record<string, any>).editorialConfig?.faceAnchorAssetId as string | undefined;
+    const faceAnchorId = resolveProjectFaceAnchorAssetId(project, studio.store, user.id);
+    let faceAnchorBuffer: Buffer | undefined;
+    if (faceAnchorId && studio.store.data.assets[faceAnchorId]?.ownerId === user.id) {
+      const read = await studio.store.readAsset(faceAnchorId).catch(() => undefined);
+      faceAnchorBuffer = read?.buffer;
+    }
     const items: Record<string, MediaQaReport> = {};
     let pass = 0;
     let warn = 0;
@@ -4464,7 +4799,8 @@ export async function handleDetailCommerce(
         mod.selectedAssetId && studio.store.data.assets[mod.selectedAssetId]?.ownerId === user.id
           ? mod.selectedAssetId
           : undefined;
-      const chosenId = mod.composedAssetId || selectedId || latestDoneAssetForModule(project, mod.id);
+      const rawId = selectedId || latestDoneAssetForModule(project, mod.id);
+      const chosenId = mod.composedAssetId || rawId;
       if (!chosenId || studio.store.data.assets[chosenId]?.ownerId !== user.id) {
         const missing: MediaQaReport = {
           score: 0,
@@ -4502,6 +4838,49 @@ export async function handleDetailCommerce(
           : project.outputRatios?.detail_page,
         textToCheck,
       });
+
+      // 0 Token 512 维 ArcFace 人脸一致性自动检测（异常或无人脸时优雅跳过，不阻断原质检）
+      if (faceAnchorBuffer && !isPureData && mod.type !== "parse_sheet") {
+        const checkId = rawId || chosenId;
+        if (checkId === faceAnchorId || (editorialFaceAnchorId && checkId === editorialFaceAnchorId)) {
+          report.checks.push({
+            key: "face_identity",
+            label: "人脸一致性 (0 Token)",
+            status: "pass",
+            detail: "当前屏即全套基准人脸（100 分）",
+          });
+        } else {
+          try {
+            const rawRead =
+              checkId === chosenId
+                ? read
+                : await studio.store.readAsset(checkId).catch(() => undefined);
+            if (rawRead?.buffer?.length) {
+              const faceRes = await verifyFaceIdentity(faceAnchorBuffer, rawRead.buffer);
+              if (faceRes.detected) {
+                report.checks.push({
+                  key: "face_identity",
+                  label: "人脸一致性 (0 Token)",
+                  status: faceRes.status,
+                  detail: faceRes.detail,
+                });
+                if (faceRes.status === "fail") {
+                  report.grade = "fail";
+                  report.score = Math.min(report.score, 62);
+                  report.summary = `${mod.name} 人脸明显漂移（${faceRes.score} 分），建议点击「0 Token 物理锁脸」一键修正`;
+                } else if (faceRes.status === "warn") {
+                  if (report.grade === "pass") report.grade = "warn";
+                  report.score = Math.min(report.score, 82);
+                  report.summary = `${mod.name} 人脸轻微漂移（${faceRes.score} 分），可点击「0 Token 物理锁脸」增强锁定`;
+                }
+              }
+            }
+          } catch {
+            // 推理模型首次不可用或单图异常时静默跳过，保障基础质检正常返回
+          }
+        }
+      }
+
       items[mod.id] = report;
       totalScore += report.score;
       if (report.grade === "pass") pass++;

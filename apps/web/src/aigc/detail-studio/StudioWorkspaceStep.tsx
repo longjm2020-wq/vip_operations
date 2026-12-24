@@ -124,6 +124,8 @@ export interface StudioWorkspaceStepProps {
   localComposedPreviews: Record<string, string>;
   replaceModuleImage: (moduleId: string, file: File) => Promise<void>;
   lockFaceAnchor: (assetId: string | null) => Promise<void>;
+  repairModuleFacePhysical: (moduleId: string) => Promise<boolean>;
+  canLocalFaceLock: boolean;
   regenerateOtherModelModules: (excludeModuleId?: string) => Promise<void>;
   optimizeModuleContrast: (moduleId: string) => Promise<void>;
   runAction: (action: string, input?: Item, successText?: string) => Promise<unknown>;
@@ -185,6 +187,8 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
     localComposedPreviews,
     replaceModuleImage,
     lockFaceAnchor,
+    repairModuleFacePhysical,
+    canLocalFaceLock,
     regenerateOtherModelModules,
     optimizeModuleContrast,
     runAction,
@@ -1233,6 +1237,20 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                                     <span>
                                       {c.label}：{c.detail}
                                     </span>
+                                    {c.key === "face_identity" && lockedFaceAssetId && (
+                                      <Button
+                                        size="small"
+                                        type="primary"
+                                        icon={<LockOutlined />}
+                                        loading={busy === "face-lock-repair"}
+                                        style={{ marginLeft: 8 }}
+                                        onClick={() =>
+                                          void repairModuleFacePhysical(selectedModule.id)
+                                        }
+                                      >
+                                        一键 0 Token 修脸
+                                      </Button>
+                                    )}
                                   </div>
                                 ))}
                             </div>
@@ -1899,6 +1917,26 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                                     {isCurrentFaceAnchor ? "已锁人脸基准" : "锁定此人脸"}
                                   </Button>
                                 </Tooltip>
+                                {!isCurrentFaceAnchor && lockedFaceAssetId && (
+                                  <Tooltip
+                                    title={
+                                      canLocalFaceLock
+                                        ? "0 Token 开源 ONNX 物理级锁脸（优先本机 DirectML GPU 1～3 秒），绝不重绘衣服与场景，修复前版本保留在抽卡历史中"
+                                        : "0 Token 开源 ONNX 物理级锁脸（云端 CPU 兜底，安装桌面端 v1.21.2+ 可启用本机 GPU 加速），绝不重绘衣服与场景"
+                                    }
+                                  >
+                                    <Button
+                                      size="small"
+                                      icon={<LockOutlined />}
+                                      loading={busy === "face-lock-repair"}
+                                      onClick={() =>
+                                        void repairModuleFacePhysical(selectedModule.id)
+                                      }
+                                    >
+                                      0 Token 物理锁脸
+                                    </Button>
+                                  </Tooltip>
+                                )}
                                 <Button
                                   size="small"
                                   type={isCurrentStyleAnchor ? "primary" : "default"}

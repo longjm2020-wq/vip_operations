@@ -46,6 +46,7 @@ static class LocalPythonRunner {
         else if (scriptKind == "video_edit_batch") fileName = "video_edit_batch.py";
         else if (scriptKind == "silent_data_batch") fileName = "silent_data_batch.py";
         else if (scriptKind == "detail_compose_local") fileName = "detail_compose_local.py";
+        else if (scriptKind == "face_lock_local") fileName = "face_lock_local.py";
         else throw new InvalidOperationException("不支持的本机脚本类型：" + scriptKind);
 
         string baseDir = AppDomain.CurrentDomain.BaseDirectory;
@@ -1089,6 +1090,67 @@ static class LocalPythonRunner {
         return manifest;
     }
 
+    public static async Task<Dictionary<string, object>> RunFaceLockLocalAsync(
+        string sourcePath,
+        string targetPath,
+        string outputPath,
+        bool enhance,
+        Action<int, string> onProgress,
+        CancellationToken ct
+    ) {
+        string scriptPath = ResolveScriptPath("face_lock_local");
+        string pythonExe = await EnsureEnvironmentAsync(onProgress, ct).ConfigureAwait(false);
+        string modelDir = Path.Combine(RuntimeRoot, "models");
+        Directory.CreateDirectory(modelDir);
+        string manifestPath = Path.Combine(Path.GetDirectoryName(outputPath) ?? Path.GetTempPath(), "face-lock-manifest.json");
+        var args = new List<string> {
+            "-u",
+            scriptPath,
+            "--mode", "swap",
+            "--source", sourcePath,
+            "--target", targetPath,
+            "--output", outputPath,
+            "--model-dir", modelDir,
+            "--manifest", manifestPath
+        };
+        if (!enhance) args.Add("--no-enhance");
+
+        var procRes = await RunProcessAsync(
+            pythonExe,
+            args.ToArray(),
+            Path.GetDirectoryName(outputPath),
+            line => {
+                if (line.StartsWith("PROGRESS ")) {
+                    string rest = line.Substring(9).Trim();
+                    int sp = rest.IndexOf(' ');
+                    int pct = 20;
+                    string stage = rest;
+                    if (sp > 0) {
+                        int parsed;
+                        if (int.TryParse(rest.Substring(0, sp), out parsed)) {
+                            pct = Math.Max(0, Math.Min(100, parsed));
+                            stage = rest.Substring(sp + 1).Trim();
+                        }
+                    }
+                    if (onProgress != null) {
+                        try { onProgress(pct, stage); } catch {}
+                    }
+                }
+                return !ct.IsCancellationRequested;
+            },
+            ct,
+            300000
+        ).ConfigureAwait(false);
+
+        if (procRes.ExitCode != 0 || !File.Exists(outputPath) || !File.Exists(manifestPath)) {
+            string errMsg = string.IsNullOrWhiteSpace(procRes.Stderr) ? procRes.Stdout : procRes.Stderr;
+            throw new InvalidOperationException("本机物理锁脸未完成：" + (string.IsNullOrWhiteSpace(errMsg) ? "未知错误" : errMsg.Trim()));
+        }
+
+        var serializer = new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 };
+        return AssistantForm.D(serializer.DeserializeObject(File.ReadAllText(manifestPath, Utf8NoBom)));
+    }
+
     static Task<ProcessResult> RunProcessAsync(
         string fileName,
         string[] args,
@@ -1213,7 +1275,8 @@ static class LocalPythonRunner {
         string videoScript = ResolveScriptPath("video_edit_batch");
         string silentScript = ResolveScriptPath("silent_data_batch");
         string detailScript = ResolveScriptPath("detail_compose_local");
-        if (!File.Exists(retouchScript) || !File.Exists(videoScript) || !File.Exists(silentScript) || !File.Exists(detailScript)) {
+        string faceLockScript = ResolveScriptPath("face_lock_local");
+        if (!File.Exists(retouchScript) || !File.Exists(videoScript) || !File.Exists(silentScript) || !File.Exists(detailScript) || !File.Exists(faceLockScript)) {
             throw new Exception("Missing packaged Python runner scripts");
         }
         return 0;

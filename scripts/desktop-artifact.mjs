@@ -42,6 +42,7 @@ export const sourceFiles = [
   "apps/desktop/scripts/video_edit_batch.py",
   "apps/desktop/scripts/silent_data_batch.py",
   "apps/desktop/scripts/detail_compose_local.py",
+  "apps/desktop/scripts/face_lock_local.py",
   "apps/desktop/WeCom.cs",
   "apps/desktop/CompetitorCollector.cs",
   "apps/desktop/SplashOverlay.cs",

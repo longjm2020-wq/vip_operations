@@ -38,12 +38,14 @@ import {
 import { queryClient } from "../api";
 import {
   canUseLocalDetailStudio,
+  canUseLocalFaceLock,
   clearDetailLocalSessions,
   loadDetailLocalThumb,
   openDetailLocalFolder,
   openDetailLocalOutput,
   prepareDetailLocalAiFile,
   runDetailLocalCompose,
+  runDetailLocalFaceSwap,
   type DetailLocalComposeResult,
   type DetailLocalFolderSession,
 } from "../desktop-client";
@@ -148,6 +150,11 @@ export function DetailStudio({
   const [archiveResults, setArchiveResults] = useState<Item[]>([]);
   const [archiveLoading, setArchiveLoading] = useState(false);
   const [qaResult, setQaResult] = useState<QaSummaryPayload>();
+  const [faceLockProgress, setFaceLockProgress] = useState<{
+    moduleId: string;
+    percent: number;
+    stage: string;
+  } | null>(null);
   const [qaOnlyIssues, setQaOnlyIssues] = useState(false);
 
   // 工作台创作资产库 & 知识库选择器状态
@@ -175,6 +182,7 @@ export function DetailStudio({
 
   // Windows 小序桌面端本机素材文件夹直连
   const localStudioSupported = canUseLocalDetailStudio();
+  const localFaceLockSupported = canUseLocalFaceLock();
   const [localFolder, setLocalFolder] = useState<DetailLocalFolderSession>();
   const [localThumbs, setLocalThumbs] = useState<Record<string, string>>({});
   const [localToCloudMap, setLocalToCloudMap] = useState<Record<string, string>>({});
@@ -1061,6 +1069,216 @@ export function DetailStudio({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [enabledModules, faceAnchorId, message, outputs],
   );
+
+  /** 将 Blob 转为纯 base64 字符串（供桌面端回传修脸成品落盘）。 */
+  const blobToBase64 = (blob: Blob): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error("读取本机修脸图片失败"));
+      reader.onload = () => {
+        const res = String(reader.result || "");
+        const idx = res.indexOf(",");
+        resolve(idx >= 0 ? res.slice(idx + 1) : res);
+      };
+      reader.readAsDataURL(blob);
+    });
+
+  /** 0 Token 物理级锁脸：桌面端优先走本机 DirectML GPU（1~3 秒），网页端或异常时自动回退云端 CPU。 */
+  const repairModuleFacePhysical = useCallback(
+    async (moduleId: string, opts?: { silentBatch?: boolean }): Promise<boolean> => {
+      const curDraft = latestDraftRef.current;
+      const mod = (curDraft.modules || []).find((m: Item) => m.id === moduleId);
+      if (!mod) return false;
+      const editorialCfg = curDraft.editorialConfig || {};
+      const sourceAssetId = String(
+        editorialCfg.faceAnchorCropAssetId ||
+          editorialCfg.faceAnchorAssetId ||
+          curDraft.linkedLibraries?.character?.faceAssetId ||
+          curDraft.assets?.person?.[0] ||
+          "",
+      );
+      if (!sourceAssetId) {
+        if (!opts?.silentBatch) {
+          message.warning("请先在满意的分镜点击「锁定此人脸」或上传固定模特图作为锚点");
+        }
+        return false;
+      }
+      const targetAssetId = activeRawAssetForModule(mod, outputs);
+      if (!targetAssetId) {
+        if (!opts?.silentBatch) {
+          message.info("当前分镜尚无底图，请先生成或上传底图");
+        }
+        return false;
+      }
+
+      setBusy("face-lock-repair");
+      setFaceLockProgress({
+        moduleId,
+        percent: 5,
+        stage: localFaceLockSupported
+          ? `正在启动本机 GPU 物理锁脸：${mod.name}…`
+          : `正在执行云端 0 Token 物理锁脸：${mod.name}…`,
+      });
+      try {
+        const saved = await save();
+        let appliedProject: Item | undefined;
+        let beforeScore = 0;
+        let afterScore = 0;
+        let providerLabel = "云端 CPU";
+
+        if (localFaceLockSupported) {
+          try {
+            const localRes = await runDetailLocalFaceSwap(
+              { sourceAssetId, targetAssetId, enhance: true },
+              (info) => setFaceLockProgress({ moduleId, ...info }),
+            );
+            setFaceLockProgress({
+              moduleId,
+              percent: 98,
+              stage: "正在同步修脸成品并保留历史版本…",
+            });
+            const imageBase64 = await blobToBase64(localRes.blob);
+            const applied = await studioApi(
+              `/detail-projects/${saved.id}/apply-face-lock`,
+              "POST",
+              {
+                moduleId,
+                imageBase64,
+                beforeScore: localRes.beforeScore,
+                afterScore: localRes.afterScore,
+                beforeCosine: localRes.beforeCosine,
+                afterCosine: localRes.afterCosine,
+                provider: localRes.provider,
+                durationMs: localRes.durationMs,
+                enhanced: localRes.enhanced,
+              },
+            );
+            appliedProject = applied?.project;
+            beforeScore = localRes.beforeScore;
+            afterScore = localRes.afterScore;
+            providerLabel = localRes.provider || "DirectML GPU";
+          } catch (localErr) {
+            if (!opts?.silentBatch) {
+              message.info(
+                `本机 GPU 暂不可用（${localErr instanceof Error ? localErr.message : "未知原因"}），已自动回退云端 0 Token CPU`,
+              );
+            }
+          }
+        }
+
+        if (!appliedProject) {
+          setFaceLockProgress({
+            moduleId,
+            percent: 45,
+            stage: `云端 0 Token ONNX 正在精修「${mod.name}」五官…`,
+          });
+          const cloudRes = await studioApi(
+            `/detail-projects/${saved.id}/face-lock-repair`,
+            "POST",
+            { moduleId, sourceAssetId, enhance: true },
+          );
+          appliedProject = cloudRes?.project;
+          const item = cloudRes?.repaired?.[0];
+          beforeScore = Number(item?.beforeScore ?? 0);
+          afterScore = Number(item?.afterScore ?? 0);
+          providerLabel = item?.provider || "Cloud CPU (ONNX)";
+        }
+
+        if (appliedProject) {
+          setDraft(appliedProject);
+          setOutputs(appliedProject.jobs || []);
+          onDirty(false);
+        }
+        setQaResult((prev) => {
+          if (!prev || !prev.items[moduleId]) return prev;
+          const curItem = prev.items[moduleId];
+          const nextChecks = [
+            ...curItem.checks.filter((c) => c.key !== "face_identity"),
+            {
+              key: "face_identity",
+              label: "人脸一致性 (0 Token)",
+              status: (afterScore >= 90 ? "pass" : afterScore >= 65 ? "warn" : "fail") as
+                | "pass"
+                | "warn"
+                | "fail",
+              detail: `已通过物理锁脸修正：${beforeScore} → ${afterScore} 分（${providerLabel}）`,
+            },
+          ];
+          const nextGrade =
+            nextChecks.some((c) => c.status === "fail")
+              ? "fail"
+              : nextChecks.some((c) => c.status === "warn")
+                ? "warn"
+                : "pass";
+          const nextItems = {
+            ...prev.items,
+            [moduleId]: {
+              ...curItem,
+              grade: nextGrade as "pass" | "warn" | "fail",
+              score: Math.max(curItem.score, afterScore),
+              checks: nextChecks,
+            },
+          };
+          const values = Object.values(nextItems);
+          return {
+            summary: {
+              total: values.length,
+              pass: values.filter((v) => v.grade === "pass").length,
+              warn: values.filter((v) => v.grade === "warn").length,
+              fail: values.filter((v) => v.grade === "fail").length,
+              avgScore: values.length
+                ? Math.round(values.reduce((acc, v) => acc + v.score, 0) / values.length)
+                : 0,
+            },
+            items: nextItems,
+          };
+        });
+        if (!opts?.silentBatch) {
+          message.success(
+            `0 Token 物理锁脸完成（${providerLabel}）：相似度 ${beforeScore} → ${afterScore} 分，旧版已保留在抽卡历史中`,
+          );
+        }
+        refresh();
+        return true;
+      } catch (e: unknown) {
+        if (!opts?.silentBatch) {
+          message.error(e instanceof Error ? e.message : "0 Token 物理锁脸失败");
+        }
+        return false;
+      } finally {
+        setFaceLockProgress(null);
+        setBusy("");
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [localFaceLockSupported, message, onDirty, outputs, refresh],
+  );
+
+  /** 一键批量修复自动质检检出的全部人脸漂移屏 */
+  const driftedFaceIds = useMemo(() => {
+    if (!qaResult?.items) return [];
+    return Object.entries(qaResult.items)
+      .filter(([, report]) =>
+        report.checks?.some(
+          (c) => c.key === "face_identity" && (c.status === "warn" || c.status === "fail"),
+        ),
+      )
+      .map(([moduleId]) => moduleId);
+  }, [qaResult]);
+
+  const repairDriftedFacesBatch = useCallback(async () => {
+    if (!driftedFaceIds.length) return;
+    let okCount = 0;
+    for (const mid of driftedFaceIds) {
+      const ok = await repairModuleFacePhysical(mid, { silentBatch: true });
+      if (ok) okCount++;
+    }
+    if (okCount > 0) {
+      message.success(`已完成 ${okCount}/${driftedFaceIds.length} 屏的 0 Token 物理锁脸修复`);
+    } else {
+      message.warning("未能完成漂移人脸修复，请确认基准人脸与分镜底图中包含清晰正侧脸");
+    }
+  }, [driftedFaceIds, message, repairModuleFacePhysical]);
 
   /** 按底图与服装明暗自动一键重算指定屏文字的高对比度配色（跨明暗交界区自动叠加柔雾衬底） */
   const optimizeModuleContrast = useCallback(
@@ -2260,6 +2478,15 @@ export function DetailStudio({
         />
       )}
 
+      {faceLockProgress && (
+        <div className="dst-local-result-bar" role="status">
+          <div style={{ flex: 1, minWidth: 200 }}>
+            <strong>{faceLockProgress.stage || "正在执行 0 Token 物理锁脸…"}</strong>
+            <Progress percent={faceLockProgress.percent} size="small" style={{ margin: "4px 0 0" }} />
+          </div>
+        </div>
+      )}
+
       {step !== "setup" && qaResult && (
         <div className="dst-qa-bar" role="status" aria-label="自动质检结果">
           <div className="dst-qa-metrics">
@@ -2268,12 +2495,25 @@ export function DetailStudio({
             <span>待关注 {qaResult.summary.warn}</span>
             <span>未达标 {qaResult.summary.fail}</span>
           </div>
-          <Checkbox
-            checked={qaOnlyIssues}
-            onChange={(e) => setQaOnlyIssues(e.target.checked)}
-          >
-            仅看异常屏
-          </Checkbox>
+          <Space size={10}>
+            {driftedFaceIds.length > 0 && hasAnyFaceLock && (
+              <Button
+                size="small"
+                type="primary"
+                icon={<LockOutlined />}
+                loading={busy === "face-lock-repair"}
+                onClick={() => void repairDriftedFacesBatch()}
+              >
+                一键 0 Token 修复漂移人脸 ({driftedFaceIds.length})
+              </Button>
+            )}
+            <Checkbox
+              checked={qaOnlyIssues}
+              onChange={(e) => setQaOnlyIssues(e.target.checked)}
+            >
+              仅看异常屏
+            </Checkbox>
+          </Space>
         </div>
       )}
 
@@ -2317,6 +2557,8 @@ export function DetailStudio({
           localComposedPreviews={localComposedPreviews}
           replaceModuleImage={replaceModuleImage}
           lockFaceAnchor={lockFaceAnchor}
+          repairModuleFacePhysical={repairModuleFacePhysical}
+          canLocalFaceLock={localFaceLockSupported}
           regenerateOtherModelModules={regenerateOtherModelModules}
           optimizeModuleContrast={optimizeModuleContrast}
           runAction={runAction}

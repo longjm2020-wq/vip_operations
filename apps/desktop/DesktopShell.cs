@@ -1596,7 +1596,7 @@ sealed class DesktopShell : Form {
             // No native object, token, filesystem or execution API is injected into any page.
             await core.AddScriptToExecuteOnDocumentCreatedAsync(@"(() => {
                 if (window !== window.top || location.origin !== 'https://vip-web-production.up.railway.app') return;
-                Object.defineProperty(window, 'xutiDesktop', {value: Object.freeze({version:'" + ShellPolicy.Version + @"',localBrowser:true,embeddedBrowser:true,embeddedBrowserChromeless:true,nativeUpdates:true,smoothUpdates:true,independentWork:true,smartApps:true,autoChild:" + (IsolatedWindows.Child||IsolatedWindows.Guest?"false":"true") + @",subscriptionEngines:true,subscriptionStreaming:true,subscriptionOptions:true,subscriptionQuota:true,subscriptionModels:true,subscriptionGlobal:true,employeeAgents:true,localSessionHub:true,localMediaIndex:true,localDetailStudio:true,localFolderPicker:true,competitorCollector:true,desktopCopilot:true,skydiveHud:true,guideOverlay:true,voiceHotkey:true,mcpBridge:true,titleBarUpdate:true,fileSystemPermission:true}), writable:false});
+                Object.defineProperty(window, 'xutiDesktop', {value: Object.freeze({version:'" + ShellPolicy.Version + @"',localBrowser:true,embeddedBrowser:true,embeddedBrowserChromeless:true,nativeUpdates:true,smoothUpdates:true,independentWork:true,smartApps:true,autoChild:" + (IsolatedWindows.Child||IsolatedWindows.Guest?"false":"true") + @",subscriptionEngines:true,subscriptionStreaming:true,subscriptionOptions:true,subscriptionQuota:true,subscriptionModels:true,subscriptionGlobal:true,employeeAgents:true,localSessionHub:true,localMediaIndex:true,localDetailStudio:true,localFaceLock:true,localFolderPicker:true,competitorCollector:true,desktopCopilot:true,skydiveHud:true,guideOverlay:true,voiceHotkey:true,mcpBridge:true,titleBarUpdate:true,fileSystemPermission:true}), writable:false});
                 let lastTheme;
                 const theme = () => {
                     const value=document.documentElement.dataset.theme;
@@ -2048,6 +2048,77 @@ sealed class DesktopShell : Form {
                 durationSec=manifest.ContainsKey("durationSec")?Convert.ToDouble(manifest["durationSec"]):0,
                 modules=clientModules.ToArray()
             };
+        }
+        if(action=="detail-local-face-swap") {
+            string sourceId=LocalDetailStudio.ValidateAssetId(AssistantForm.S(data,"sourceAssetId"));
+            string targetId=LocalDetailStudio.ValidateAssetId(AssistantForm.S(data,"targetAssetId"));
+            bool enhance=!data.ContainsKey("enhance") || !object.Equals(data["enhance"],false);
+            var cookies=await workspace.CoreWebView2.CookieManager.GetCookiesAsync(ShellPolicy.Origin+"/api/v1/aigc/assets");
+            var sessionCookie=cookies.FirstOrDefault(c=>c.Name=="session");
+            if(sessionCookie==null || string.IsNullOrEmpty(sessionCookie.Value)) {
+                throw new InvalidOperationException("请先登录工作台后再执行本机物理锁脸。");
+            }
+            string tempDir=Path.Combine(Path.GetTempPath(),"xuti-face-lock-"+Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            var ui=SynchronizationContext.Current;
+            var cancel=mediaLifetime.Token;
+            try {
+                string srcPath=Path.Combine(tempDir,"source.bin");
+                string tgtPath=Path.Combine(tempDir,"target.bin");
+                string outPath=Path.Combine(tempDir,"output.png");
+                using(var handler=new HttpClientHandler { AllowAutoRedirect=false, UseCookies=false })
+                using(var http=new HttpClient(handler) { Timeout=TimeSpan.FromSeconds(45) }) {
+                    http.DefaultRequestHeaders.Add("Cookie","session="+sessionCookie.Value);
+                    string[] pairIds=new[]{ sourceId, targetId };
+                    string[] pairPaths=new[]{ srcPath, tgtPath };
+                    for(int i=0;i<2;i++) {
+                        string url=ShellPolicy.Origin+"/api/v1/aigc/assets/"+Uri.EscapeDataString(pairIds[i]);
+                        using(var resp=await http.GetAsync(url,cancel).ConfigureAwait(false)) {
+                            if(!resp.IsSuccessStatusCode) {
+                                throw new InvalidOperationException("拉取原图失败（HTTP "+((int)resp.StatusCode)+"）。");
+                            }
+                            byte[] bytes=await resp.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
+                            if(bytes==null || bytes.Length==0 || bytes.Length>40*1024*1024) {
+                                throw new InvalidOperationException("原图为空或超过 40MB 限制。");
+                            }
+                            File.WriteAllBytes(pairPaths[i],bytes);
+                        }
+                    }
+                }
+                var manifest=await LocalPythonRunner.RunFaceLockLocalAsync(srcPath,tgtPath,outPath,enhance,(pct,stage)=>{
+                    if(ui!=null) {
+                        ui.Post(_=>{
+                            if(version==navigation && !exiting) {
+                                Reply(version,new{channel="xuti-desktop",id,eventType="detail-local-progress",percent=pct,stage=stage});
+                            }
+                        },null);
+                    }
+                },cancel);
+                byte[] outBytes=File.ReadAllBytes(outPath);
+                var delivery=new LocalMediaIndex.Delivery {
+                    Content=outBytes,
+                    Name="face-locked.png",
+                    Mime="image/png"
+                };
+                PurgeMediaDeliveries();
+                if(mediaDeliveries.Count>=64){delivery.Dispose();throw new InvalidOperationException("本机输出队列已满，请稍后再试。");}
+                mediaDeliveries.Add(delivery.Token,delivery);mediaExpiry.Start();
+                return new {
+                    url=LocalMediaIndex.Route+delivery.Token,
+                    name=delivery.Name,
+                    mime=delivery.Mime,
+                    bytes=delivery.Length,
+                    provider=AssistantForm.S(manifest,"provider"),
+                    enhanced=manifest.ContainsKey("enhanced") && object.Equals(manifest["enhanced"],true),
+                    beforeScore=manifest.ContainsKey("beforeScore")?Convert.ToInt32(manifest["beforeScore"]):0,
+                    afterScore=manifest.ContainsKey("afterScore")?Convert.ToInt32(manifest["afterScore"]):0,
+                    beforeCosine=manifest.ContainsKey("beforeCosine")&&manifest["beforeCosine"]!=null?Convert.ToDouble(manifest["beforeCosine"]):(double?)null,
+                    afterCosine=manifest.ContainsKey("afterCosine")&&manifest["afterCosine"]!=null?Convert.ToDouble(manifest["afterCosine"]):(double?)null,
+                    durationMs=manifest.ContainsKey("durationMs")?Convert.ToInt32(manifest["durationMs"]):0
+                };
+            } finally {
+                try { if(Directory.Exists(tempDir)) Directory.Delete(tempDir,true); } catch {}
+            }
         }
         throw new InvalidOperationException("操作不支持");
     }

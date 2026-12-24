@@ -31,9 +31,18 @@ static class LocalDetailStudio {
         "detail-local-thumb",
         "detail-local-ai-file",
         "detail-local-compose",
+        "detail-local-face-swap",
         "detail-local-open-output",
         "detail-local-clear"
     }, StringComparer.Ordinal);
+
+    public static string ValidateAssetId(string raw) {
+        string cleaned = (raw ?? "").Trim();
+        if (!Regex.IsMatch(cleaned, @"\A[a-zA-Z0-9._-]{8,96}\z")) {
+            throw new InvalidOperationException("图片资产编号格式无效。");
+        }
+        return cleaned;
+    }
 
     internal sealed class DetailLocalEntry {
         public string Id;

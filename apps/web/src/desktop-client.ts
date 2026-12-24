@@ -51,6 +51,7 @@ declare global {
       localSessionHub?: true;
       localMediaIndex?: true;
       localDetailStudio?: true;
+      localFaceLock?: true;
       localFolderPicker?: true;
       competitorCollector?: true;
       desktopCopilot?: true;
@@ -104,6 +105,11 @@ export function canUseLocalDetailStudio() {
   return isDesktopClient() && window.xutiDesktop?.localDetailStudio === true;
 }
 
+/** 当前桌面端是否支持 0 Token 本机 DirectML GPU 物理锁脸。 */
+export function canUseLocalFaceLock() {
+  return isDesktopClient() && window.xutiDesktop?.localFaceLock === true;
+}
+
 /** 当前环境是否支持本地目录读写（普通浏览器放行，XUTI 桌面端需 v1.20.7+ 放行 FileReadWrite 权限）。 */
 export function canUseLocalDirectoryWrite() {
   return !isDesktopClient() || window.xutiDesktop?.fileSystemPermission === true;
@@ -153,6 +159,24 @@ export type DetailLocalComposeResult = {
   fileCount: number;
   durationSec: number;
   modules: DetailLocalComposeModuleResult[];
+};
+
+export type DetailLocalFaceSwapRawResult = {
+  url: string;
+  name: string;
+  mime: string;
+  bytes: number;
+  provider: string;
+  enhanced: boolean;
+  beforeScore: number;
+  afterScore: number;
+  beforeCosine: number | null;
+  afterCosine: number | null;
+  durationMs: number;
+};
+
+export type DetailLocalFaceSwapResult = Omit<DetailLocalFaceSwapRawResult, "url"> & {
+  blob: Blob;
 };
 
 function requireDetailLocalBridge() {
@@ -339,6 +363,78 @@ export function openDetailLocalOutput(
       valid: (v): v is { ok: boolean } => typeof v === "object" && v !== null,
     },
   );
+}
+
+/** 在 Windows 桌面端通过 DirectML GPU/CPU 执行 0 Token 物理级锁脸（仅融合五官）。 */
+export async function runDetailLocalFaceSwap(
+  payload: {
+    sourceAssetId: string;
+    targetAssetId: string;
+    enhance?: boolean;
+  },
+  onProgress?: (info: { percent: number; stage: string }) => void,
+  signal?: AbortSignal,
+): Promise<DetailLocalFaceSwapResult> {
+  const bridge = typeof window !== "undefined" ? window.chrome?.webview : undefined;
+  if (!canUseLocalFaceLock() || !bridge) {
+    throw new Error("请更新至小序 Windows 桌面端 v1.21.2+ 以启用本机 GPU 物理锁脸");
+  }
+  const handleProgress = (event: MessageEvent) => {
+    const value = event.data;
+    if (
+      !value ||
+      value.channel !== "xuti-desktop" ||
+      value.eventType !== "detail-local-progress"
+    ) {
+      return;
+    }
+    onProgress?.({
+      percent: typeof value.percent === "number" ? value.percent : 0,
+      stage: typeof value.stage === "string" ? value.stage : "",
+    });
+  };
+  if (onProgress) bridge.addEventListener("message", handleProgress);
+  try {
+    const raw = await requestDesktopBridge<DetailLocalFaceSwapRawResult>(
+      bridge,
+      { action: "detail-local-face-swap", ...payload },
+      {
+        timeout: 300000,
+        timeoutMessage: "本机物理锁脸执行超时，请重试或改用云端兜底",
+        failureMessage: "本机物理锁脸失败",
+        valid: (v): v is DetailLocalFaceSwapRawResult =>
+          typeof v === "object" &&
+          v !== null &&
+          typeof (v as DetailLocalFaceSwapRawResult).url === "string" &&
+          typeof (v as DetailLocalFaceSwapRawResult).afterScore === "number",
+      },
+      signal,
+    );
+    const blob = await readDesktopDelivery(
+      {
+        url: raw.url,
+        name: raw.name || "face-locked.png",
+        mime: raw.mime || "image/png",
+        bytes: raw.bytes,
+      },
+      signal,
+    );
+    return {
+      blob,
+      name: raw.name,
+      mime: raw.mime,
+      bytes: raw.bytes,
+      provider: raw.provider,
+      enhanced: raw.enhanced,
+      beforeScore: raw.beforeScore,
+      afterScore: raw.afterScore,
+      beforeCosine: raw.beforeCosine,
+      afterCosine: raw.afterCosine,
+      durationMs: raw.durationMs,
+    };
+  } finally {
+    if (onProgress) bridge.removeEventListener("message", handleProgress);
+  }
 }
 
 export type LocalSessionPlatform = "jushuitan" | "compass" | "competitor";

@@ -191,6 +191,7 @@ for (const pyName of [
   "video_edit_batch.py",
   "silent_data_batch.py",
   "detail_compose_local.py",
+  "face_lock_local.py",
 ]) {
   await fs.copyFile(
     path.join(root, "apps/desktop/scripts", pyName),
@@ -216,6 +217,8 @@ for (const pyName of [
   "retouch_batch.py",
   "video_edit_batch.py",
   "silent_data_batch.py",
+  "detail_compose_local.py",
+  "face_lock_local.py",
 ])
   add(
     "scripts/" + pyName,
