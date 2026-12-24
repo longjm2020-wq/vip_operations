@@ -1285,7 +1285,12 @@ describe("详情页屏间自定义间距与可视化元素编辑", () => {
     expect(psd.includes(Buffer.from("EngineData", "ascii"))).toBe(true);
     // "暮色葡萄紫\n秋冬高定" (10 字符) + EngineData 必填结尾 '\r' = 11 UTF-16 code units
     expect(psd.includes(Buffer.from("/RunLengthArray [ 11 ]", "ascii"))).toBe(true);
-    expect(psd.includes(Buffer.from("BoxBounds", "ascii"))).toBe(true);
+    // 点文字锁定版式：简体中文 /Script 2 + Point Text (/ShapeType 0 & /PointBase [ 0.0 0.0 ]) + 完整样式同步写入样式表
+    expect(psd.includes(Buffer.from("/Script 2", "ascii"))).toBe(true);
+    expect(psd.includes(Buffer.from("/ShapeType 0", "ascii"))).toBe(true);
+    expect(psd.includes(Buffer.from("/PointBase [ 0.0 0.0 ]", "ascii"))).toBe(true);
+    expect(psd.includes(Buffer.from("BoxBounds", "ascii"))).toBe(false);
+    expect(psd.includes(Buffer.from("/NoBreak false", "ascii"))).toBe(true);
   });
 
   it("renderModuleLayerPackage 自动将角标与衬底文字拆出底框层 + 原生 T 文字层", async () => {
@@ -1375,6 +1380,25 @@ describe("详情页屏间自定义间距与可视化元素编辑", () => {
     expect(merged.height).toBeLessThanOrEqual(29000);
     expect(merged.buffer.includes(Buffer.from("8BIMlsct", "ascii"))).toBe(true);
     expect(merged.buffer.includes(Buffer.from("8BIMTySh", "ascii"))).toBe(true);
+    // 合并长图 PSD 内每个分镜文字层同样采用点文字锁定版式，且第二屏 Transform 基线 Y 偏移 > 1000px
+    expect(merged.buffer.includes(Buffer.from("/PointBase [ 0.0 0.0 ]", "ascii"))).toBe(true);
+    expect(merged.buffer.includes(Buffer.from("/Script 2", "ascii"))).toBe(true);
+    const tyShPositions: number[] = [];
+    let searchFrom = 0;
+    while (true) {
+      const idx = merged.buffer.indexOf(Buffer.from("8BIMTySh", "ascii"), searchFrom);
+      if (idx < 0) break;
+      tyShPositions.push(idx);
+      searchFrom = idx + 8;
+    }
+    expect(tyShPositions.length).toBe(2);
+    // TySh payload 偏移: 8(8BIMTySh) + 4(len) + 2(version) + 32(xx,xy,yx,yy) + 8(tx) = +54 为 ty(DoubleBE)
+    // resolveCanvasSize("3:4", false) 为 1200×1600，第一屏 70% + 62px = 1182px，第二屏含间距偏移
+    const screenH = Math.round(merged.width * (4 / 3));
+    const expectedGap = Math.round((12 * merged.width) / 750);
+    const baselineYs = tyShPositions.map((pos) => merged.buffer.readDoubleBE(pos + 54)).sort((a, b) => a - b);
+    expect(baselineYs[0]).toBe(Math.round(screenH * 0.7) + 62);
+    expect(baselineYs[1]).toBe(screenH + expectedGap + Math.round(screenH * 0.7) + 62);
 
     const zipRes = await buildScopedPsdZip({ project, scopeLabel: "整套详情页", items });
     expect(zipRes.fileCount).toBe(2);

@@ -1646,6 +1646,9 @@ async function renderElementPsdParts(params: {
       boxTop: Math.max(0, Math.round(pxY + (lineH - fontSize * 1.25) / 2)),
       boxWidth: estW,
       boxHeight: Math.max(Math.round(fontSize * 1.8), lineH),
+      anchorX: Math.round(boxX + estW / 2),
+      firstBaselineY: Math.round(pxY + lineH * 0.66),
+      lineCount: 1,
       fontSize,
       lineHeight: Math.round(fontSize * 1.25),
       letterSpacing,
@@ -1667,12 +1670,21 @@ async function renderElementPsdParts(params: {
   const effectiveCharW = Math.max(1, fontSize + Math.max(0, letterSpacing));
   const maxUnits = Math.max(2, (pxW / effectiveCharW) * 1.04);
   const lines = wrapCjkText(text, maxUnits, 8);
+  const tx = align === "center" ? Math.round(pxX + pxW / 2) : align === "right" ? pxX + pxW : pxX;
+  const boxH = el.height ? Math.round((Number(el.height) / 100) * height) : 0;
+  const singleCentered = lines.length === 1 && boxH > fontSize * 1.05;
+  const firstBaselineY = singleCentered
+    ? pxY + Math.round((boxH + fontSize * 0.78) / 2)
+    : pxY + fontSize;
   const textMeta: PsdTextLayerMeta = {
-    text,
+    text: lines.join("\n"),
     boxLeft: Math.max(0, pxX),
     boxTop: Math.max(0, pxY),
     boxWidth: Math.max(fontSize * 2, pxW),
     boxHeight: Math.max(Math.round(fontSize * 1.8), lines.length * lineHeight + Math.round(fontSize * 0.6)),
+    anchorX: tx,
+    firstBaselineY,
+    lineCount: Math.max(1, lines.length),
     fontSize,
     lineHeight,
     letterSpacing,
@@ -1686,14 +1698,9 @@ async function renderElementPsdParts(params: {
     const pad = Math.round(12 * scale);
     const bgH = Math.max(1, lines.length) * lineHeight + pad * 2;
     const bgSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><rect x="${Math.max(0, pxX - pad)}" y="${Math.max(0, pxY - pad)}" width="${Math.min(width, pxW + pad * 2)}" height="${bgH}" rx="${Math.round(8 * scale)}" fill="${escapeXml(el.bgColor)}"/></svg>`;
-    const tx = align === "center" ? Math.round(pxX + pxW / 2) : align === "right" ? pxX + pxW : pxX;
     const textAnchor = align === "center" ? "middle" : align === "right" ? "end" : "start";
-    const boxH = el.height ? Math.round((Number(el.height) / 100) * height) : 0;
-    const singleCentered = lines.length === 1 && boxH > fontSize * 1.05;
     const textNodes = lines.map((line, idx) => {
-      const ty = singleCentered
-        ? pxY + Math.round((boxH + fontSize * 0.78) / 2)
-        : pxY + fontSize + idx * lineHeight;
+      const ty = singleCentered ? firstBaselineY : firstBaselineY + idx * lineHeight;
       return `<text x="${tx}" y="${ty}" text-anchor="${textAnchor}" font-family="${escapeXml(fontStack)}" font-size="${fontSize}" font-weight="${escapeXml(fontWeight)}" letter-spacing="${letterSpacing}" fill="${escapeXml(colorStr)}">${escapeXml(line)}</text>`;
     });
     const textSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${textNodes.join("")}</svg>`;
@@ -1945,6 +1952,12 @@ export async function renderMergedDetailPsd(params: {
                 boxTop: cursorY + Math.round(sub.textLayer.boxTop * subRatioY),
                 boxWidth: Math.max(10, Math.round(sub.textLayer.boxWidth * subRatioX)),
                 boxHeight: Math.max(10, Math.round(sub.textLayer.boxHeight * subRatioY)),
+                ...(sub.textLayer.anchorX !== undefined
+                  ? { anchorX: Math.round(sub.textLayer.anchorX * subRatioX) }
+                  : {}),
+                ...(sub.textLayer.firstBaselineY !== undefined
+                  ? { firstBaselineY: cursorY + Math.round(sub.textLayer.firstBaselineY * subRatioY) }
+                  : {}),
                 fontSize: Math.max(8, Math.round(sub.textLayer.fontSize * subRatioY * 100) / 100),
                 lineHeight: Math.max(8, Math.round(sub.textLayer.lineHeight * subRatioY * 100) / 100),
                 letterSpacing: Math.round((sub.textLayer.letterSpacing || 0) * subRatioX),

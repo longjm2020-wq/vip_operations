@@ -16,6 +16,12 @@ export interface PsdTextLayerMeta {
   boxTop: number;
   boxWidth: number;
   boxHeight: number;
+  /** 点文字（Point Text）水平对齐锚点 X（画布坐标系，缺省按 align 与 boxLeft/boxWidth 推导） */
+  anchorX?: number;
+  /** 点文字第一行基线 Y（画布坐标系，与 SVG `<text y>` 严格一致，缺省为 boxTop + fontSize） */
+  firstBaselineY?: number;
+  /** 精确预断行行数（缺省按 text 换行符计数） */
+  lineCount?: number;
   fontSize: number;
   lineHeight: number;
   letterSpacing?: number;
@@ -298,15 +304,58 @@ function encodeEngineUtf16String(str: string): Buffer {
 }
 
 /**
- * 构造 Photoshop 原生 `EngineData` 二进制段落（支持段落文本框与完整样式）。
+ * 统一解析 TySh 点文字几何锚点与排版度量，确保 Transform、EngineData 与边界框完全一致。
  */
-function buildEngineDataBytes(meta: PsdTextLayerMeta): Buffer {
+function resolveTextLayerMetrics(meta: PsdTextLayerMeta) {
   const normalized = meta.text.replace(/\r\n/g, "\r").replace(/\n/g, "\r");
   const engineText = normalized.endsWith("\r") ? normalized : `${normalized}\r`;
-  const runLen = engineText.length;
+  const rawLines = normalized.split("\r");
+  const lineCount = Math.max(1, meta.lineCount ?? rawLines.length);
 
   const fontSize = Math.max(8, Math.round(meta.fontSize * 100) / 100);
   const leading = Math.max(fontSize, Math.round(meta.lineHeight * 100) / 100);
+  const boxW = Math.max(10, Math.round(meta.boxWidth * 100) / 100);
+  const anchorX = Math.round(
+    meta.anchorX ??
+      (meta.align === "center"
+        ? meta.boxLeft + boxW / 2
+        : meta.align === "right"
+          ? meta.boxLeft + boxW
+          : meta.boxLeft),
+  );
+  const firstBaselineY = Math.round(meta.firstBaselineY ?? meta.boxTop + fontSize);
+
+  // 相对点文字锚点 (anchorX, firstBaselineY) 的局部边界框
+  const relLeft = meta.align === "center" ? -boxW / 2 : meta.align === "right" ? -boxW : 0;
+  const relRight = meta.align === "center" ? boxW / 2 : meta.align === "right" ? 0 : boxW;
+  const relTop = -fontSize;
+  const relBottom = (lineCount - 1) * leading + fontSize * 0.35;
+
+  return {
+    normalized,
+    engineText,
+    lineCount,
+    fontSize,
+    leading,
+    boxW,
+    anchorX,
+    firstBaselineY,
+    relLeft,
+    relRight,
+    relTop,
+    relBottom,
+  };
+}
+
+/**
+ * 构造 Photoshop 原生 `EngineData` 二进制段落（精确基线点文字 + 简体中文脚本 + 三处同步完整样式）。
+ */
+function buildEngineDataBytes(meta: PsdTextLayerMeta): Buffer {
+  const m = resolveTextLayerMetrics(meta);
+  const runLen = m.engineText.length;
+
+  const fontSize = m.fontSize;
+  const leading = m.leading;
   const tracking = Math.round(((meta.letterSpacing || 0) / Math.max(1, fontSize)) * 1000);
   const weightNum = Number(meta.fontWeight || "500");
   const isBold = Number.isFinite(weightNum) ? weightNum >= 600 : false;
@@ -322,15 +371,39 @@ function buildEngineDataBytes(meta: PsdTextLayerMeta): Buffer {
   const r = Math.max(0, Math.min(1, meta.colorRgb[0] / 255)).toFixed(5);
   const g = Math.max(0, Math.min(1, meta.colorRgb[1] / 255)).toFixed(5);
   const b = Math.max(0, Math.min(1, meta.colorRgb[2] / 255)).toFixed(5);
-  const boxW = Math.max(10, Math.round(meta.boxWidth * 100) / 100).toFixed(2);
-  const boxH = Math.max(10, Math.round(meta.boxHeight * 100) / 100).toFixed(2);
+
+  const buildStyleSheetDataLines = (indent: string) =>
+    [
+      `${indent}/Font 0`,
+      `${indent}/FontSize ${fontSize.toFixed(2)}`,
+      `${indent}/FauxBold ${fauxBold}`,
+      `${indent}/FauxItalic false`,
+      `${indent}/AutoLeading false`,
+      `${indent}/Leading ${leading.toFixed(2)}`,
+      `${indent}/HorizontalScale 1.0`,
+      `${indent}/VerticalScale 1.0`,
+      `${indent}/Tracking ${tracking}`,
+      `${indent}/AutoKerning true`,
+      `${indent}/Kerning 0`,
+      `${indent}/BaselineShift 0.0`,
+      `${indent}/FontCaps 0`,
+      `${indent}/FontBaseline 0`,
+      `${indent}/NoBreak false`,
+      `${indent}/Language 10`,
+      `${indent}/FillColor <<`,
+      `${indent}  /Type 1`,
+      `${indent}  /Values [ 1.0 ${r} ${g} ${b} ]`,
+      `${indent}>>`,
+      `${indent}/FillFlag true`,
+      `${indent}/StrokeFlag false`,
+    ].join("\n");
 
   const fontSetBlock = [
     "/FontSet [",
     "  <<",
     "    /Name ",
     "__FONT0__",
-    "    /Script 3",
+    "    /Script 2",
     "    /FontType 1",
     "    /Synthetic 0",
     "  >>",
@@ -356,7 +429,7 @@ function buildEngineDataBytes(meta: PsdTextLayerMeta): Buffer {
     "        /ParagraphSheet <<",
     "          /DefaultStyleSheet 0",
     "          /Properties <<",
-    "            /Justification 0",
+    `            /Justification ${justCode}`,
     "          >>",
     "        >>",
     "        /Adjustments <<",
@@ -391,32 +464,16 @@ function buildEngineDataBytes(meta: PsdTextLayerMeta): Buffer {
     "    /StyleRun <<",
     "      /DefaultRunData <<",
     "        /StyleSheet <<",
-    "          /StyleSheetData << >>",
+    "          /StyleSheetData <<",
+    buildStyleSheetDataLines("            "),
+    "          >>",
     "        >>",
     "      >>",
     "      /RunArray [",
     "        <<",
     "          /StyleSheet <<",
     "            /StyleSheetData <<",
-    "              /Font 0",
-    `              /FontSize ${fontSize.toFixed(2)}`,
-    `              /FauxBold ${fauxBold}`,
-    "              /FauxItalic false",
-    "              /AutoLeading false",
-    `              /Leading ${leading.toFixed(2)}`,
-    "              /HorizontalScale 1.0",
-    "              /VerticalScale 1.0",
-    `              /Tracking ${tracking}`,
-    "              /AutoKerning true",
-    "              /Kerning 0",
-    "              /BaselineShift 0.0",
-    "              /Language 10",
-    "              /FillColor <<",
-    "                /Type 1",
-    `                /Values [ 1.0 ${r} ${g} ${b} ]`,
-    "              >>",
-    "              /FillFlag true",
-    "              /StrokeFlag false",
+    buildStyleSheetDataLines("              "),
     "            >>",
     "          >>",
     "        >>",
@@ -441,15 +498,15 @@ function buildEngineDataBytes(meta: PsdTextLayerMeta): Buffer {
     "        /WritingDirection 0",
     "        /Children [",
     "          <<",
-    "            /ShapeType 1",
+    "            /ShapeType 0",
     "            /Procession 0",
     "            /Lines << /WritingDirection 0 /Children [ ] >>",
     "            /Cookie <<",
     "              /Photoshop <<",
-    "                /ShapeType 1",
-    `                /BoxBounds [ 0.0 0.0 ${boxH} ${boxW} ]`,
+    "                /ShapeType 0",
+    "                /PointBase [ 0.0 0.0 ]",
     "                /Base <<",
-    "                  /ShapeType 1",
+    "                  /ShapeType 0",
     "                  /TransformPoint0 [ 1.0 0.0 ]",
     "                  /TransformPoint1 [ 0.0 1.0 ]",
     "                  /TransformPoint2 [ 0.0 0.0 ]",
@@ -467,10 +524,15 @@ function buildEngineDataBytes(meta: PsdTextLayerMeta): Buffer {
     "    /TheNormalStyleSheet 0",
     "    /TheNormalParagraphSheet 0",
     "    /ParagraphSheetSet [",
-    "      << /Name __PNAME__ /DefaultStyleSheet 0 /Properties << /Justification 0 >> >>",
+    `      << /Name __PNAME__ /DefaultStyleSheet 0 /Properties << /Justification ${justCode} >> >>`,
     "    ]",
     "    /StyleSheetSet [",
-    `      << /Name __SNAME__ /StyleSheetData << /Font 0 /FontSize ${fontSize.toFixed(2)} >> >>`,
+    "      <<",
+    "        /Name __SNAME__",
+    "        /StyleSheetData <<",
+    buildStyleSheetDataLines("          "),
+    "        >>",
+    "      >>",
     "    ]",
     `    ${fontSetBlock}`,
     "    /SuperscriptSize 0.583",
@@ -485,10 +547,15 @@ function buildEngineDataBytes(meta: PsdTextLayerMeta): Buffer {
     "    /TheNormalStyleSheet 0",
     "    /TheNormalParagraphSheet 0",
     "    /ParagraphSheetSet [",
-    "      << /Name __PNAME__ /DefaultStyleSheet 0 /Properties << /Justification 0 >> >>",
+    `      << /Name __PNAME__ /DefaultStyleSheet 0 /Properties << /Justification ${justCode} >> >>`,
     "    ]",
     "    /StyleSheetSet [",
-    `      << /Name __SNAME__ /StyleSheetData << /Font 0 /FontSize ${fontSize.toFixed(2)} >> >>`,
+    "      <<",
+    "        /Name __SNAME__",
+    "        /StyleSheetData <<",
+    buildStyleSheetDataLines("          "),
+    "        >>",
+    "      >>",
     "    ]",
     `    ${fontSetBlock}`,
     "    /SuperscriptSize 0.583",
@@ -501,7 +568,7 @@ function buildEngineDataBytes(meta: PsdTextLayerMeta): Buffer {
   ].join("\n");
 
   const replacements: Array<[string, Buffer]> = [
-    ["__TEXT__", encodeEngineUtf16String(engineText)],
+    ["__TEXT__", encodeEngineUtf16String(m.engineText)],
     ["__FONT0__", encodeEngineUtf16String(fontPsName)],
     ["__FONT1__", encodeEngineUtf16String("AdobeInvisFont")],
     ["__PNAME__", encodeEngineUtf16String("Normal RGB")],
@@ -529,30 +596,30 @@ function buildEngineDataBytes(meta: PsdTextLayerMeta): Buffer {
 }
 
 /**
- * 编码 Adobe PSD `TySh`（Type Tool Object Setting）原生可编辑文字层附加块。
+ * 编码 Adobe PSD `TySh`（Type Tool Object Setting）原生可编辑点文字层附加块。
  */
 export function encodeTyShBlock(meta: PsdTextLayerMeta): Buffer {
-  const normalized = meta.text.replace(/\r\n/g, "\r").replace(/\n/g, "\r");
+  const m = resolveTextLayerMetrics(meta);
   const engineData = buildEngineDataBytes(meta);
 
   const boundsObj = Buffer.concat([
     Buffer.from("Objc", "ascii"),
     descHeader("bounds", 4),
     descKey("Left"),
-    descUnitFloat("#Pxl", 0),
+    descUnitFloat("#Pxl", m.relLeft),
     descKey("Top "),
-    descUnitFloat("#Pxl", 0),
+    descUnitFloat("#Pxl", m.relTop),
     descKey("Rght"),
-    descUnitFloat("#Pxl", Math.max(10, meta.boxWidth)),
+    descUnitFloat("#Pxl", m.relRight),
     descKey("Btom"),
-    descUnitFloat("#Pxl", Math.max(10, meta.boxHeight)),
+    descUnitFloat("#Pxl", m.relBottom),
   ]);
 
   const textDescriptor = Buffer.concat([
     descHeader("TxLr", 6),
     descKey("Txt "),
     Buffer.from("TEXT", "ascii"),
-    descUnicodeString(normalized),
+    descUnicodeString(m.normalized),
     descKey("textGridding"),
     descEnum("textGridding", "None"),
     descKey("Ornt"),
@@ -581,13 +648,13 @@ export function encodeTyShBlock(meta: PsdTextLayerMeta): Buffer {
 
   const payload = Buffer.concat([
     i16be(1), // TySh version = 1
-    // 2D Transform (xx, xy, yx, yy, tx, ty)
+    // 2D Transform (xx, xy, yx, yy, tx, ty) 锚定在点文字第一行基线处
     f64be(1),
     f64be(0),
     f64be(0),
     f64be(1),
-    f64be(meta.boxLeft),
-    f64be(meta.boxTop),
+    f64be(m.anchorX),
+    f64be(m.firstBaselineY),
     i16be(50), // Text version = 50
     u32be(16), // Descriptor version = 16
     textDescriptor,
@@ -595,10 +662,10 @@ export function encodeTyShBlock(meta: PsdTextLayerMeta): Buffer {
     u32be(16), // Warp descriptor version = 16
     warpDescriptor,
     // Adobe PSD 规范：TySh 末尾为 4 个 int32（left, top, right, bottom）
-    i32be(meta.boxLeft),
-    i32be(meta.boxTop),
-    i32be(meta.boxLeft + meta.boxWidth),
-    i32be(meta.boxTop + meta.boxHeight),
+    i32be(m.anchorX + m.relLeft),
+    i32be(m.firstBaselineY + m.relTop),
+    i32be(m.anchorX + m.relRight),
+    i32be(m.firstBaselineY + m.relBottom),
   ]);
 
   return wrapTaggedBlock("TySh", payload);
