@@ -38,6 +38,33 @@ static partial class ShellPolicy {
         }
         return false;
     }
+    /// <summary>识别受信任同源下仅用于触发文件下载的附件直链，避免污染 pendingUrl 或触发页面状态清理。</summary>
+    public static bool IsDownloadOnlyUrl(string value) {
+        if(!Trusted(value))return false;
+        Uri uri;
+        if(!Uri.TryCreate(value,UriKind.Absolute,out uri))return false;
+        string path=(uri.AbsolutePath??"").ToLowerInvariant();
+        if(path.StartsWith("/downloads/",StringComparison.Ordinal) &&
+            (path.EndsWith(".exe",StringComparison.Ordinal)||path.EndsWith(".zip",StringComparison.Ordinal)||
+             path.EndsWith(".msi",StringComparison.Ordinal)||path.EndsWith(".dmg",StringComparison.Ordinal)))return true;
+        if(path.EndsWith("/export-psd",StringComparison.Ordinal)||
+            path.EndsWith("/export-zip",StringComparison.Ordinal)||
+            path.EndsWith("/jianying-draft",StringComparison.Ordinal)||
+            path.EndsWith("/ae-script",StringComparison.Ordinal))return true;
+        string query=uri.Query??"";
+        if(Regex.IsMatch(query,@"(^|[?&])download=(1|true)($|&)",RegexOptions.IgnoreCase))return true;
+        return false;
+    }
+    /// <summary>判断 WebView2 NavigationCompleted 失败是否需要弹出全屏断连遮罩，屏蔽附件下载引起的中止事件。</summary>
+    public static bool ShouldShowNavigationError(bool isSuccess,CoreWebView2WebErrorStatus errorStatus,bool hasLoadedPage,bool recentDownload,bool isDownloadNavigation) {
+        if(isSuccess)return false;
+        bool abortedOrCanceled = errorStatus==CoreWebView2WebErrorStatus.ConnectionAborted ||
+            errorStatus==CoreWebView2WebErrorStatus.OperationCanceled ||
+            errorStatus==CoreWebView2WebErrorStatus.Unknown;
+        if((isDownloadNavigation||recentDownload)&&abortedOrCanceled)return false;
+        if(hasLoadedPage && errorStatus==CoreWebView2WebErrorStatus.OperationCanceled)return false;
+        return true;
+    }
     public static Dictionary<string,object> Message(string source,string current,string raw) {
         if(!Trusted(source)||!Trusted(current)||raw==null||raw.Length>5000000) throw new Exception("不支持的客户端请求");
         var parser=new JavaScriptSerializer { MaxJsonLength=5000000, RecursionLimit=16 };
@@ -188,6 +215,25 @@ static partial class ShellPolicy {
             LocalMediaIndex.SelfTest();
             LocalDetailStudio.SelfTest();
             CompetitorCollector.SelfTest();
+            // 校验附件下载直链识别与导航错误过滤策略
+            if(!IsDownloadOnlyUrl(Origin+"/api/v1/aigc/detail-projects/p1/export-psd?moduleId=DP-01"))throw new Exception("export-psd should be download-only");
+            if(!IsDownloadOnlyUrl(Origin+"/api/v1/aigc/detail-projects/p1/export-zip?platform=original"))throw new Exception("export-zip should be download-only");
+            if(!IsDownloadOnlyUrl(Origin+"/api/v1/aigc/drama/series/s1/episodes/e1/jianying-draft?download=1"))throw new Exception("jianying-draft should be download-only");
+            if(!IsDownloadOnlyUrl(Origin+"/api/v1/aigc/talk/d1/ae-script?download=1"))throw new Exception("ae-script should be download-only");
+            if(!IsDownloadOnlyUrl(Origin+"/downloads/xuti-setup.exe"))throw new Exception("setup download should be download-only");
+            if(!IsDownloadOnlyUrl(Origin+"/api/v1/aigc/assets/a1?download=true"))throw new Exception("download=true should be download-only");
+            if(IsDownloadOnlyUrl(Origin+"/my-workspace"))throw new Exception("workspace route must not be download-only");
+            if(IsDownloadOnlyUrl(Origin+"/aigc?kind=detail&project=p1"))throw new Exception("detail studio route must not be download-only");
+            if(IsDownloadOnlyUrl("https://evil.test/api/v1/aigc/detail-projects/p1/export-psd"))throw new Exception("untrusted origin must not be download-only");
+            if(ShouldShowNavigationError(true,CoreWebView2WebErrorStatus.ConnectionAborted,true,true,true))throw new Exception("success must not show error");
+            if(ShouldShowNavigationError(false,CoreWebView2WebErrorStatus.ConnectionAborted,true,false,true))throw new Exception("download nav abort must not show error");
+            if(ShouldShowNavigationError(false,CoreWebView2WebErrorStatus.OperationCanceled,true,true,false))throw new Exception("recent download cancel must not show error");
+            if(ShouldShowNavigationError(false,CoreWebView2WebErrorStatus.Unknown,true,true,false))throw new Exception("recent download unknown abort must not show error");
+            if(ShouldShowNavigationError(false,CoreWebView2WebErrorStatus.OperationCanceled,true,false,false))throw new Exception("loaded page operation canceled must not show error");
+            if(!ShouldShowNavigationError(false,CoreWebView2WebErrorStatus.CannotConnect,true,true,true))throw new Exception("CannotConnect must show error");
+            if(!ShouldShowNavigationError(false,CoreWebView2WebErrorStatus.Disconnected,true,true,true))throw new Exception("Disconnected must show error");
+            if(!ShouldShowNavigationError(false,CoreWebView2WebErrorStatus.HostNameNotResolved,true,false,false))throw new Exception("HostNameNotResolved must show error");
+            if(!ShouldShowNavigationError(false,CoreWebView2WebErrorStatus.Timeout,false,false,false))throw new Exception("Timeout must show error");
             SplashOverlay.SelfTest();
             DesktopUpdater.SelfTest();
             LocalSessionHub.SelfTest();
@@ -950,7 +996,11 @@ sealed class DesktopShell : Form {
     bool websiteThemeKnown;
     bool? appliedCaptionTheme;
     long navigation;
+    bool hasLoadedWorkspace;
+    ulong activeDownloadNavId;
+    DateTime lastDownloadAtUtc=DateTime.MinValue;
     string pendingUrl=ShellPolicy.Origin+"/my-workspace";
+    string lastLoadedUrl=ShellPolicy.Origin+"/my-workspace";
 
     public DesktopShell() : this(null, null) {}
     public DesktopShell(string updatedFromDir, string updatedVersion) {
@@ -984,7 +1034,13 @@ sealed class DesktopShell : Form {
             }
         };
         splash=new SplashOverlay(
-            ()=>{if(ready){splash.ShowLoading("正在重新连接工作台…",45f,false);workspace.CoreWebView2.Navigate(pendingUrl);}else{var ignored=Initialize();}},
+            ()=>{
+                if(ready){
+                    string target=(!String.IsNullOrEmpty(pendingUrl)&&!ShellPolicy.IsDownloadOnlyUrl(pendingUrl))?pendingUrl:lastLoadedUrl;
+                    splash.ShowLoading("正在重新连接工作台…",45f,false);
+                    workspace.CoreWebView2.Navigate(target);
+                }else{var ignored=Initialize();}
+            },
             ShowTasks,
             ()=>OpenSystem(ShellPolicy.Origin+"/my-workspace"),
             ()=>OpenSystem("https://developer.microsoft.com/microsoft-edge/webview2/")
@@ -1488,19 +1544,42 @@ sealed class DesktopShell : Form {
             core.Settings.IsWebMessageEnabled=true;core.Settings.IsPasswordAutosaveEnabled=false;
             core.Settings.IsGeneralAutofillEnabled=false;
             core.NavigationStarting+=(s,e)=>{
+                if(!ShellPolicy.Trusted(e.Uri)){e.Cancel=true;if(e.IsUserInitiated&&ShellPolicy.WebAddress(e.Uri))OpenBrowser(e.Uri);return;}
+                // 附件下载导航不破坏当前页面状态，也不覆盖 pendingUrl
+                if(ShellPolicy.IsDownloadOnlyUrl(e.Uri)){activeDownloadNavId=e.NavigationId;return;}
+                activeDownloadNavId=0;
                 navigation++;SubscriptionEngines.StopAll();
                 StopIndependent();
                 ClearLocalMedia();
                 embeddedBrowser.HidePanel();
                 competitorRunId=null;
                 competitorExpectedUrl=null;
-                if(!ShellPolicy.Trusted(e.Uri)){e.Cancel=true;if(e.IsUserInitiated&&ShellPolicy.WebAddress(e.Uri))OpenBrowser(e.Uri);return;}
                 pendingUrl=e.Uri;
             };
-            core.NavigationCompleted+=(s,e)=>{if(e.IsSuccess)splash.CompleteAndHide();else ShowNotice("暂时无法连接工作台。请检查网络，再点击「重新连接」。");};
+            core.NavigationCompleted+=(s,e)=>{
+                if(e.IsSuccess){
+                    hasLoadedWorkspace=true;
+                    if(ShellPolicy.Trusted(core.Source)&&!ShellPolicy.IsDownloadOnlyUrl(core.Source)){
+                        lastLoadedUrl=core.Source;
+                        pendingUrl=core.Source;
+                    }
+                    splash.CompleteAndHide();
+                    return;
+                }
+                bool isDownloadNav=e.NavigationId!=0 && e.NavigationId==activeDownloadNavId;
+                if(isDownloadNav)activeDownloadNavId=0;
+                bool recentDownload=(DateTime.UtcNow-lastDownloadAtUtc).TotalSeconds<=15;
+                if(ShellPolicy.ShouldShowNavigationError(e.IsSuccess,e.WebErrorStatus,hasLoadedWorkspace,recentDownload,isDownloadNav)){
+                    ShowNotice("暂时无法连接工作台。请检查网络，再点击「重新连接」。");
+                }
+            };
             core.NewWindowRequested+=(s,e)=>{e.Handled=true;if(e.IsUserInitiated&&ShellPolicy.WebAddress(e.Uri))OpenBrowser(e.Uri);};
             core.PermissionRequested+=(s,e)=>BrowserWindow.Permission(this,e,true);
-            core.DownloadStarting+=(s,e)=>BrowserWindow.Download(this,e);
+            core.DownloadStarting+=(s,e)=>{
+                lastDownloadAtUtc=DateTime.UtcNow;
+                BrowserWindow.Download(this,e);
+                lastDownloadAtUtc=DateTime.UtcNow;
+            };
             core.ProcessFailed+=(s,e)=>ShowNotice("网页进程已停止，请关闭并重新打开小序。需要暂停或停止电脑任务时，点击「打开电脑任务」。");
             core.WebMessageReceived+=OnMessage;
             core.SourceChanged+=(s,e)=>{if(!LocalMediaIndex.IsStudio(core.Source))ClearLocalMedia();};
@@ -2036,7 +2115,11 @@ sealed class BrowserWindow : Form {
                 core.NavigationStarting+=(o,a)=>{PageRevision++;if(!ShellPolicy.WebAddress(a.Uri)&&a.Uri!="about:blank"){a.Cancel=true;progress.Text="仅支持 HTTPS 网页地址。";}else {pageReady=false;welcome.Visible=false;}};
                 core.SourceChanged+=(o,a)=>{PageRevision++;if(ShellPolicy.WebAddress(core.Source))address.Text=core.Source;};
                 core.DocumentTitleChanged+=(o,a)=>{Text=(competitorCollector?"小序本地浏览器 · 竞品采集 · ":(dedicatedLocal?"小序本地浏览器 · ":"小序网页 · "))+core.DocumentTitle;};
-                core.NavigationCompleted+=(o,a)=>{pageReady=a.IsSuccess;progress.Text=a.IsSuccess?(competitorCollector?"竞品采集专用本地窗口；登录或验证完成后，请返回经营系统继续更新。":(dedicatedLocal?"可对小序说「在本地浏览器中…」；登录和敏感操作请亲自处理。":"在「电脑任务」允许此窗口，或记住跨窗口授权后，小序可以按任务操作网页。")):"网页加载失败，请检查地址或网络后重试。";};
+                core.NavigationCompleted+=(o,a)=>{
+                    if(!a.IsSuccess && (a.WebErrorStatus==CoreWebView2WebErrorStatus.ConnectionAborted || a.WebErrorStatus==CoreWebView2WebErrorStatus.OperationCanceled))return;
+                    pageReady=a.IsSuccess;
+                    progress.Text=a.IsSuccess?(competitorCollector?"竞品采集专用本地窗口；登录或验证完成后，请返回经营系统继续更新。":(dedicatedLocal?"可对小序说「在本地浏览器中…」；登录和敏感操作请亲自处理。":"在「电脑任务」允许此窗口，或记住跨窗口授权后，小序可以按任务操作网页。")):"网页加载失败，请检查地址或网络后重试。";
+                };
                 core.NewWindowRequested+=async(o,a)=>{
                     if(!a.IsUserInitiated||!ShellPolicy.WebAddress(a.Uri)||WindowCount>=8){a.Handled=true;return;}
                     using(var deferred=a.GetDeferral()) {

@@ -24,6 +24,7 @@ import {
   isElementEquivalentToOriginal,
   resolveModuleOverlayElements,
 } from "../../packages/aigc-engine/vendor/shared/detail-overlay-layout.mjs";
+import { extractDownloadFileName } from "../../apps/web/src/aigc/detail-studio/download-utils.js";
 
 async function makeSolidPng(width: number, height: number, color: string) {
   return sharp({
@@ -989,5 +990,62 @@ describe("详情页屏间自定义间距与可视化元素编辑", () => {
     expect(css).toContain(".dst-overlay-scale-handle");
     expect(css).toContain(".dst-layer-row");
     expect(css).toContain(".dst-overlay-stage:hover .dst-overlay-el.is-pristine");
+  });
+
+  it("extractDownloadFileName 正确解析 UTF-8 中文文件名、普通文件名与兜底名", () => {
+    expect(
+      extractDownloadFileName(
+        `attachment; filename*=UTF-8''${encodeURIComponent("秋冬外套-产品多视角解析图.psd")}`,
+        "fallback.psd",
+      ),
+    ).toBe("秋冬外套-产品多视角解析图.psd");
+    expect(
+      extractDownloadFileName('attachment; filename="hero-screen.png"', "fallback.png"),
+    ).toBe("hero-screen.png");
+    expect(extractDownloadFileName("attachment; filename*=UTF-8''%E0%A4%A", "fallback.psd")).toBe(
+      "%E0%A4%A",
+    );
+    expect(extractDownloadFileName(null, "fallback.psd")).toBe("fallback.psd");
+  });
+
+  it("StudioWorkspaceStep 的 PSD 与单屏下载按钮改用 downloadFileViaBlob 而非裸 href 导航", () => {
+    const tsx = readFileSync(
+      "apps/web/src/aigc/detail-studio/StudioWorkspaceStep.tsx",
+      "utf8",
+    );
+    expect(tsx).toContain("downloadFileViaBlob");
+    expect(tsx).toContain("handleDownloadSinglePsd");
+    expect(tsx).toContain("handleDownloadSingleImage");
+    expect(tsx).not.toMatch(/href=\{\s*`\/api\/v1\/aigc\/detail-projects\//);
+    expect(tsx).not.toMatch(/href=\{assetUrl\(selectedPreviewAsset,\s*true\)\}/);
+  });
+
+  it("renderModuleLayerPackage 对 parse_sheet 保留 16:9 横版画幅并输出有效 PSD", async () => {
+    const base = await makeSolidPng(1600, 900, "#DCD7CF");
+    const project: DetailProjectLike = {
+      id: "p-parse",
+      ownerId: "u1",
+      name: "解析图横版导出",
+      renderMode: "layered",
+      outputRatios: { parse_sheet: "16:9", detail_page: "3:4" },
+      modules: [
+        {
+          id: "PARSE-01",
+          name: "产品多视角解析图",
+          type: "parse_sheet",
+          enabled: true,
+          overlay: { enabled: true, theme: "morandi_orient", elements: [] },
+        },
+      ],
+    };
+
+    const pkg = await renderModuleLayerPackage({
+      module: project.modules[0],
+      project,
+      baseImage: base,
+    });
+    expect(pkg.width).toBeGreaterThan(pkg.height);
+    expect(Math.abs(pkg.width / pkg.height - 16 / 9)).toBeLessThan(0.05);
+    expect(pkg.psdBuffer.toString("ascii", 0, 4)).toBe("8BPS");
   });
 });

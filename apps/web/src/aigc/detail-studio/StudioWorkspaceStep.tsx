@@ -61,6 +61,7 @@ import {
   type DetailOverlayElement,
 } from "../../../../../packages/aigc-engine/vendor/shared/detail-overlay-layout.mjs";
 import { InteractiveOverlayCanvas } from "./InteractiveOverlayCanvas";
+import { downloadFileViaBlob } from "./download-utils";
 import {
   FLATLAY_SLOT_CONFIG,
   PURE_DATA_TYPES,
@@ -188,6 +189,7 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
   const [marqueeMode, setMarqueeMode] = useState(false);
   const [liveGapPx, setLiveGapPx] = useState<number | null>(null);
   const [packBusy, setPackBusy] = useState(false);
+  const [downloadingKind, setDownloadingKind] = useState<"psd" | "single" | null>(null);
   const [draggingId, setDraggingId] = useState("");
   const [dragOverId, setDragOverId] = useState("");
   const [replaceHover, setReplaceHover] = useState(false);
@@ -580,8 +582,58 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
     a.href = url;
     a.download = `${slug}-高定策划与独立提示词.md`;
     a.click();
-    URL.revokeObjectURL(url);
+    // 延迟释放 Blob URL，避免 WebView2 保存对话框打开期间对象提前失效
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
     onSuccess("已下载《高定策划与独立提示词.md》工作包");
+  };
+
+  const sanitizeDownloadSlug = (raw: string, fallback: string) =>
+    raw.replace(/[^\w\u4e00-\u9fff-]+/g, "_").slice(0, 32) || fallback;
+
+  const handleDownloadSinglePsd = async () => {
+    if (!selectedModule || downloadingKind !== null) return;
+    setDownloadingKind("psd");
+    try {
+      const projectSlug = sanitizeDownloadSlug(
+        String(draft.product?.name || draft.name || "detail"),
+        "detail",
+      );
+      const moduleSlug = sanitizeDownloadSlug(
+        String(selectedModule.name || selectedModule.id || "module"),
+        "module",
+      );
+      const url = `/api/v1/aigc/detail-projects/${encodeURIComponent(draft.id)}/export-psd?moduleId=${encodeURIComponent(selectedModule.id)}`;
+      const fileName = await downloadFileViaBlob(url, `${projectSlug}-${moduleSlug}.psd`);
+      onSuccess(`已开始下载 ${fileName}`);
+    } catch (e: unknown) {
+      onError(e instanceof Error ? e.message : "下载 PSD 失败");
+    } finally {
+      setDownloadingKind(null);
+    }
+  };
+
+  const handleDownloadSingleImage = async () => {
+    if (!selectedModule || !selectedPreviewAsset || downloadingKind !== null) return;
+    setDownloadingKind("single");
+    try {
+      const projectSlug = sanitizeDownloadSlug(
+        String(draft.product?.name || draft.name || "detail"),
+        "detail",
+      );
+      const moduleSlug = sanitizeDownloadSlug(
+        String(selectedModule.name || selectedModule.id || "module"),
+        "module",
+      );
+      const fileName = await downloadFileViaBlob(
+        assetUrl(selectedPreviewAsset, true),
+        `${projectSlug}-${moduleSlug}.png`,
+      );
+      onSuccess(`已开始下载 ${fileName}`);
+    } catch (e: unknown) {
+      onError(e instanceof Error ? e.message : "下载单屏图片失败");
+    } finally {
+      setDownloadingKind(null);
+    }
   };
 
   const handleCopyFullPack = async () => {
@@ -1104,7 +1156,9 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                     <Tooltip title="下载本屏多图层 PSD（可用 Photoshop 编辑）">
                       <Button
                         size="small"
-                        href={`/api/v1/aigc/detail-projects/${encodeURIComponent(draft.id)}/export-psd?moduleId=${encodeURIComponent(selectedModule.id)}`}
+                        loading={downloadingKind === "psd"}
+                        disabled={downloadingKind !== null && downloadingKind !== "psd"}
+                        onClick={() => void handleDownloadSinglePsd()}
                       >
                         PSD
                       </Button>
@@ -1115,7 +1169,9 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                       <Button
                         size="small"
                         icon={<DownloadOutlined />}
-                        href={assetUrl(selectedPreviewAsset, true)}
+                        loading={downloadingKind === "single"}
+                        disabled={downloadingKind !== null && downloadingKind !== "single"}
+                        onClick={() => void handleDownloadSingleImage()}
                       />
                     </Tooltip>
                   )}

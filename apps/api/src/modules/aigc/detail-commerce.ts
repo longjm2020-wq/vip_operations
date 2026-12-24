@@ -647,7 +647,8 @@ function resolveCanvasSize(ratio: string | undefined, isMain: boolean): {
   const rw = match ? Number(match[1]) : isMain ? 1 : 3;
   const rh = match ? Number(match[2]) : isMain ? 1 : 4;
   if (!rw || !rh) return { width: baseW, height: isMain ? baseW : 1600 };
-  const height = Math.max(800, Math.min(2200, Math.round((baseW * rh) / rw)));
+  // 允许 16:9（1200x675）等横版画幅按真实比例输出，避免被误夹到 800px 导致裁切变形
+  const height = Math.max(600, Math.min(2200, Math.round((baseW * rh) / rw)));
   return { width: baseW, height };
 }
 
@@ -1398,7 +1399,9 @@ export async function renderModuleLayerPackage(params: {
   const main = isMainModule(module);
   const ratio = main
     ? project.outputRatios?.main_image || "1:1"
-    : project.outputRatios?.detail_page || "3:4";
+    : module.type === "parse_sheet"
+      ? project.outputRatios?.parse_sheet || "16:9"
+      : project.outputRatios?.detail_page || "3:4";
   const { width, height } = resolveCanvasSize(ratio, main);
   const theme: DetailOverlayTheme =
     params.themeOverride || module.overlay?.theme || "morandi_orient";
