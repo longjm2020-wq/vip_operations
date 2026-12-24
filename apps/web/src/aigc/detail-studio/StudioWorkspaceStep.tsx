@@ -52,6 +52,7 @@ import {
   SunOutlined,
   UndoOutlined,
   UploadOutlined,
+  ZoomInOutlined,
 } from "@ant-design/icons";
 import { assetPreviewUrl, assetThumbUrl, assetUrl, stateText, type Item } from "../api";
 import { useClipboardPasteUpload } from "../clipboard-upload";
@@ -64,6 +65,7 @@ import {
   type DetailOverlayElement,
 } from "../../../../../packages/aigc-engine/vendor/shared/detail-overlay-layout.mjs";
 import { InteractiveOverlayCanvas } from "./InteractiveOverlayCanvas";
+import { ImageLightboxModal, type LightboxImageItem } from "./ImageLightboxModal";
 import { downloadFileViaBlob } from "./download-utils";
 import {
   FLATLAY_SLOT_CONFIG,
@@ -207,6 +209,7 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
   const [dragOverId, setDragOverId] = useState("");
   const [replaceHover, setReplaceHover] = useState(false);
   const [replaceFocus, setReplaceFocus] = useState(false);
+  const [lightboxModuleId, setLightboxModuleId] = useState<string | null>(null);
 
   const sliceRefs = useRef<Map<string, HTMLElement>>(new Map());
   const pendingScrollIdRef = useRef<string>("");
@@ -268,6 +271,36 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
       return report ? report.grade !== "pass" : true;
     });
   }, [enabledModules, qaOnlyIssues, qaResult, viewScope]);
+
+  const lightboxItems = useMemo<LightboxImageItem[]>(() => {
+    const projectSlug = sanitizeDownloadSlug(
+      String(draft.product?.name || draft.name || "detail"),
+      "detail",
+    );
+    return scopedModules
+      .map((mod) => {
+        const rawId = activeRawAssetForModule(mod, outputs);
+        const isParse = mod.type === "parse_sheet";
+        const localUrl = previewMode === "composed" ? localComposedPreviews[mod.id] : undefined;
+        const displayId =
+          previewMode === "composed"
+            ? mod.composedAssetId || rawId
+            : rawId || mod.composedAssetId;
+        const imageUrl = displayId ? assetUrl(displayId) : localUrl || "";
+        if (!imageUrl) return null;
+        const previewUrl = displayId ? assetPreviewUrl(displayId) : localUrl || undefined;
+        const moduleSlug = sanitizeDownloadSlug(String(mod.name || mod.id || "module"), "module");
+        return {
+          moduleId: mod.id,
+          title: mod.name || mod.id,
+          imageUrl,
+          previewUrl,
+          modeLabel: isParse ? "解析图" : previewMode === "raw" ? "纯底图" : "成品图",
+          downloadFileName: `${projectSlug}-${moduleSlug}.png`,
+        } as LightboxImageItem;
+      })
+      .filter((item): item is LightboxImageItem => item !== null);
+  }, [draft.name, draft.product?.name, localComposedPreviews, outputs, previewMode, scopedModules]);
 
   const groupedModules = useMemo(() => {
     const parse = modules.filter((m) => m.type === "parse_sheet");
@@ -997,6 +1030,7 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                       ));
                   const mountInteractiveCanvas =
                     canInteractive && Boolean(baseUrlForCanvas) && (isSel || hasModifiedElements);
+                  const hasZoomableImage = Boolean(displayId || localPreviewUrl);
                   const modTheme = mod.overlay?.theme || globalTheme;
 
                   return (
@@ -1009,6 +1043,12 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                       className={`dst-long-slice${isSel ? " is-selected" : ""}`}
                       onClick={(e) => {
                         setSelectedModuleId(mod.id);
+                        // 解析图与纯底图模式下单击图片直接弹出高清放大灯箱
+                        if (hasZoomableImage && (isParse || previewMode === "raw")) {
+                          setSelectedElementId("");
+                          setLightboxModuleId(mod.id);
+                          return;
+                        }
                         // 非选中屏已有预加载元素时，支持点击文字位置一步直选该元素
                         if (!isSel && Array.isArray(mod.overlay?.elements) && mod.overlay.elements.length) {
                           const rect = e.currentTarget.getBoundingClientRect();
@@ -1036,6 +1076,20 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                     >
                       <div className="dst-long-slice-tag">
                         <span>{mod.name}</span>
+                        {hasZoomableImage && (
+                          <button
+                            type="button"
+                            className="dst-slice-zoom-btn"
+                            title="放大查看高清原图"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedModuleId(mod.id);
+                              setLightboxModuleId(mod.id);
+                            }}
+                          >
+                            <ZoomInOutlined /> 放大
+                          </button>
+                        )}
                       </div>
 
                       {mountInteractiveCanvas ? (
@@ -1056,6 +1110,7 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                           onCommitChange={(next) =>
                             updateElementsForModule(mod.id, next, true)
                           }
+                          onDoubleClickBackground={() => setLightboxModuleId(mod.id)}
                         />
                       ) : canInteractive && baseUrlForCanvas ? (
                         <img
@@ -1064,15 +1119,33 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                           loading="lazy"
                           decoding="async"
                           draggable={false}
+                          onDoubleClick={(e) => {
+                            e.stopPropagation();
+                            setLightboxModuleId(mod.id);
+                          }}
                         />
                       ) : localPreviewUrl ? (
-                        <img src={localPreviewUrl} alt={mod.name} decoding="async" />
+                        <img
+                          src={localPreviewUrl}
+                          alt={mod.name}
+                          className="dst-zoomable-img"
+                          decoding="async"
+                          onDoubleClick={(e) => {
+                            e.stopPropagation();
+                            setLightboxModuleId(mod.id);
+                          }}
+                        />
                       ) : displayId ? (
                         <img
                           src={assetPreviewUrl(displayId)}
                           alt={mod.name}
+                          className="dst-zoomable-img"
                           loading="lazy"
                           decoding="async"
+                          onDoubleClick={(e) => {
+                            e.stopPropagation();
+                            setLightboxModuleId(mod.id);
+                          }}
                         />
                       ) : (
                         <div className="dst-phone-placeholder">
@@ -1199,6 +1272,15 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                       >
                         PSD
                       </Button>
+                    </Tooltip>
+                  )}
+                  {selectedPreviewAsset && (
+                    <Tooltip title="放大查看高清原图">
+                      <Button
+                        size="small"
+                        icon={<ZoomInOutlined />}
+                        onClick={() => setLightboxModuleId(selectedModule.id)}
+                      />
                     </Tooltip>
                   )}
                   {selectedPreviewAsset && (
@@ -1883,6 +1965,21 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                               </Form.Item>
                             </Form>
                           </div>
+                        ) : selectedModule.type === "parse_sheet" && selectedRawAsset ? (
+                          <div className="dst-el-empty-tip is-guide">
+                            <span>
+                              产品多视角解析锚点图已就绪，供全套分镜锁死服装结构与细节。
+                            </span>
+                            <Button
+                              size="small"
+                              type="primary"
+                              icon={<ZoomInOutlined />}
+                              style={{ marginTop: 8 }}
+                              onClick={() => setLightboxModuleId(selectedModule.id)}
+                            >
+                              放大查看高清原图
+                            </Button>
+                          </div>
                         ) : (
                           <div className="dst-el-empty-tip is-guide">
                             <span>
@@ -2369,6 +2466,14 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
           </div>
         )}
       </Modal>
+      <ImageLightboxModal
+        items={lightboxItems}
+        activeModuleId={lightboxModuleId}
+        onChangeModuleId={setLightboxModuleId}
+        onClose={() => setLightboxModuleId(null)}
+        onError={onError}
+        onSuccess={onSuccess}
+      />
     </>
   );
 }

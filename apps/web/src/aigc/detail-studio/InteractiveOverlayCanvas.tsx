@@ -36,6 +36,7 @@ export interface InteractiveOverlayCanvasProps {
   onSelectElement: (elementId: string) => void;
   onChangeElements: (next: DetailOverlayElement[]) => void;
   onCommitChange?: (next: DetailOverlayElement[]) => void;
+  onDoubleClickBackground?: () => void;
 }
 
 const clamp = (val: number, min: number, max: number) =>
@@ -376,6 +377,7 @@ export const InteractiveOverlayCanvas = memo(function InteractiveOverlayCanvas({
   onSelectElement,
   onChangeElements,
   onCommitChange,
+  onDoubleClickBackground,
 }: InteractiveOverlayCanvasProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
@@ -793,6 +795,20 @@ export const InteractiveOverlayCanvas = memo(function InteractiveOverlayCanvas({
         e.stopPropagation();
         onSelectModule();
         onSelectElement("");
+      }}
+      onDoubleClick={(e) => {
+        if (marqueeMode) return;
+        const target = e.target as HTMLElement | null;
+        if (
+          target?.closest(".dst-overlay-layer") ||
+          target?.closest("textarea") ||
+          target?.closest("button") ||
+          target?.closest(".dst-marquee-hint-bar")
+        ) {
+          return;
+        }
+        e.stopPropagation();
+        onDoubleClickBackground?.();
       }}
     >
       {/* 底图固定层：禁止拖拽与误选 */}
