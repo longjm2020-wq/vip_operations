@@ -130,6 +130,7 @@ export interface StudioWorkspaceStepProps {
   canLocalFaceLock: boolean;
   regenerateOtherModelModules: (excludeModuleId?: string) => Promise<void>;
   optimizeModuleContrast: (moduleId: string) => Promise<void>;
+  downloadScopedPsd: (scope: "detail_merged" | "detail_zip" | "main_zip") => Promise<void>;
   runAction: (action: string, input?: Item, successText?: string) => Promise<unknown>;
   onSuccess: (msg: string) => void;
   onError: (msg: string) => void;
@@ -197,6 +198,7 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
     canLocalFaceLock,
     regenerateOtherModelModules,
     optimizeModuleContrast,
+    downloadScopedPsd,
     runAction,
     onSuccess,
     onError,
@@ -1264,16 +1266,36 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                     </Upload>
                   </span>
                   {selectedPreviewAsset && !selectedIsPureData && (
-                    <Tooltip title="下载本屏多图层 PSD（可用 Photoshop 编辑）">
+                    <Dropdown
+                      trigger={["click"]}
+                      placement="bottomRight"
+                      menu={{
+                        items: [
+                          { key: "single", label: "当前单屏 PSD（原生可编辑 T 文字层）" },
+                          { type: "divider" },
+                          { key: "detail_merged", label: "整套详情页 · 合并长图 PSD（按屏分组）" },
+                          { key: "detail_zip", label: "整套详情页 · 分屏 PSD 包 (.zip)" },
+                          { key: "main_zip", label: "整套商品主图 · 分图 PSD 包 (.zip)" },
+                        ],
+                        onClick: ({ key }) => {
+                          if (key === "single") {
+                            void handleDownloadSinglePsd();
+                          } else {
+                            void downloadScopedPsd(
+                              key as "detail_merged" | "detail_zip" | "main_zip",
+                            );
+                          }
+                        },
+                      }}
+                    >
                       <Button
                         size="small"
-                        loading={downloadingKind === "psd"}
+                        loading={downloadingKind === "psd" || busy === "export"}
                         disabled={downloadingKind !== null && downloadingKind !== "psd"}
-                        onClick={() => void handleDownloadSinglePsd()}
                       >
-                        PSD
+                        PSD ▾
                       </Button>
-                    </Tooltip>
+                    </Dropdown>
                   )}
                   {selectedPreviewAsset && (
                     <Tooltip title="放大查看高清原图">

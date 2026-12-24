@@ -60,6 +60,7 @@ import {
 } from "../../../../packages/aigc-engine/vendor/shared/detail-overlay-layout.mjs";
 import { SetupStep } from "./detail-studio/SetupStep";
 import { StudioWorkspaceStep } from "./detail-studio/StudioWorkspaceStep";
+import { downloadFileViaBlob } from "./detail-studio/download-utils";
 import { computeAutoContrastForUrl } from "./detail-studio/InteractiveOverlayCanvas";
 import { LibraryModals } from "./detail-studio/LibraryModals";
 import {
@@ -1966,6 +1967,35 @@ export function DetailStudio({
     }
   };
 
+  const downloadScopedPsd = async (scope: "detail_merged" | "detail_zip" | "main_zip") => {
+    setBusy("export");
+    try {
+      const saved = await save();
+      const gap = Math.max(0, Math.min(120, Math.round(Number(saved.editorialConfig?.screenGapPx ?? 0))));
+      const gapColor = String(saved.editorialConfig?.screenGapColor || "").trim();
+      const params = new URLSearchParams({ scope });
+      if (scope === "detail_merged") {
+        if (gap > 0) params.set("gap", String(gap));
+        if (/^#[0-9a-fA-F]{6}$/.test(gapColor)) params.set("gapColor", gapColor);
+      }
+      const fallbackName =
+        scope === "detail_merged"
+          ? "整套详情页-合并长图.psd"
+          : scope === "main_zip"
+            ? "整套主图-PSD包.zip"
+            : "整套详情页-PSD包.zip";
+      const fileName = await downloadFileViaBlob(
+        `/api/v1/aigc/detail-projects/${encodeURIComponent(saved.id)}/export-psd?${params.toString()}`,
+        fallbackName,
+      );
+      message.success(`已开始下载 ${fileName}（含原生可编辑文字层）`);
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : "导出 PSD 失败");
+    } finally {
+      setBusy("");
+    }
+  };
+
   const exportZip = async (platform: string) => {
     setBusy("export");
     try {
@@ -2235,8 +2265,24 @@ export function DetailStudio({
               { key: "dewu", label: "得物（1080px + 1:1）" },
               { key: "overseas", label: "Amazon / Shopify（1464px + 4:5）" },
               { key: "original", label: "透明分层 PNG + PSD 图层包" },
+              { type: "divider" },
+              {
+                type: "group",
+                label: "Photoshop 原生可编辑 PSD（T 文字层）",
+                children: [
+                  { key: "psd:detail_merged", label: "整套详情页 · 合并长图 PSD（按屏分组）" },
+                  { key: "psd:detail_zip", label: "整套详情页 · 分屏 PSD 包 (.zip)" },
+                  { key: "psd:main_zip", label: "整套商品主图 · 分图 PSD 包 (.zip)" },
+                ],
+              },
             ],
-            onClick: ({ key }) => void exportZip(key),
+            onClick: ({ key }) => {
+              if (key.startsWith("psd:")) {
+                void downloadScopedPsd(key.slice(4) as "detail_merged" | "detail_zip" | "main_zip");
+              } else {
+                void exportZip(key);
+              }
+            },
           }}
         >
           <Button
@@ -2561,6 +2607,7 @@ export function DetailStudio({
           canLocalFaceLock={localFaceLockSupported}
           regenerateOtherModelModules={regenerateOtherModelModules}
           optimizeModuleContrast={optimizeModuleContrast}
+          downloadScopedPsd={downloadScopedPsd}
           runAction={runAction}
           onSuccess={(msg) => message.success(msg)}
           onError={(msg) => message.error(msg)}

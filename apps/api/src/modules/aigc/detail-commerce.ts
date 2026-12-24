@@ -36,12 +36,13 @@ import {
   isDetectedElementDirty,
   isLightHexOrRgba,
   measureCjkTextUnits,
+  parseCssColor,
   resolveModuleOverlayElements,
   resolveReadableTextStyle,
   type DetailOverlayElement,
   type RegionLumaStats,
 } from "../../../../../packages/aigc-engine/vendor/shared/detail-overlay-layout.mjs";
-import { encodeLayeredPsd, type PsdLayerInput } from "./psd-writer.js";
+import { encodeLayeredPsd, type PsdLayerInput, type PsdTextLayerMeta } from "./psd-writer.js";
 import { extractJsonObject, extractMessageText } from "../../ai-chat-response.js";
 import { executeChatWithQuotaFallback } from "../../ai-quota-router.js";
 import { canUsePersonalAssistant } from "../../../../../packages/contracts/src/personal-assistant.js";
@@ -1559,7 +1560,161 @@ function sanitizeLayerFileName(raw: string, fallback: string): string {
 }
 
 /**
- * 为单屏生成完整透明分层包：纯净底图 PNG/RGBA + 各独立透明元素 PNG/RGBA + 合成图 + 标准多图层 PSD。
+ * 将单个叠加元素渲染为：
+ * 1) 完整合并透明 PNG/RGBA（用于 PNG 图层包与合成）；
+ * 2) Photoshop 图层列表 `psdParts`：文字/角标自动拆出独立底框像素层 + 原生可编辑 `T` 文字层（TySh）。
+ */
+async function renderElementPsdParts(params: {
+  width: number;
+  height: number;
+  theme: DetailOverlayTheme;
+  el: DetailOverlayElement;
+  displayName: string;
+  visible: boolean;
+  readAssetBuffer?: (assetId: string) => Promise<Buffer | undefined>;
+}): Promise<{ rgba: Buffer; png: Buffer; psdParts: PsdLayerInput[] } | null> {
+  const { width, height, theme, el, displayName, visible, readAssetBuffer } = params;
+  if (!el || el.deleted === true) return null;
+
+  const baseRendered = await renderSingleElementLayerRgba({
+    width,
+    height,
+    theme,
+    el,
+    readAssetBuffer,
+  });
+  if (!baseRendered) return null;
+
+  if (el.kind === "logo" || el.kind === "divider") {
+    return {
+      ...baseRendered,
+      psdParts: [{ name: displayName, rgba: baseRendered.rgba, width, height, visible }],
+    };
+  }
+
+  const text = String(el.text || "").trim();
+  if (!text) {
+    return {
+      ...baseRendered,
+      psdParts: [{ name: displayName, rgba: baseRendered.rgba, width, height, visible }],
+    };
+  }
+
+  const t = THEME_TOKENS[theme];
+  const scale = width / 1200;
+  const pxX = Math.round((Number(el.x || 0) / 100) * width);
+  const pxY = Math.round((Number(el.y || 0) / 100) * height);
+  const pxW = Math.max(40, Math.round((Number(el.width ?? (el.kind === "badge" ? 28 : 80)) / 100) * width));
+  const minReadablePx = width >= 1000 ? 24 : 20;
+  const fontSize = Math.max(minReadablePx, Math.round(Number(el.fontSize || 34) * scale));
+  const fontWeight = el.fontWeight || (el.role === "headline" ? "600" : "500");
+  const fontFamily: "sans" | "serif" = el.fontFamily === "serif" ? "serif" : "sans";
+  const fontStack = fontFamily === "serif" ? OVERLAY_FONT_STACKS.serif : OVERLAY_FONT_STACKS.sans;
+  const letterSpacing = Number.isFinite(Number(el.letterSpacing)) ? Math.round(Number(el.letterSpacing) * scale) : 0;
+  const align: "left" | "center" | "right" = el.align === "center" ? "center" : el.align === "right" ? "right" : "left";
+  const colorStr = el.color || (el.kind === "badge" ? t.accentText : t.textPrimary);
+  const parsedColor = parseCssColor(colorStr) || { r: 30, g: 27, b: 24, a: 1 };
+  const colorRgb: [number, number, number] = [parsedColor.r, parsedColor.g, parsedColor.b];
+
+  const renderSvgLayer = async (svg: string) => {
+    const pipe = sharp({
+      create: { width, height, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } },
+    }).composite([{ input: Buffer.from(svg), left: 0, top: 0 }]);
+    return pipe.ensureAlpha().raw().toBuffer();
+  };
+
+  if (el.kind === "badge") {
+    const bg = el.bgColor || t.accent;
+    const lineH = Math.round(fontSize * 1.9);
+    const textUnits = measureCjkTextUnits(text);
+    const maxBadgeW = Math.max(Math.round(fontSize * 2.5), width - Math.round(24 * scale));
+    const estW = Math.max(
+      Math.round(fontSize * 2.5),
+      Math.min(maxBadgeW, Math.round(textUnits * fontSize + fontSize * 1.8)),
+    );
+    const rawBoxX =
+      align === "center" ? Math.round(pxX + (pxW - estW) / 2) : align === "right" ? pxX + pxW - estW : pxX;
+    const boxX = Math.max(0, Math.min(width - estW, rawBoxX));
+
+    const bgSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><rect x="${boxX}" y="${pxY}" width="${estW}" height="${lineH}" rx="${Math.round(6 * scale)}" fill="${escapeXml(bg)}"/></svg>`;
+    const textSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><text x="${Math.round(boxX + estW / 2)}" y="${Math.round(pxY + lineH * 0.66)}" text-anchor="middle" font-family="${escapeXml(fontStack)}" font-size="${fontSize}" font-weight="${escapeXml(fontWeight)}" letter-spacing="${letterSpacing}" fill="${escapeXml(colorStr)}">${escapeXml(text)}</text></svg>`;
+    const [bgRgba, textRgba] = await Promise.all([renderSvgLayer(bgSvg), renderSvgLayer(textSvg)]);
+
+    const textMeta: PsdTextLayerMeta = {
+      text,
+      boxLeft: boxX,
+      boxTop: Math.max(0, Math.round(pxY + (lineH - fontSize * 1.25) / 2)),
+      boxWidth: estW,
+      boxHeight: Math.max(Math.round(fontSize * 1.8), lineH),
+      fontSize,
+      lineHeight: Math.round(fontSize * 1.25),
+      letterSpacing,
+      fontFamily,
+      fontWeight,
+      align: "center",
+      colorRgb,
+    };
+    return {
+      ...baseRendered,
+      psdParts: [
+        { name: `${displayName}_底框`, rgba: bgRgba, width, height, visible },
+        { name: `${displayName}_文字`, rgba: textRgba, width, height, visible, textLayer: textMeta },
+      ],
+    };
+  }
+
+  const lineHeight = Math.round(fontSize * 1.32);
+  const effectiveCharW = Math.max(1, fontSize + Math.max(0, letterSpacing));
+  const maxUnits = Math.max(2, (pxW / effectiveCharW) * 1.04);
+  const lines = wrapCjkText(text, maxUnits, 8);
+  const textMeta: PsdTextLayerMeta = {
+    text,
+    boxLeft: Math.max(0, pxX),
+    boxTop: Math.max(0, pxY),
+    boxWidth: Math.max(fontSize * 2, pxW),
+    boxHeight: Math.max(Math.round(fontSize * 1.8), lines.length * lineHeight + Math.round(fontSize * 0.6)),
+    fontSize,
+    lineHeight,
+    letterSpacing,
+    fontFamily,
+    fontWeight,
+    align,
+    colorRgb,
+  };
+
+  if (el.bgColor) {
+    const pad = Math.round(12 * scale);
+    const bgH = Math.max(1, lines.length) * lineHeight + pad * 2;
+    const bgSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><rect x="${Math.max(0, pxX - pad)}" y="${Math.max(0, pxY - pad)}" width="${Math.min(width, pxW + pad * 2)}" height="${bgH}" rx="${Math.round(8 * scale)}" fill="${escapeXml(el.bgColor)}"/></svg>`;
+    const tx = align === "center" ? Math.round(pxX + pxW / 2) : align === "right" ? pxX + pxW : pxX;
+    const textAnchor = align === "center" ? "middle" : align === "right" ? "end" : "start";
+    const boxH = el.height ? Math.round((Number(el.height) / 100) * height) : 0;
+    const singleCentered = lines.length === 1 && boxH > fontSize * 1.05;
+    const textNodes = lines.map((line, idx) => {
+      const ty = singleCentered
+        ? pxY + Math.round((boxH + fontSize * 0.78) / 2)
+        : pxY + fontSize + idx * lineHeight;
+      return `<text x="${tx}" y="${ty}" text-anchor="${textAnchor}" font-family="${escapeXml(fontStack)}" font-size="${fontSize}" font-weight="${escapeXml(fontWeight)}" letter-spacing="${letterSpacing}" fill="${escapeXml(colorStr)}">${escapeXml(line)}</text>`;
+    });
+    const textSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${textNodes.join("")}</svg>`;
+    const [bgRgba, textRgba] = await Promise.all([renderSvgLayer(bgSvg), renderSvgLayer(textSvg)]);
+    return {
+      ...baseRendered,
+      psdParts: [
+        { name: `${displayName}_衬底`, rgba: bgRgba, width, height, visible },
+        { name: displayName, rgba: textRgba, width, height, visible, textLayer: textMeta },
+      ],
+    };
+  }
+
+  return {
+    ...baseRendered,
+    psdParts: [{ name: displayName, rgba: baseRendered.rgba, width, height, visible, textLayer: textMeta }],
+  };
+}
+
+/**
+ * 为单屏生成完整透明分层包：纯净底图 PNG/RGBA + 各独立透明元素 PNG/RGBA + 合成图 + 原生可编辑文字层 PSD。
  */
 export async function renderModuleLayerPackage(params: {
   module: DetailModuleInput;
@@ -1574,6 +1729,7 @@ export async function renderModuleLayerPackage(params: {
   basePng: Buffer;
   baseRgba: Buffer;
   elementLayers: Array<{ index: number; id: string; name: string; png: Buffer; rgba: Buffer; visible: boolean }>;
+  psdSubLayers: PsdLayerInput[];
   compositePng: Buffer;
   compositeRgba: Buffer;
   psdBuffer: Buffer;
@@ -1638,33 +1794,40 @@ export async function renderModuleLayerPackage(params: {
     .png({ compressionLevel: 8 })
     .toBuffer();
 
-  // 逐个渲染独立透明元素图层
+  // 逐个渲染独立透明元素图层与原生可编辑 Photoshop 文字层
   const elementLayers: Array<{ index: number; id: string; name: string; png: Buffer; rgba: Buffer; visible: boolean }> = [];
+  const psdSubLayers: PsdLayerInput[] = [
+    { name: "00_纯净底图", rgba: baseRgba, width, height, visible: true },
+  ];
   const composites: OverlayOptions[] = [];
   let layerIdx = 0;
   for (const el of resolvedElements) {
     if (!el || el.deleted === true) continue;
-    const rendered = await renderSingleElementLayerRgba({
+    const rawName =
+      el.label ||
+      (el.kind === "logo" ? "品牌LOGO" : el.kind === "divider" ? "装饰细线" : (el.text || "文字层").slice(0, 12));
+    const safeName = sanitizeLayerFileName(rawName, `layer_${layerIdx + 1}`);
+    const visible = el.visible !== false;
+    const rendered = await renderElementPsdParts({
       width,
       height,
       theme,
       el,
+      displayName: `${String(layerIdx + 1).padStart(2, "0")}_${safeName}`,
+      visible,
       readAssetBuffer,
     });
     if (!rendered) continue;
     layerIdx++;
-    const displayName =
-      el.label ||
-      (el.kind === "logo" ? "品牌LOGO" : el.kind === "divider" ? "装饰细线" : (el.text || "文字层").slice(0, 12));
-    const visible = el.visible !== false;
     elementLayers.push({
       index: layerIdx,
       id: el.id,
-      name: sanitizeLayerFileName(displayName, `layer_${layerIdx}`),
+      name: safeName,
       png: rendered.png,
       rgba: rendered.rgba,
       visible,
     });
+    psdSubLayers.push(...rendered.psdParts);
     if (visible) {
       composites.push({ input: rendered.png, left: 0, top: 0 });
     }
@@ -1677,19 +1840,209 @@ export async function renderModuleLayerPackage(params: {
     compWithLayers.clone().png({ compressionLevel: 8 }).toBuffer(),
   ]);
 
-  const psdLayers: PsdLayerInput[] = [
-    { name: "00_纯净底图", rgba: baseRgba, width, height, visible: true },
-    ...elementLayers.map((l) => ({
-      name: `${String(l.index).padStart(2, "0")}_${l.name}`,
-      rgba: l.rgba,
-      width,
-      height,
-      visible: l.visible,
-    })),
-  ];
-  const psdBuffer = encodeLayeredPsd({ width, height, compositeRgba, layers: psdLayers });
+  const psdBuffer = encodeLayeredPsd({ width, height, compositeRgba, layers: psdSubLayers });
 
-  return { width, height, basePng, baseRgba, elementLayers, compositePng, compositeRgba, psdBuffer };
+  return { width, height, basePng, baseRgba, elementLayers, psdSubLayers, compositePng, compositeRgba, psdBuffer };
+}
+
+/**
+ * 将整套详情页纵向合并为单个长图 PSD（每一屏独立建立 Photoshop 文件夹组 + 屏间间距 + 原生可编辑 `T` 文字层）。
+ * 当总高超过 PSD v1 30,000px 硬上限时，自动等比缩放至 29,000px 以内确保 Photoshop 正常打开。
+ */
+export async function renderMergedDetailPsd(params: {
+  project: DetailProjectLike;
+  items: Array<{
+    module: DetailModuleInput;
+    baseImage?: Buffer;
+    cleanBaseImage?: Buffer;
+  }>;
+  screenGapPx?: number;
+  screenGapColor?: string;
+  readAssetBuffer?: (assetId: string) => Promise<Buffer | undefined>;
+}): Promise<{ buffer: Buffer; fileName: string; width: number; height: number; screenCount: number }> {
+  const { project, items, readAssetBuffer } = params;
+  if (!items.length) {
+    throw new Error("暂无可合并导出的详情页分镜");
+  }
+  const packages = [];
+  for (const item of items) {
+    packages.push({
+      module: item.module,
+      pkg: await renderModuleLayerPackage({
+        module: item.module,
+        project,
+        baseImage: item.baseImage,
+        cleanBaseImage: item.cleanBaseImage,
+        readAssetBuffer,
+      }),
+    });
+  }
+
+  const rawWidth = Math.max(...packages.map((p) => p.pkg.width));
+  const rawGap = Math.max(0, Math.min(200, Math.round(Number(params.screenGapPx ?? 0))));
+  const scaledRawGap = rawGap > 0 ? Math.round((rawGap * rawWidth) / 750) : 0;
+  const rawTotalH =
+    packages.reduce((sum, p) => sum + p.pkg.height, 0) +
+    Math.max(0, packages.length - 1) * scaledRawGap;
+
+  const MAX_PSD_HEIGHT = 29000;
+  const scaleFactor = rawTotalH > MAX_PSD_HEIGHT ? MAX_PSD_HEIGHT / rawTotalH : 1;
+  const finalW = Math.max(100, Math.round(rawWidth * scaleFactor));
+  const finalGap = scaledRawGap > 0 ? Math.max(1, Math.round(scaledRawGap * scaleFactor)) : 0;
+
+  const gapHex = normalizeGapHex(params.screenGapColor, "#FFFFFF");
+  const gapRgb = parseCssColor(gapHex) || { r: 255, g: 255, b: 255, a: 1 };
+
+  const scaledEntries: Array<{
+    folderName: string;
+    yOffset: number;
+    w: number;
+    h: number;
+    compRgba: Buffer;
+    subLayers: PsdLayerInput[];
+  }> = [];
+
+  let cursorY = 0;
+  for (let i = 0; i < packages.length; i++) {
+    const { module: mod, pkg } = packages[i];
+    const targetW = Math.max(1, Math.round(pkg.width * scaleFactor));
+    const targetH = Math.max(1, Math.round(pkg.height * scaleFactor));
+    const subRatioX = targetW / pkg.width;
+    const subRatioY = targetH / pkg.height;
+
+    const compRgba =
+      scaleFactor < 1
+        ? await sharp(pkg.compositeRgba, { raw: { width: pkg.width, height: pkg.height, channels: 4 } })
+            .resize(targetW, targetH, { fit: "fill" })
+            .ensureAlpha()
+            .raw()
+            .toBuffer()
+        : pkg.compositeRgba;
+
+    const subLayers: PsdLayerInput[] = [];
+    for (const sub of pkg.psdSubLayers) {
+      if (sub.folderType) continue;
+      const rgba =
+        scaleFactor < 1 && sub.rgba
+          ? await sharp(sub.rgba, { raw: { width: sub.width, height: sub.height, channels: 4 } })
+              .resize(targetW, targetH, { fit: "fill" })
+              .ensureAlpha()
+              .raw()
+              .toBuffer()
+          : sub.rgba;
+      subLayers.push({
+        ...sub,
+        rgba,
+        width: targetW,
+        height: targetH,
+        left: Math.round((sub.left ?? 0) * subRatioX),
+        top: cursorY + Math.round((sub.top ?? 0) * subRatioY),
+        ...(sub.textLayer
+          ? {
+              textLayer: {
+                ...sub.textLayer,
+                boxLeft: Math.round(sub.textLayer.boxLeft * subRatioX),
+                boxTop: cursorY + Math.round(sub.textLayer.boxTop * subRatioY),
+                boxWidth: Math.max(10, Math.round(sub.textLayer.boxWidth * subRatioX)),
+                boxHeight: Math.max(10, Math.round(sub.textLayer.boxHeight * subRatioY)),
+                fontSize: Math.max(8, Math.round(sub.textLayer.fontSize * subRatioY * 100) / 100),
+                lineHeight: Math.max(8, Math.round(sub.textLayer.lineHeight * subRatioY * 100) / 100),
+                letterSpacing: Math.round((sub.textLayer.letterSpacing || 0) * subRatioX),
+              },
+            }
+          : {}),
+      });
+    }
+
+    const folderName = `${String(i + 1).padStart(2, "0")}_${sanitizeLayerFileName(mod.name || mod.id, mod.id)}`;
+    scaledEntries.push({ folderName, yOffset: cursorY, w: targetW, h: targetH, compRgba, subLayers });
+    cursorY += targetH + (i < packages.length - 1 ? finalGap : 0);
+  }
+
+  const finalH = Math.max(1, cursorY);
+  // 拼装整页合成预览图与最底层背景
+  const compositeRgba = Buffer.alloc(finalW * finalH * 4);
+  for (let i = 0; i < finalW * finalH; i++) {
+    const off = i * 4;
+    compositeRgba[off] = gapRgb.r;
+    compositeRgba[off + 1] = gapRgb.g;
+    compositeRgba[off + 2] = gapRgb.b;
+    compositeRgba[off + 3] = 255;
+  }
+  const bgRgba = Buffer.from(compositeRgba);
+  for (const entry of scaledEntries) {
+    const rowBytes = Math.min(entry.w, finalW) * 4;
+    for (let y = 0; y < entry.h; y++) {
+      const dstY = entry.yOffset + y;
+      if (dstY >= finalH) break;
+      const srcOff = y * entry.w * 4;
+      const dstOff = dstY * finalW * 4;
+      entry.compRgba.copy(compositeRgba, dstOff, srcOff, srcOff + rowBytes);
+    }
+  }
+
+  // 自底向上构造图层栈：底层背景 → 各屏文件夹（底部先放 end，再放内容层，顶部放 open）
+  const psdLayers: PsdLayerInput[] = [
+    { name: "00_整页背景底色", rgba: bgRgba, width: finalW, height: finalH, visible: true },
+  ];
+  for (let i = scaledEntries.length - 1; i >= 0; i--) {
+    const entry = scaledEntries[i];
+    psdLayers.push({ name: "</Layer group>", folderType: "end", width: 0, height: 0 });
+    psdLayers.push(...entry.subLayers);
+    psdLayers.push({ name: entry.folderName, folderType: "open", width: 0, height: 0 });
+  }
+
+  const buffer = encodeLayeredPsd({ width: finalW, height: finalH, compositeRgba, layers: psdLayers });
+  const slug = sanitizeLayerFileName(project.name || "detail", "detail");
+  return {
+    buffer,
+    fileName: `${slug}-整套详情页-合并长图.psd`,
+    width: finalW,
+    height: finalH,
+    screenCount: scaledEntries.length,
+  };
+}
+
+/**
+ * 将指定范围（整套详情页 / 整套商品主图）的分镜逐屏打包为独立可编辑 `.psd` 压缩包。
+ */
+export async function buildScopedPsdZip(params: {
+  project: DetailProjectLike;
+  scopeLabel: string;
+  items: Array<{
+    module: DetailModuleInput;
+    baseImage?: Buffer;
+    cleanBaseImage?: Buffer;
+  }>;
+  readAssetBuffer?: (assetId: string) => Promise<Buffer | undefined>;
+}): Promise<{ buffer: Buffer; fileName: string; fileCount: number }> {
+  const { project, scopeLabel, items, readAssetBuffer } = params;
+  const zip = new JSZip();
+  let fileCount = 0;
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    const pkg = await renderModuleLayerPackage({
+      module: item.module,
+      project,
+      baseImage: item.baseImage,
+      cleanBaseImage: item.cleanBaseImage,
+      readAssetBuffer,
+    });
+    const name = `${String(i + 1).padStart(2, "0")}_${sanitizeLayerFileName(item.module.name || item.module.id, item.module.id)}.psd`;
+    zip.file(name, pkg.psdBuffer);
+    fileCount++;
+  }
+  const buffer = await zip.generateAsync({
+    type: "nodebuffer",
+    compression: "DEFLATE",
+    compressionOptions: { level: 5 },
+  });
+  const slug = sanitizeLayerFileName(project.name || "detail", "detail");
+  return {
+    buffer,
+    fileName: `${slug}-${scopeLabel}-PSD包.zip`,
+    fileCount,
+  };
 }
 
 /** 确定性合成单屏详情页或主图 PNG（纯服务端 SVG + Sharp，零错字可秒改，支持自定义元素与图A LOGO） */
@@ -4559,32 +4912,90 @@ export async function handleDetailCommerce(
   }
 
   if (action === "export-psd" && req.method === "GET") {
-    const moduleId = String(req.query.moduleId || "").trim();
-    const mod = (project.modules || []).find((m) => m.id === moduleId);
-    if (!mod) fail("NOT_FOUND", "未找到对应的详情页分镜模块", 404);
+    const scope = String(req.query.scope || "").trim();
     const readAssetBuffer = async (assetId: string) => {
       if (studio.store.data.assets[assetId]?.ownerId !== user.id) return undefined;
       const loaded = await studio.store.readAsset(assetId).catch(() => undefined);
       return loaded?.buffer;
     };
-    const selectedId =
-      mod.selectedAssetId && studio.store.data.assets[mod.selectedAssetId]?.ownerId === user.id
-        ? mod.selectedAssetId
-        : undefined;
-    const rawId = selectedId || latestDoneAssetForModule(project, mod.id);
-    const cleanId =
-      mod.overlay?.cleanBaseAssetId && studio.store.data.assets[mod.overlay.cleanBaseAssetId]?.ownerId === user.id
-        ? mod.overlay.cleanBaseAssetId
-        : undefined;
-    const [rawBuf, cleanBuf] = await Promise.all([
-      rawId ? readAssetBuffer(rawId) : Promise.resolve(undefined),
-      cleanId ? readAssetBuffer(cleanId) : Promise.resolve(undefined),
-    ]);
+    const loadModuleBuffers = async (mod: DetailModuleInput) => {
+      const selectedId =
+        mod.selectedAssetId && studio.store.data.assets[mod.selectedAssetId]?.ownerId === user.id
+          ? mod.selectedAssetId
+          : undefined;
+      const rawId = selectedId || latestDoneAssetForModule(project, mod.id);
+      const cleanId =
+        mod.overlay?.cleanBaseAssetId && studio.store.data.assets[mod.overlay.cleanBaseAssetId]?.ownerId === user.id
+          ? mod.overlay.cleanBaseAssetId
+          : undefined;
+      const [rawBuf, cleanBuf] = await Promise.all([
+        rawId ? readAssetBuffer(rawId) : Promise.resolve(undefined),
+        cleanId ? readAssetBuffer(cleanId) : Promise.resolve(undefined),
+      ]);
+      return { module: mod, baseImage: rawBuf, cleanBaseImage: cleanBuf };
+    };
+
+    if (scope === "detail_merged" || scope === "detail_zip" || scope === "main_zip") {
+      const enabledMods = (project.modules || []).filter(
+        (m) => m.enabled !== false && m.type !== "parse_sheet",
+      );
+      const targetMods =
+        scope === "main_zip"
+          ? enabledMods.filter((m) => isMainModule(m))
+          : enabledMods.filter((m) => !isMainModule(m));
+      if (!targetMods.length) {
+        fail(
+          "EMPTY_EXPORT",
+          scope === "main_zip" ? "暂无可导出的商品主图" : "暂无可导出的详情页分镜",
+          422,
+        );
+      }
+      const items = await Promise.all(targetMods.map(loadModuleBuffers));
+      if (scope === "detail_merged") {
+        const rawGap = req.query.gap;
+        const screenGapPx =
+          rawGap !== undefined && rawGap !== ""
+            ? Number(rawGap)
+            : Number((project as Record<string, any>).editorialConfig?.screenGapPx ?? 0);
+        const rawGapColor = typeof req.query.gapColor === "string" ? req.query.gapColor.trim() : "";
+        const screenGapColor = /^#[0-9a-fA-F]{6}$/.test(rawGapColor)
+          ? rawGapColor.toUpperCase()
+          : (project as Record<string, any>).editorialConfig?.screenGapColor;
+        const merged = await renderMergedDetailPsd({
+          project,
+          items,
+          ...(Number.isFinite(screenGapPx) ? { screenGapPx } : {}),
+          ...(screenGapColor ? { screenGapColor } : {}),
+          readAssetBuffer,
+        });
+        res.setHeader("Content-Type", "application/octet-stream");
+        res.setHeader("Content-Disposition", `attachment; filename*=UTF-8''${encodeURIComponent(merged.fileName)}`);
+        res.setHeader("Content-Length", String(merged.buffer.byteLength));
+        res.end(merged.buffer);
+        return true;
+      }
+      const zipRes = await buildScopedPsdZip({
+        project,
+        scopeLabel: scope === "main_zip" ? "整套主图" : "整套详情页",
+        items,
+        readAssetBuffer,
+      });
+      res.setHeader("Content-Type", "application/zip");
+      res.setHeader("Content-Disposition", `attachment; filename*=UTF-8''${encodeURIComponent(zipRes.fileName)}`);
+      res.setHeader("Content-Length", String(zipRes.buffer.byteLength));
+      res.end(zipRes.buffer);
+      return true;
+    }
+
+    const moduleId = String(req.query.moduleId || "").trim();
+    const mod = (project.modules || []).find((m) => m.id === moduleId);
+    if (!mod) fail("NOT_FOUND", "未找到对应的详情页分镜模块", 404);
+    const loaded = await loadModuleBuffers(mod);
     const pkg = await renderModuleLayerPackage({
       module: mod,
       project,
-      baseImage: rawBuf,
-      cleanBaseImage: cleanBuf,
+      baseImage: loaded.baseImage,
+      cleanBaseImage: loaded.cleanBaseImage,
       readAssetBuffer,
     });
     const fileName = `${sanitizeLayerFileName(project.name || "detail", "detail")}-${sanitizeLayerFileName(mod.name || mod.id, mod.id)}.psd`;

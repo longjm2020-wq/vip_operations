@@ -4,7 +4,9 @@ import JSZip from "jszip";
 import sharp from "sharp";
 import {
   buildDetailPlatformExportZip,
+  buildScopedPsdZip,
   composeDetailModuleImage,
+  renderMergedDetailPsd,
   renderModuleLayerPackage,
   sampleRegionLumaStatsFromRaw,
   type DetailProjectLike,
@@ -850,12 +852,16 @@ describe("详情页屏间自定义间距与可视化元素编辑", () => {
     expect(psd.readUInt16BE(22)).toBe(8);
     expect(psd.readUInt16BE(24)).toBe(3);
 
-    // 校验 Layer Info 长度偶对齐与图层数量为 2
-    const layerMaskLen = psd.readUInt32BE(34);
-    expect(38 + layerMaskLen).toBeLessThan(psd.length);
-    const layerInfoLen = psd.readUInt32BE(38);
+    // 动态跳过 Color Mode Data 与 Image Resources（含 72 DPI 资源块）再校验 Layer Info 偶对齐与图层数量为 2
+    const colorModeLen = psd.readUInt32BE(26);
+    const resOffset = 30 + colorModeLen;
+    const resLen = psd.readUInt32BE(resOffset);
+    const layerMaskOffset = resOffset + 4 + resLen;
+    const layerMaskLen = psd.readUInt32BE(layerMaskOffset);
+    expect(layerMaskOffset + 4 + layerMaskLen).toBeLessThan(psd.length);
+    const layerInfoLen = psd.readUInt32BE(layerMaskOffset + 4);
     expect(layerInfoLen % 2).toBe(0);
-    expect(psd.readInt16BE(42)).toBe(2);
+    expect(psd.readInt16BE(layerMaskOffset + 8)).toBe(2);
 
     // 校验包含 UTF-16BE 中文图层名 "01_主标题" 与 luni 标识
     const targetUtf16 = Buffer.alloc("01_主标题".length * 2);
@@ -1231,5 +1237,150 @@ describe("详情页屏间自定义间距与可视化元素编辑", () => {
       "拉贡皮毛一体羊毛皮，毛绒细腻厚实，兼具自然垂坠与保暖体验",
     );
     expect(fittedLong.fontSize).toBeUndefined();
+  });
+
+  it("PSD 编码器写入 72 DPI 资源块、原生 TySh 可编辑文字层与 lsct 图层组标记", () => {
+    const w = 100;
+    const h = 80;
+    const rgba = Buffer.alloc(w * h * 4, 255);
+    const psd = encodeLayeredPsd({
+      width: w,
+      height: h,
+      compositeRgba: rgba,
+      layers: [
+        { name: "00_底图", rgba, width: w, height: h },
+        { name: "</Layer group>", folderType: "end", width: 0, height: 0 },
+        {
+          name: "01_标题",
+          rgba,
+          width: w,
+          height: h,
+          textLayer: {
+            text: "暮色葡萄紫\n秋冬高定",
+            boxLeft: 10,
+            boxTop: 12,
+            boxWidth: 70,
+            boxHeight: 40,
+            fontSize: 18,
+            lineHeight: 24,
+            letterSpacing: 1,
+            fontFamily: "serif",
+            fontWeight: "600",
+            align: "left",
+            colorRgb: [255, 250, 244],
+          },
+        },
+        { name: "01_封面开篇", folderType: "open", width: 0, height: 0 },
+      ],
+    });
+    expect(psd.subarray(0, 4).toString("ascii")).toBe("8BPS");
+    // Image Resources 块应含 0x03ED 72 DPI
+    const resLen = psd.readUInt32BE(30);
+    expect(resLen).toBeGreaterThan(0);
+    expect(psd.subarray(34, 38).toString("ascii")).toBe("8BIM");
+    expect(psd.readUInt16BE(38)).toBe(0x03ed);
+    // 图层记录中应包含原生 TySh 文字层标记与 lsct 文件夹组标记
+    expect(psd.includes(Buffer.from("8BIMTySh", "ascii"))).toBe(true);
+    expect(psd.includes(Buffer.from("8BIMlsct", "ascii"))).toBe(true);
+    expect(psd.includes(Buffer.from("EngineData", "ascii"))).toBe(true);
+    // "暮色葡萄紫\n秋冬高定" (10 字符) + EngineData 必填结尾 '\r' = 11 UTF-16 code units
+    expect(psd.includes(Buffer.from("/RunLengthArray [ 11 ]", "ascii"))).toBe(true);
+    expect(psd.includes(Buffer.from("BoxBounds", "ascii"))).toBe(true);
+  });
+
+  it("renderModuleLayerPackage 自动将角标与衬底文字拆出底框层 + 原生 T 文字层", async () => {
+    const base = await makeSolidPng(1200, 1600, "#E6E1DA");
+    const project: DetailProjectLike = {
+      id: "p-psd-native",
+      ownerId: "u1",
+      name: "原生文字层测试",
+      renderMode: "layered",
+      outputRatios: { detail_page: "3:4" },
+      modules: [],
+    };
+    const pkg = await renderModuleLayerPackage({
+      project,
+      baseImage: base,
+      module: {
+        id: "DP-01",
+        name: "封面开篇",
+        type: "hero",
+        overlay: {
+          enabled: true,
+          theme: "morandi_orient",
+          elements: [
+            { id: "b1", kind: "badge", role: "badge", source: "layered", label: "角标", text: "秋冬新作", x: 10, y: 60, width: 28, fontSize: 30, visible: true },
+            { id: "h1", kind: "text", role: "headline", source: "layered", label: "主标题", text: "暮色葡萄紫", x: 10, y: 68, width: 70, fontSize: 64, fontFamily: "serif", color: "#FFFFFF", bgColor: "rgba(30,27,24,0.65)", visible: true },
+          ],
+        },
+      },
+    });
+    expect(pkg.psdSubLayers.some((l) => l.name.endsWith("_底框"))).toBe(true);
+    expect(pkg.psdSubLayers.some((l) => l.name.endsWith("_衬底"))).toBe(true);
+    expect(pkg.psdSubLayers.filter((l) => Boolean(l.textLayer)).length).toBe(2);
+    expect(pkg.psdBuffer.includes(Buffer.from("8BIMTySh", "ascii"))).toBe(true);
+  });
+
+  it("renderMergedDetailPsd 与 buildScopedPsdZip 正确输出整套详情页合并长图 PSD 和分屏 ZIP", async () => {
+    const baseA = await makeSolidPng(750, 1000, "#D9D2C8");
+    const baseB = await makeSolidPng(750, 1000, "#C7BFB4");
+    const project: DetailProjectLike = {
+      id: "p-merged",
+      ownerId: "u1",
+      name: "整套合并测试",
+      renderMode: "layered",
+      outputRatios: { detail_page: "3:4" },
+      modules: [],
+    };
+    const items = [
+      {
+        module: {
+          id: "DP-01",
+          name: "封面开篇",
+          type: "hero",
+          overlay: {
+            enabled: true,
+            theme: "morandi_orient" as const,
+            elements: [
+              { id: "h1", kind: "text" as const, role: "headline" as const, source: "layered" as const, label: "主标题", text: "封面", x: 8, y: 70, width: 60, fontSize: 62, visible: true },
+            ],
+          },
+        },
+        baseImage: baseA,
+      },
+      {
+        module: {
+          id: "DP-02",
+          name: "穿搭展示",
+          type: "model",
+          overlay: {
+            enabled: true,
+            theme: "morandi_orient" as const,
+            elements: [
+              { id: "h2", kind: "text" as const, role: "headline" as const, source: "layered" as const, label: "主标题", text: "廓形", x: 8, y: 70, width: 60, fontSize: 62, visible: true },
+            ],
+          },
+        },
+        baseImage: baseB,
+      },
+    ];
+    const merged = await renderMergedDetailPsd({
+      project,
+      items,
+      screenGapPx: 12,
+      screenGapColor: "#FFFFFF",
+    });
+    expect(merged.screenCount).toBe(2);
+    expect(merged.height).toBeGreaterThan(merged.width * 2);
+    expect(merged.height).toBeLessThanOrEqual(29000);
+    expect(merged.buffer.includes(Buffer.from("8BIMlsct", "ascii"))).toBe(true);
+    expect(merged.buffer.includes(Buffer.from("8BIMTySh", "ascii"))).toBe(true);
+
+    const zipRes = await buildScopedPsdZip({ project, scopeLabel: "整套详情页", items });
+    expect(zipRes.fileCount).toBe(2);
+    const loadedZip = await JSZip.loadAsync(zipRes.buffer);
+    const names = Object.keys(loadedZip.files);
+    expect(names.some((n) => n.endsWith("封面开篇.psd"))).toBe(true);
+    expect(names.some((n) => n.endsWith("穿搭展示.psd"))).toBe(true);
   });
 });
