@@ -152,6 +152,59 @@ function cleanPersonFit(raw, previousFit) {
   return Object.fromEntries(Object.entries(out).filter(([, v]) => v !== undefined));
 }
 
+const COLOR_DETAIL_SHOT_POOL = [
+  ["首屏主视觉大片", "hero", "full", "front"],
+  ["立体廓形与穿搭", "styling", "full", "front"],
+  ["全景侧面动态", "model", "full", "three_quarter"],
+  ["工艺与面料细节特写", "detail", "closeup", "front"],
+  ["背面剪裁与垂坠", "model", "full", "back"],
+  ["中景正面松弛站姿", "model", "medium", "front"],
+  ["氛围近景质感", "model", "closeup", "three_quarter"],
+  ["面料与规格信息", "material", "none", "front"],
+  ["自然行走抓拍", "model", "full", "side"],
+  ["生活意境陈列", "editorial", "medium", "side"],
+  ["细节工艺微距", "detail", "closeup", "custom"],
+  ["品牌末屏收尾", "ending", "full", "front"],
+];
+
+const COLOR_MAIN_PRESETS = [
+  ["产品中景正面图", "medium", "front"],
+  ["产品中景侧面图", "medium", "side"],
+  ["产品中景背面图", "medium", "back"],
+  ["产品全景正面图", "full", "front"],
+  ["多角度细节特写 4 宫格", "closeup", "multi"],
+  ["纯白底标准货架图", "full", "front"],
+  ["核心卖点信息图", "medium", "custom"],
+  ["强氛围感场景图", "full", "custom"],
+  ["材质工艺微距对比图", "closeup", "multi"],
+];
+
+function cleanColorPlan(raw, previousPlan) {
+  const source = Array.isArray(raw) ? raw : Array.isArray(previousPlan) ? previousPlan : undefined;
+  if (!source) return undefined;
+  const seen = new Set();
+  const out = [];
+  for (const item of source) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const color = typeof item.color === "string" ? item.color.trim().slice(0, 40) : "";
+    if (!color || seen.has(color)) continue;
+    seen.add(color);
+    const detailCount = Math.max(0, Math.min(20, Math.round(Number(item.detailCount) || 0)));
+    const mainCount = Math.max(0, Math.min(20, Math.round(Number(item.mainCount) || 0)));
+    const assetIds = Array.isArray(item.assetIds)
+      ? [...new Set(item.assetIds.filter(id => typeof id === "string" && id.trim()).map(id => id.trim()))].slice(0, 8)
+      : undefined;
+    out.push({
+      color,
+      detailCount,
+      mainCount,
+      ...(assetIds?.length ? { assetIds } : {}),
+    });
+    if (out.length >= 24) break;
+  }
+  return out;
+}
+
 function cleanEditorialConfig(raw, previousConfig) {
   const src = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : previousConfig;
   if (!src || typeof src !== "object") return undefined;
@@ -164,6 +217,9 @@ function cleanEditorialConfig(raw, previousConfig) {
   const screenGapPx = Number.isFinite(rawGap) ? Math.max(0, Math.min(120, rawGap)) : 0;
   const rawGapColor = typeof src.screenGapColor === "string" ? src.screenGapColor.trim() : "";
   const screenGapColor = /^#[0-9a-fA-F]{6}$/.test(rawGapColor) ? rawGapColor.toUpperCase() : "";
+  const colorPlan = raw?.colorPlan !== undefined
+    ? cleanColorPlan(raw.colorPlan, undefined)
+    : cleanColorPlan(previousConfig?.colorPlan, undefined);
   return {
     productCategory: DETAIL_CATEGORY_TEMPLATES[src.productCategory] ? src.productCategory : "apparel",
     visualStylePreset: ALLOWED_STYLE_PRESETS.has(src.visualStylePreset) ? src.visualStylePreset : "morandi_orient",
@@ -191,6 +247,7 @@ function cleanEditorialConfig(raw, previousConfig) {
     copyLanguage: str(src.copyLanguage, 40) || "简体中文",
     screenGapPx,
     ...(screenGapColor ? { screenGapColor } : {}),
+    ...(colorPlan ? { colorPlan } : {}),
   };
 }
 
@@ -374,7 +431,16 @@ function cleanProject(store, user, input, previous) {
   if (project.productArchive && typeof project.productArchive === "object" && !Array.isArray(project.productArchive)) {
     const productId = typeof project.productArchive.productId === "string" ? project.productArchive.productId.slice(0, 64) : undefined;
     const styleNo = typeof project.productArchive.styleNo === "string" ? project.productArchive.styleNo.slice(0, 80) : undefined;
-    project.productArchive = (productId || styleNo) ? { ...(productId ? { productId } : {}), ...(styleNo ? { styleNo } : {}) } : undefined;
+    const standardColors = Array.isArray(project.productArchive.standardColors)
+      ? [...new Set(project.productArchive.standardColors.map(c => typeof c === "string" ? c.trim().slice(0, 40) : "").filter(Boolean))].slice(0, 24)
+      : undefined;
+    project.productArchive = (productId || styleNo)
+      ? {
+          ...(productId ? { productId } : {}),
+          ...(styleNo ? { styleNo } : {}),
+          ...(standardColors?.length ? { standardColors } : {}),
+        }
+      : undefined;
   } else {
     project.productArchive = previous?.productArchive;
   }
@@ -442,6 +508,19 @@ function cleanProject(store, user, input, previous) {
     }
     if (!cleanedEditorial.faceAnchorAssetId) {
       delete cleanedEditorial.faceAnchorCropAssetId;
+    }
+    if (Array.isArray(cleanedEditorial.colorPlan)) {
+      cleanedEditorial.colorPlan = cleanedEditorial.colorPlan.map(entry => {
+        const validIds = Array.isArray(entry.assetIds)
+          ? entry.assetIds.filter(aid => store.data.assets?.[aid]?.ownerId === user.id)
+          : [];
+        return {
+          color: entry.color,
+          detailCount: entry.detailCount,
+          mainCount: entry.mainCount,
+          ...(validIds.length ? { assetIds: validIds } : {}),
+        };
+      });
     }
     project.editorialConfig = cleanedEditorial;
   } else {
@@ -677,7 +756,128 @@ export function planDetailProject(project, rules = defaultKeywords, availableFra
       }
     }
   }
+  const activeColorPlan = Array.isArray(editorial.colorPlan)
+    ? editorial.colorPlan.filter(
+        item => item && typeof item.color === "string" && item.color.trim() && ((item.detailCount || 0) > 0 || (item.mainCount || 0) > 0),
+      )
+    : [];
   const existing = new Map(project.modules?.map(module => [module.id, module]));
+  const parseSheetAssetId = latestParseSheetAssetId(project);
+  const flatlay = project.flatlayAssets || {};
+  const pickFlatlayForModule = (module) => {
+    const angle = module.shot?.angle;
+    let ordered;
+    if (module.id === "DP-00" || module.type === "parse_sheet") {
+      ordered = [...(flatlay.front || []), ...(flatlay.back || []), ...(flatlay.side || []), ...(flatlay.detail || []), ...(project.assets?.product || [])];
+    } else if (module.id === "DP-06C" || module.id === "DP-04B" || angle === "back") {
+      ordered = [...(flatlay.back || []), ...(flatlay.side || []), ...(flatlay.front || [])];
+    } else if (module.id === "DP-06E" || angle === "side") {
+      ordered = [...(flatlay.side || []), ...(flatlay.front || [])];
+    } else if (module.id === "DP-04" || module.id === "DP-04A" || module.type === "detail") {
+      ordered = [...(flatlay.detail || []), ...(flatlay.front || [])];
+    } else {
+      ordered = [...(flatlay.front || []), ...(flatlay.side || []), ...(flatlay.back || []), ...(flatlay.detail || [])];
+    }
+    return [...new Set(ordered.filter(Boolean))];
+  };
+
+  // 分色出图策划模式：按商品档案「标准颜色」精确生成各色主图与详情图分镜并锁死本色参考图
+  if (activeColorPlan.length > 0) {
+    const colorPlanned = [];
+    const wantDetail = project.outputTypes.includes("detail_page");
+    const wantMain = project.outputTypes.includes("main_image");
+    const mergeExistingModule = (fresh, colorName, assetIds) => {
+      const prevMod = existing.get(fresh.id);
+      const merged = prevMod
+        ? {
+            ...fresh,
+            selectedAssetId: prevMod.selectedAssetId,
+            composedAssetId: prevMod.composedAssetId,
+            overlay: prevMod.overlay,
+            content: prevMod.content || fresh.content,
+            prompt_overrides: prevMod.prompt_overrides || fresh.prompt_overrides,
+            enabled: prevMod.enabled !== false,
+          }
+        : fresh;
+      merged.targetColor = colorName;
+      merged.asset_bindings = {
+        brand_asset_ids: [],
+        person_asset_ids: [],
+        product_asset_ids: [],
+        scene_asset_ids: [],
+        ...(merged.asset_bindings || {}),
+      };
+      if (Array.isArray(assetIds) && assetIds.length > 0) {
+        merged.asset_bindings.product_asset_ids = assetIds.slice(0, 8);
+        if (productionMode === "model_retouch" && !hasPersonAssets) {
+          merged.asset_bindings.person_asset_ids = assetIds.slice(0, 8);
+        }
+      }
+      return merged;
+    };
+
+    if (editorial.includeParseSheet === true && activeColorPlan.length === 1) {
+      const prevParse = existing.get("DP-00");
+      const parseMod = prevParse
+        ? structuredClone(prevParse)
+        : moduleOf("DP-00", "产品多视角解析图", "parse_sheet", "full", "multi");
+      parseMod.asset_bindings = {
+        brand_asset_ids: [],
+        person_asset_ids: [],
+        product_asset_ids: [],
+        scene_asset_ids: [],
+        ...(parseMod.asset_bindings || {}),
+      };
+      if (!parseMod.asset_bindings.product_asset_ids.length) {
+        const matched = activeColorPlan[0].assetIds?.length
+          ? activeColorPlan[0].assetIds
+          : pickFlatlayForModule(parseMod);
+        if (matched.length) parseMod.asset_bindings.product_asset_ids = matched.slice(0, 8);
+      }
+      colorPlanned.push(parseMod);
+    }
+
+    if (wantDetail) {
+      activeColorPlan.forEach((entry, ci) => {
+        const count = Math.max(0, Math.min(20, Math.round(Number(entry.detailCount) || 0)));
+        if (!count) return;
+        const colorName = entry.color.trim();
+        for (let k = 0; k < count; k++) {
+          let shotDef;
+          if (count === 3) {
+            shotDef = [COLOR_DETAIL_SHOT_POOL[0], COLOR_DETAIL_SHOT_POOL[1], COLOR_DETAIL_SHOT_POOL[3]][k];
+          } else {
+            shotDef = COLOR_DETAIL_SHOT_POOL[k] || [`细节延展 ${k + 1}`, "model", "medium", "custom"];
+          }
+          const [shotName, shotType, shotSize, angle] = shotDef;
+          const id = `DP-C${ci + 1}-${String(k + 1).padStart(2, "0")}`;
+          const fresh = moduleOf(id, `【${colorName}】${shotName}`, shotType, shotSize, angle);
+          colorPlanned.push(mergeExistingModule(fresh, colorName, entry.assetIds));
+        }
+      });
+    }
+
+    if (wantMain) {
+      activeColorPlan.forEach((entry, ci) => {
+        const count = Math.max(0, Math.min(20, Math.round(Number(entry.mainCount) || 0)));
+        if (!count) return;
+        const colorName = entry.color.trim();
+        for (let k = 0; k < count; k++) {
+          const presetDef = COLOR_MAIN_PRESETS[k] || [`主图 ${k + 1}`, "medium", "custom"];
+          const [presetName, shotSize, angle] = presetDef;
+          const id = `MAIN-C${ci + 1}-${String(k + 1).padStart(2, "0")}`;
+          const fresh = moduleOf(id, `【${colorName}】${presetName}`, "main", shotSize, angle);
+          colorPlanned.push(mergeExistingModule(fresh, colorName, entry.assetIds));
+        }
+      });
+    }
+
+    if (colorPlanned.length > MAX_DETAIL_MODULES) {
+      fail("分色策划总模块数超过 80 张上限，请适当减少各色张数");
+    }
+    return { modules: colorPlanned, triggers, sizeChart, hemlineDrop, parseSheetAssetId };
+  }
+
   let planned = structuredClone(project.modules || []);
   // 无真人模特平铺策划时，清理旧框架残留且已被自动停用的空模特模块
   if (useFlatlayFramework) {
@@ -716,24 +916,6 @@ export function planDetailProject(project, rules = defaultKeywords, availableFra
   if (planned.length > MAX_DETAIL_MODULES) fail("页面内容最多支持 80 个模块，请减少主图或详情页数量");
 
   const realPhotos = hasPersonAssets ? project.assets.person : (project.assets?.product || []);
-  const flatlay = project.flatlayAssets || {};
-  const parseSheetAssetId = latestParseSheetAssetId(project);
-  const pickFlatlayForModule = (module) => {
-    const angle = module.shot?.angle;
-    let ordered;
-    if (module.id === "DP-00" || module.type === "parse_sheet") {
-      ordered = [...(flatlay.front || []), ...(flatlay.back || []), ...(flatlay.side || []), ...(flatlay.detail || []), ...(project.assets?.product || [])];
-    } else if (module.id === "DP-06C" || module.id === "DP-04B" || angle === "back") {
-      ordered = [...(flatlay.back || []), ...(flatlay.side || []), ...(flatlay.front || [])];
-    } else if (module.id === "DP-06E" || angle === "side") {
-      ordered = [...(flatlay.side || []), ...(flatlay.front || [])];
-    } else if (module.id === "DP-04" || module.id === "DP-04A" || module.type === "detail") {
-      ordered = [...(flatlay.detail || []), ...(flatlay.front || [])];
-    } else {
-      ordered = [...(flatlay.front || []), ...(flatlay.side || []), ...(flatlay.back || []), ...(flatlay.detail || [])];
-    }
-    return [...new Set(ordered.filter(Boolean))];
-  };
 
   let realIdx = 0;
   for (const module of planned) {
@@ -951,7 +1133,20 @@ export function compileDetailPrompts(project, rules = defaultKeywords) {
 
   let detailIndex = 0, mainIndex = 0;
   const totalCount = enabledModules.length;
+  const allPlanColors = [
+    ...new Set([
+      ...(Array.isArray(project.editorialConfig?.colorPlan)
+        ? project.editorialConfig.colorPlan.map(c => String(c?.color || "").trim())
+        : []),
+      ...enabledModules.map(m => String(m?.targetColor || "").trim()),
+    ].filter(Boolean)),
+  ];
+  const activeDistinctColors = [
+    ...new Set(enabledModules.map(m => String(m?.targetColor || "").trim()).filter(Boolean)),
+  ];
   const units = enabledModules.map((module, idx) => {
+    const targetColor = typeof module.targetColor === "string" ? module.targetColor.trim() : "";
+    const otherColors = targetColor ? allPlanColors.filter(c => c !== targetColor) : [];
     const isParseSheet = module.type === "parse_sheet";
     const main = !isParseSheet && (module.id.startsWith("MAIN-") || module.type === "main");
     const ratio = isParseSheet
@@ -1028,18 +1223,23 @@ export function compileDetailPrompts(project, rules = defaultKeywords) {
       }
     }
 
+    const hasExplicitColorBindings = Boolean(
+      targetColor && activeDistinctColors.length > 1 && bindings.product_asset_ids?.length > 0,
+    );
+    const effectiveParseSheetId = hasExplicitColorBindings ? undefined : parseSheetAssetId;
+
     let boundAssets = [...new Set([
       ...(lockThisModule ? [characterFaceAssetId] : []),
       ...(isSpecInLayered
         ? []
         : isSpecInDirect
           // 直出模式下规格表仅附带最多 2 张商品材质图满足模型最小参考图校验，严禁带人物图与光影基准图
-          ? allProductAssets.slice(0, 2)
+          ? (targetColor && bindings.product_asset_ids?.length ? bindings.product_asset_ids : allProductAssets).slice(0, 2)
           : isParseSheet
             ? pick("product_asset_ids", allProductAssets)
             : productionMode === "model_retouch"
-              ? [...(lockThisModule ? orderedPersonAssets : modulePersonsRaw), ...(parseSheetAssetId ? [parseSheetAssetId] : []), ...(includeStyleAnchor ? [styleAnchorAssetId] : []), ...effectiveModuleProducts]
-              : [...(lockThisModule ? orderedPersonAssets : []), ...(parseSheetAssetId ? [parseSheetAssetId] : []), ...(includeStyleAnchor ? [styleAnchorAssetId] : []), ...effectiveModuleProducts, ...(!lockThisModule && needsModel ? modulePersonsRaw : [])]),
+              ? [...(lockThisModule ? orderedPersonAssets : modulePersonsRaw), ...(effectiveParseSheetId ? [effectiveParseSheetId] : []), ...(includeStyleAnchor ? [styleAnchorAssetId] : []), ...effectiveModuleProducts]
+              : [...(lockThisModule ? orderedPersonAssets : []), ...(effectiveParseSheetId ? [effectiveParseSheetId] : []), ...(includeStyleAnchor ? [styleAnchorAssetId] : []), ...effectiveModuleProducts, ...(!lockThisModule && needsModel ? modulePersonsRaw : [])]),
       ...moduleScenes,
       ...moduleBrands,
     ])];
@@ -1105,6 +1305,9 @@ export function compileDetailPrompts(project, rules = defaultKeywords) {
       return `${tag}：${ordinal}参考素材`;
     });
 
+    const effectiveTruth = targetColor
+      ? truth.filter(line => !line.startsWith("主色 ")).concat([`【本屏唯一指定颜色：${targetColor}】`])
+      : truth;
     const editorialUnit = buildEditorialPromptUnit({
       index: idx + 1,
       total: totalCount,
@@ -1116,14 +1319,14 @@ export function compileDetailPrompts(project, rules = defaultKeywords) {
       productionMode,
       hasPersonAssets: hasPersonAssets || Boolean(explicitFaceAnchorId),
       logoAllowed,
-      parseSheetAssetId,
+      parseSheetAssetId: effectiveParseSheetId,
       styleAnchorAssetId,
       triggers,
       hemlineDrop,
       sizeChart,
       stylingAnchor,
       roleLegend,
-      truth,
+      truth: effectiveTruth,
       measurements,
       knowledgeSummary,
       imageIndexLegend,
@@ -1141,6 +1344,16 @@ export function compileDetailPrompts(project, rules = defaultKeywords) {
         : undefined,
     });
 
+    const colorLockPositive = targetColor
+      ? `【严格锁色】本屏服装主体颜色必须严格为「${targetColor}」，严禁变色、偏色或混入本款其他配色。\n`
+      : "";
+    const colorLockNegative =
+      targetColor && otherColors.length
+        ? `；严禁出现${otherColors.join("、")}等其他配色`
+        : "";
+    const finalPositivePrompt = `${colorLockPositive}${editorialUnit.positive_prompt}`;
+    const finalNegativePrompt = `${editorialUnit.negative_prompt}${colorLockNegative}`;
+
     const unitId = isParseSheet
       ? "PARSE-001"
       : main
@@ -1150,13 +1363,14 @@ export function compileDetailPrompts(project, rules = defaultKeywords) {
       id: unitId,
       moduleId: module.id,
       title: module.name,
+      ...(targetColor ? { targetColor } : {}),
       stage: Math.floor(idx / batchSize) + 1,
       needs_model: needsModel,
       ...(lockThisModule ? { face_lock_asset_id: characterFaceAssetId } : {}),
       ...(pureDataModule ? { pureDataModule: true } : {}),
       ...(PURE_DATA_MODULE_TYPES.has(module.type) ? { vectorDataCard: true } : {}),
-      positive_prompt: editorialUnit.positive_prompt,
-      negative_prompt: editorialUnit.negative_prompt,
+      positive_prompt: finalPositivePrompt,
+      negative_prompt: finalNegativePrompt,
       copyable_prompt: editorialUnit.copyable_prompt,
       sections: editorialUnit.sections,
       bound_assets: boundAssets,

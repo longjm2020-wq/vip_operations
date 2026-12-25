@@ -299,7 +299,19 @@ const PURE_DATA_TYPES = new Set(["material", "size", "fitting"]);
 const importProductSchema = z
   .object({
     productId: z.string().regex(/^\d{1,20}$/, "请选择有效的商品档案款号"),
-    imageIds: z.array(z.string().min(1).max(100)).max(6).optional(),
+    imageIds: z.array(z.string().min(1).max(100)).max(24).optional(),
+    colorPlan: z
+      .array(
+        z
+          .object({
+            color: z.string().trim().min(1).max(40),
+            detailCount: z.number().int().min(0).max(20),
+            mainCount: z.number().int().min(0).max(20),
+          })
+          .strict(),
+      )
+      .max(24)
+      .optional(),
   })
   .strict();
 
@@ -2954,6 +2966,8 @@ export async function handleDetailCommerce(
           id: item.id,
           styleNo: item.styleNo,
           name: item.name,
+          standardColors: item.standardColors,
+          colorSource: item.colorSource,
           colors: item.facts.colors || "",
           material: item.facts.material || "",
           sellingPoints: item.facts.sellingPoints || "",
@@ -4324,14 +4338,58 @@ export async function handleDetailCommerce(
     }
     const input = parse(importProductSchema, await readJson());
     const product = await commerceProduct(actor, input.productId);
-    const wantedIds = input.imageIds?.length
-      ? input.imageIds
-      : product.images.slice(0, 6).map((img) => img.id);
-    const chosen = product.images.filter((img) => wantedIds.includes(img.id)).slice(0, 6);
+    const requestedColorPlan = Array.isArray(input.colorPlan)
+      ? input.colorPlan.map((entry) => ({
+          color: entry.color.trim(),
+          detailCount: entry.detailCount,
+          mainCount: entry.mainCount,
+        }))
+      : [];
+    const activeColorPlan = requestedColorPlan.filter(
+      (entry) => entry.detailCount > 0 || entry.mainCount > 0,
+    );
+
+    let chosen: typeof product.images;
+    if (input.imageIds?.length) {
+      chosen = product.images
+        .filter((img) => input.imageIds!.includes(img.id))
+        .slice(0, 24);
+    } else if (activeColorPlan.length > 0) {
+      const picked: typeof product.images = [];
+      const seenIds = new Set<string>();
+      const pushImg = (img: (typeof product.images)[number]) => {
+        if (picked.length >= 24 || seenIds.has(img.id)) return;
+        seenIds.add(img.id);
+        picked.push(img);
+      };
+      let needsFallback = false;
+      for (const entry of activeColorPlan) {
+        const matched = product.images
+          .filter((img) => (img.color || "").trim() === entry.color)
+          .slice(0, 6);
+        if (matched.length) {
+          matched.forEach(pushImg);
+        } else {
+          needsFallback = true;
+        }
+      }
+      if (needsFallback || !picked.length) {
+        const uncolored = product.images.filter((img) => !(img.color || "").trim());
+        uncolored.slice(0, 6).forEach(pushImg);
+        if (!picked.length) {
+          product.images.slice(0, 6).forEach(pushImg);
+        }
+      }
+      chosen = picked;
+    } else {
+      chosen = product.images.slice(0, 6);
+    }
+
     if (!chosen.length) {
       fail("COMMERCE_IMAGE_REQUIRED", "该款号暂无可用实拍图，请先在商品档案上传", 422);
     }
     const importedIds: string[] = [];
+    const colorAssetMap: Record<string, string[]> = {};
     for (const photo of chosen) {
       const file = await commerceProductImage(photo.source, product.tableId);
       const ext = file.type === "image/png" ? "png" : file.type === "image/webp" ? "webp" : "jpg";
@@ -4344,13 +4402,19 @@ export async function handleDetailCommerce(
         source: "product-archive",
       });
       importedIds.push(saved.path);
+      const cName = (photo.color || "").trim();
+      if (cName) {
+        colorAssetMap[cName] ||= [];
+        colorAssetMap[cName].push(saved.path);
+      }
     }
     const sellingPoints = String(product.facts.sellingPoints || "")
       .split(/[\n；;]+/)
       .map((s) => s.trim())
       .filter(Boolean)
       .slice(0, 12);
-    const colors = String(product.facts.colors || "").trim();
+    const activeColorsLabel = activeColorPlan.map((c) => c.color).join(" / ");
+    const colors = activeColorsLabel || String(product.facts.colors || "").trim();
     const material = String(product.facts.material || "").trim();
     const truthFields: Array<{ name: string; value: string }> = [
       { name: "款号", value: product.styleNo },
@@ -4368,7 +4432,11 @@ export async function handleDetailCommerce(
         saved.name = `${product.name || product.styleNo} · 详情页`.slice(0, 100);
       }
       saved.renderMode = saved.renderMode || "layered";
-      saved.productArchive = { productId: product.id, styleNo: product.styleNo };
+      saved.productArchive = {
+        productId: product.id,
+        styleNo: product.styleNo,
+        ...(product.standardColors?.length ? { standardColors: product.standardColors } : {}),
+      };
       saved.product = {
         ...(saved.product as Record<string, unknown>),
         name: product.name || product.styleNo,
@@ -4391,13 +4459,53 @@ export async function handleDetailCommerce(
           side: [],
           detail: [],
         }) as Record<string, string[]>;
-        if (!Array.isArray(prevFlatlay.front) || !prevFlatlay.front.length) {
+        if (!Array.isArray(prevFlatlay.front) || !prevFlatlay.front.length || activeColorPlan.length > 0) {
           saved.flatlayAssets = {
             ...prevFlatlay,
             front: [...importedIds].slice(0, 15),
           };
         }
       }
+
+      const prevEditorial =
+        saved.editorialConfig && typeof saved.editorialConfig === "object"
+          ? (saved.editorialConfig as Record<string, unknown>)
+          : {};
+      if (requestedColorPlan.length > 0 && activeColorPlan.length > 0) {
+        const totalDetail = activeColorPlan.reduce((s, c) => s + c.detailCount, 0);
+        const totalMain = activeColorPlan.reduce((s, c) => s + c.mainCount, 0);
+        saved.outputTypes = [
+          ...(totalDetail > 0 ? ["detail_page"] : []),
+          ...(totalMain > 0 ? ["main_image"] : []),
+        ];
+        if (totalMain > 0) saved.mainImageCount = totalMain;
+        saved.editorialConfig = {
+          ...prevEditorial,
+          colorPlan: requestedColorPlan.map((entry) => ({
+            color: entry.color,
+            detailCount: entry.detailCount,
+            mainCount: entry.mainCount,
+            ...(colorAssetMap[entry.color]?.length
+              ? { assetIds: colorAssetMap[entry.color].slice(0, 8) }
+              : {}),
+          })),
+        };
+        // 按新配色配额重建干净分镜列表
+        saved.modules = [];
+      } else if (product.standardColors?.length) {
+        saved.editorialConfig = {
+          ...prevEditorial,
+          colorPlan: product.standardColors.map((color) => ({
+            color,
+            detailCount: 0,
+            mainCount: 0,
+            ...(colorAssetMap[color]?.length
+              ? { assetIds: colorAssetMap[color].slice(0, 8) }
+              : {}),
+          })),
+        };
+      }
+
       const plan = planDetailProject(
         saved,
         detailRules(data),

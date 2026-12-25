@@ -1776,20 +1776,27 @@ export function DetailStudio({
     }
   };
 
-  const importProduct = async (productId: string) => {
+  const importProduct = async (
+    productId: string,
+    colorPlan?: Array<{ color: string; detailCount: number; mainCount: number }>,
+  ) => {
     setBusy(`import-${productId}`);
     try {
       await save();
       const updated = await studioApi(
         `/detail-projects/${draft.id}/import-product`,
         "POST",
-        { productId },
+        colorPlan ? { productId, colorPlan } : { productId },
       );
       setDraft(updated);
       setOutputs(updated.jobs || []);
       setArchiveResults([]);
       onDirty(false);
-      message.success("已导入商品资料、实拍图与自动模块规划");
+      message.success(
+        colorPlan
+          ? "已按标准颜色配色导入实拍图并精准规划主图与详情图分镜"
+          : "已导入商品资料、实拍图与自动模块规划",
+      );
       refresh();
     } catch (e: unknown) {
       message.error(e instanceof Error ? e.message : "导入款号失败");

@@ -65,7 +65,10 @@ export interface SetupStepProps {
   archiveResults: Item[];
   archiveLoading: boolean;
   searchArchive: () => Promise<void>;
-  importProduct: (id: string) => Promise<void>;
+  importProduct: (
+    id: string,
+    colorPlan?: Array<{ color: string; detailCount: number; mainCount: number }>,
+  ) => Promise<void>;
   localStudioSupported: boolean;
   localFolder?: DetailLocalFolderSession;
   localThumbs: Record<string, string>;
@@ -184,19 +187,92 @@ export const SetupStep = memo(function SetupStep(props: SetupStepProps) {
   const includeParse = Boolean(editorial.includeParseSheet);
   const compactLuxury = Boolean(editorial.compactLuxury);
   const batchSize = Math.max(1, Math.min(20, Number(editorial.stageBatchSize) || 10));
+  const savedColorPlan: Array<{
+    color: string;
+    detailCount: number;
+    mainCount: number;
+    assetIds?: string[];
+  }> = Array.isArray(editorial.colorPlan) ? editorial.colorPlan : [];
+  const activeSavedColorPlan = savedColorPlan.filter(
+    (c) => (c.detailCount || 0) > 0 || (c.mainCount || 0) > 0,
+  );
+  const hasActiveColorPlan = activeSavedColorPlan.length > 0;
   const modelShotsEst = Number.isInteger(editorial.modelShotCount)
     ? editorial.modelShotCount
     : compactLuxury
       ? 4
       : 6;
-  const detailEst = draft.outputTypes?.includes("detail_page")
-    ? modelShotsEst + (compactLuxury ? 5 + (liveTriggers.length > 0 ? 1 : 0) : 5 + (liveTriggers.length >= 2 ? 1 : 0))
-    : 0;
-  const mainEst = draft.outputTypes?.includes("main_image")
-    ? Number(draft.mainImageCount || 5)
-    : 0;
-  const totalEst = (includeParse ? 1 : 0) + detailEst + mainEst;
+  const detailEst = hasActiveColorPlan
+    ? activeSavedColorPlan.reduce((sum, c) => sum + (Number(c.detailCount) || 0), 0)
+    : draft.outputTypes?.includes("detail_page")
+      ? modelShotsEst + (compactLuxury ? 5 + (liveTriggers.length > 0 ? 1 : 0) : 5 + (liveTriggers.length >= 2 ? 1 : 0))
+      : 0;
+  const mainEst = hasActiveColorPlan
+    ? activeSavedColorPlan.reduce((sum, c) => sum + (Number(c.mainCount) || 0), 0)
+    : draft.outputTypes?.includes("main_image")
+      ? Number(draft.mainImageCount || 5)
+      : 0;
+  const totalEst =
+    (includeParse && (!hasActiveColorPlan || activeSavedColorPlan.length === 1) ? 1 : 0) +
+    detailEst +
+    mainEst;
   const stagesEst = Math.max(1, Math.ceil(totalEst / batchSize));
+
+  const [selectedArchiveId, setSelectedArchiveId] = useState<string>("");
+  const [draftColorPlan, setDraftColorPlan] = useState<
+    Array<{ color: string; detailCount: number; mainCount: number }>
+  >([]);
+  const selectedArchiveItem = useMemo(
+    () => archiveResults.find((item) => item.id === selectedArchiveId),
+    [archiveResults, selectedArchiveId],
+  );
+
+  const openColorPlanForItem = (item: Item) => {
+    const stdColors: string[] = Array.isArray(item.standardColors)
+      ? item.standardColors.filter((c: unknown) => typeof c === "string" && c.trim())
+      : [];
+    if (!stdColors.length) {
+      setSelectedArchiveId("");
+      setDraftColorPlan([]);
+      void importProduct(item.id);
+      return;
+    }
+    setSelectedArchiveId(item.id);
+    setDraftColorPlan(
+      stdColors.map((color, idx) => ({
+        color,
+        mainCount: idx === 0 ? 5 : 0,
+        detailCount: idx === 0 ? 5 : 0,
+      })),
+    );
+  };
+
+  const updateSavedColorPlanEntry = (
+    colorName: string,
+    field: "mainCount" | "detailCount",
+    value: number,
+  ) => {
+    const nextPlan = savedColorPlan.map((entry) =>
+      entry.color === colorName
+        ? { ...entry, [field]: Math.max(0, Math.min(20, Math.round(value || 0))) }
+        : entry,
+    );
+    const active = nextPlan.filter((c) => c.mainCount > 0 || c.detailCount > 0);
+    const totalMain = active.reduce((s, c) => s + c.mainCount, 0);
+    const totalDetail = active.reduce((s, c) => s + c.detailCount, 0);
+    const nextOutputTypes =
+      active.length > 0
+        ? [
+            ...(totalDetail > 0 ? ["detail_page"] : []),
+            ...(totalMain > 0 ? ["main_image"] : []),
+          ]
+        : draft.outputTypes;
+    patch({
+      editorialConfig: { ...editorial, colorPlan: nextPlan },
+      ...(active.length > 0 ? { outputTypes: nextOutputTypes } : {}),
+      ...(totalMain > 0 ? { mainImageCount: totalMain } : {}),
+    });
+  };
 
   const renderLocalBucketStrip = (bucket: "person" | "product" | "brand" | "scene") => {
     const ids = localBindings[bucket] || [];
@@ -380,21 +456,307 @@ export const SetupStep = memo(function SetupStep(props: SetupStepProps) {
 
       {archiveResults.length > 0 && (
         <div className="dst-archive-list">
-          {archiveResults.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              className="dst-archive-item"
-              disabled={Boolean(busy)}
-              onClick={() => void importProduct(item.id)}
-            >
-              {item.images?.[0]?.url && <img src={item.images[0].url} alt={item.styleNo} loading="lazy" decoding="async" />}
-              <div className="dst-archive-meta">
-                <strong>{item.styleNo}</strong>
-                <small>{item.name || item.material || "点击一键导入"}</small>
+          {archiveResults.map((item) => {
+            const stdColors: string[] = Array.isArray(item.standardColors)
+              ? item.standardColors
+              : [];
+            const isSelected = selectedArchiveId === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                className={`dst-archive-item${isSelected ? " is-selected" : ""}`}
+                style={
+                  isSelected
+                    ? {
+                        borderColor: "#38bdf8",
+                        background: "rgba(56, 189, 248, 0.12)",
+                      }
+                    : undefined
+                }
+                disabled={Boolean(busy)}
+                onClick={() => openColorPlanForItem(item)}
+              >
+                {item.images?.[0]?.url && <img src={item.images[0].url} alt={item.styleNo} loading="lazy" decoding="async" />}
+                <div className="dst-archive-meta">
+                  <strong>{item.styleNo}</strong>
+                  <small>{item.name || item.material || "点击导入"}</small>
+                  {stdColors.length > 0 && (
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 3, marginTop: 3 }}>
+                      {stdColors.slice(0, 6).map((c) => (
+                        <Tag
+                          key={c}
+                          color="blue"
+                          style={{ margin: 0, fontSize: 10.5, lineHeight: "15px", padding: "0 4px" }}
+                        >
+                          {c}
+                        </Tag>
+                      ))}
+                      {stdColors.length > 6 && (
+                        <Tag style={{ margin: 0, fontSize: 10.5, lineHeight: "15px", padding: "0 4px" }}>
+                          +{stdColors.length - 6}
+                        </Tag>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {selectedArchiveItem && draftColorPlan.length > 0 && (
+        <div
+          style={{
+            marginBottom: 14,
+            padding: "12px 14px",
+            borderRadius: 12,
+            background: "rgba(15, 23, 42, 0.86)",
+            border: "1px solid rgba(56, 189, 248, 0.38)",
+            boxShadow: "0 10px 28px rgba(2, 6, 23, 0.42)",
+          }}
+        >
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              flexWrap: "wrap",
+              gap: 8,
+              marginBottom: 10,
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              <strong style={{ color: "#f1f5f9", fontSize: 13.5 }}>
+                按标准颜色分配出图数量
+              </strong>
+              <Tag color="blue" style={{ margin: 0 }}>
+                {selectedArchiveItem.styleNo} · {draftColorPlan.length} 色
+              </Tag>
+              <span style={{ fontSize: 12, color: "#94a3b8" }}>
+                （设 0 表示该颜色不生成）
+              </span>
+            </div>
+            <Space size={6} wrap>
+              <Button
+                size="small"
+                onClick={() =>
+                  setDraftColorPlan((prev) =>
+                    prev.map((c, idx) => ({
+                      ...c,
+                      mainCount: idx === 0 ? 5 : 0,
+                      detailCount: idx === 0 ? 5 : 0,
+                    })),
+                  )
+                }
+              >
+                仅首色(5主5详)
+              </Button>
+              <Button
+                size="small"
+                onClick={() =>
+                  setDraftColorPlan((prev) =>
+                    prev.map((c) => ({ ...c, mainCount: 3, detailCount: 3 })),
+                  )
+                }
+              >
+                全部 3主3详
+              </Button>
+              <Button
+                size="small"
+                onClick={() =>
+                  setDraftColorPlan((prev) =>
+                    prev.map((c) => ({ ...c, mainCount: 0, detailCount: 0 })),
+                  )
+                }
+              >
+                全部清零
+              </Button>
+              <Button
+                size="small"
+                type="text"
+                style={{ color: "#94a3b8" }}
+                onClick={() => {
+                  setSelectedArchiveId("");
+                  setDraftColorPlan([]);
+                }}
+              >
+                取消
+              </Button>
+            </Space>
+          </div>
+
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))",
+              gap: 8,
+            }}
+          >
+            {draftColorPlan.map((entry, idx) => {
+              const matchedImgs = (selectedArchiveItem.images || []).filter(
+                (img: Item) => String(img.color || "").trim() === entry.color,
+              );
+              const enabled = entry.mainCount > 0 || entry.detailCount > 0;
+              return (
+                <div
+                  key={entry.color}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    padding: "8px 10px",
+                    borderRadius: 9,
+                    background: enabled
+                      ? "rgba(30, 58, 138, 0.24)"
+                      : "rgba(30, 41, 59, 0.55)",
+                    border: enabled
+                      ? "1px solid rgba(56, 189, 248, 0.42)"
+                      : "1px solid rgba(148, 163, 184, 0.16)",
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                    {matchedImgs[0]?.url ? (
+                      <img
+                        src={matchedImgs[0].url}
+                        alt={entry.color}
+                        style={{
+                          width: 34,
+                          height: 34,
+                          borderRadius: 6,
+                          objectFit: "cover",
+                          flexShrink: 0,
+                        }}
+                      />
+                    ) : (
+                      <div
+                        style={{
+                          width: 34,
+                          height: 34,
+                          borderRadius: 6,
+                          background: "rgba(148, 163, 184, 0.14)",
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                          fontSize: 11,
+                          color: "#94a3b8",
+                          flexShrink: 0,
+                        }}
+                      >
+                        图
+                      </div>
+                    )}
+                    <div style={{ minWidth: 0 }}>
+                      <div
+                        style={{
+                          fontSize: 12.5,
+                          fontWeight: 600,
+                          color: enabled ? "#e0f2fe" : "#94a3b8",
+                          whiteSpace: "nowrap",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                        }}
+                      >
+                        {entry.color}
+                      </div>
+                      <div style={{ fontSize: 11, color: "#64748b" }}>
+                        {matchedImgs.length > 0
+                          ? `${matchedImgs.length} 张实拍`
+                          : "沿用通用图"}
+                        {!enabled && " · 不生成"}
+                      </div>
+                    </div>
+                  </div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                    <label style={{ display: "inline-flex", flexDirection: "column", gap: 2, fontSize: 10.5, color: "#94a3b8" }}>
+                      <span>主图</span>
+                      <InputNumber
+                        size="small"
+                        min={0}
+                        max={12}
+                        style={{ width: 56 }}
+                        value={entry.mainCount}
+                        onChange={(v) =>
+                          setDraftColorPlan((prev) =>
+                            prev.map((item, i) =>
+                              i === idx
+                                ? { ...item, mainCount: Math.max(0, Math.min(12, Math.round(v ?? 0))) }
+                                : item,
+                            ),
+                          )
+                        }
+                      />
+                    </label>
+                    <label style={{ display: "inline-flex", flexDirection: "column", gap: 2, fontSize: 10.5, color: "#94a3b8" }}>
+                      <span>详情</span>
+                      <InputNumber
+                        size="small"
+                        min={0}
+                        max={15}
+                        style={{ width: 56 }}
+                        value={entry.detailCount}
+                        onChange={(v) =>
+                          setDraftColorPlan((prev) =>
+                            prev.map((item, i) =>
+                              i === idx
+                                ? { ...item, detailCount: Math.max(0, Math.min(15, Math.round(v ?? 0))) }
+                                : item,
+                            ),
+                          )
+                        }
+                      />
+                    </label>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {(() => {
+            const activeCount = draftColorPlan.filter(
+              (c) => c.mainCount > 0 || c.detailCount > 0,
+            ).length;
+            const totalMain = draftColorPlan.reduce((s, c) => s + c.mainCount, 0);
+            const totalDetail = draftColorPlan.reduce((s, c) => s + c.detailCount, 0);
+            const totalAll = totalMain + totalDetail;
+            return (
+              <div
+                style={{
+                  marginTop: 10,
+                  paddingTop: 10,
+                  borderTop: "1px solid rgba(148, 163, 184, 0.16)",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  flexWrap: "wrap",
+                  gap: 8,
+                }}
+              >
+                <span style={{ fontSize: 12.5, color: "#cbd5e1" }}>
+                  已选 <strong style={{ color: "#38bdf8" }}>{activeCount}</strong> 个颜色 · 主图{" "}
+                  <strong>{totalMain}</strong> 张 · 详情图 <strong>{totalDetail}</strong> 张（合计{" "}
+                  <strong style={{ color: "#38bdf8" }}>{totalAll}</strong> 张）
+                </span>
+                <Button
+                  type="primary"
+                  size="small"
+                  loading={busy === `import-${selectedArchiveItem.id}`}
+                  disabled={totalAll === 0 || Boolean(busy)}
+                  onClick={() => {
+                    const chosenPlan = draftColorPlan;
+                    const pid = selectedArchiveItem.id;
+                    setSelectedArchiveId("");
+                    setDraftColorPlan([]);
+                    void importProduct(pid, chosenPlan);
+                  }}
+                >
+                  按此配色导入并规划
+                </Button>
               </div>
-            </button>
-          ))}
+            );
+          })()}
         </div>
       )}
 
@@ -1083,7 +1445,8 @@ export const SetupStep = memo(function SetupStep(props: SetupStepProps) {
                   min={1}
                   max={9}
                   size="small"
-                  value={draft.mainImageCount || 5}
+                  disabled={hasActiveColorPlan}
+                  value={hasActiveColorPlan ? mainEst : (draft.mainImageCount || 5)}
                   onChange={(v) => patch({ mainImageCount: v || 5 })}
                 />
               </label>
@@ -1093,11 +1456,95 @@ export const SetupStep = memo(function SetupStep(props: SetupStepProps) {
                   min={1}
                   max={10}
                   size="small"
+                  disabled={hasActiveColorPlan}
                   value={editorial.modelShotCount ?? (compactLuxury ? 4 : 6)}
                   onChange={(v) => patchEditorial({ modelShotCount: v ?? 4 })}
                 />
               </label>
             </div>
+            {savedColorPlan.length > 0 && (
+              <div
+                style={{
+                  marginTop: 10,
+                  padding: "9px 10px",
+                  borderRadius: 9,
+                  background: "rgba(15, 23, 42, 0.55)",
+                  border: "1px solid rgba(56, 189, 248, 0.25)",
+                }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    marginBottom: 6,
+                  }}
+                >
+                  <strong style={{ fontSize: 12, color: "#e0f2fe" }}>
+                    分色出图配额（{activeSavedColorPlan.length}/{savedColorPlan.length} 色）
+                  </strong>
+                  <Button
+                    type="link"
+                    size="small"
+                    style={{ padding: 0, height: 18, fontSize: 11 }}
+                    onClick={() => patchEditorial({ colorPlan: undefined })}
+                  >
+                    退出分色模式
+                  </Button>
+                </div>
+                <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+                  {savedColorPlan.map((entry) => {
+                    const enabled = (entry.mainCount || 0) > 0 || (entry.detailCount || 0) > 0;
+                    return (
+                      <div
+                        key={entry.color}
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 6,
+                          fontSize: 12,
+                          color: enabled ? "#e2e8f0" : "#64748b",
+                        }}
+                      >
+                        <span
+                          style={{
+                            minWidth: 0,
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap",
+                            flex: 1,
+                          }}
+                        >
+                          {entry.color}
+                          {!enabled && "（不生成）"}
+                        </span>
+                        <Space size={4}>
+                          <span style={{ fontSize: 11, color: "#94a3b8" }}>主</span>
+                          <InputNumber
+                            size="small"
+                            min={0}
+                            max={12}
+                            style={{ width: 48 }}
+                            value={entry.mainCount || 0}
+                            onChange={(v) => updateSavedColorPlanEntry(entry.color, "mainCount", v ?? 0)}
+                          />
+                          <span style={{ fontSize: 11, color: "#94a3b8" }}>详</span>
+                          <InputNumber
+                            size="small"
+                            min={0}
+                            max={15}
+                            style={{ width: 48 }}
+                            value={entry.detailCount || 0}
+                            onChange={(v) => updateSavedColorPlanEntry(entry.color, "detailCount", v ?? 0)}
+                          />
+                        </Space>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
 
           <Collapse

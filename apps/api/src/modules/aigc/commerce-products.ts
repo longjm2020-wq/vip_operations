@@ -8,6 +8,8 @@ import { selectionScope } from "../../../../../packages/database/src/selection-s
 import { archiveSelectionPermissions } from "../../../../../packages/contracts/src/table-permissions.js";
 import { fail, requirePermission, type Actor } from "../../core.js";
 import { tableAccess } from "../projects/library.js";
+import { archiveFieldIds } from "../../../../../packages/contracts/src/product-archive.js";
+import { selectionImageColorValues } from "../../../../../packages/contracts/src/selection-image-colors.js";
 import {
   policy,
   project,
@@ -16,10 +18,24 @@ import {
 } from "../style-selections/protection.js";
 import { readStoredImage } from "../style-selections/image-storage.js";
 
+const archiveStandardColorKey =
+  "custom:product:" + archiveFieldIds.standardColor;
 const savedImage =
   /^\/api\/v1\/style-selections\/images\/([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})(?:\?tableId=(\d+))?$/i;
 const inlineImage =
   /^data:image\/(?:jpeg|png|webp);base64,([A-Za-z0-9+/]+={0,2})$/;
+
+function uniqueColors(values: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of values) {
+    const clean = item.trim();
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+}
 
 async function archive<T>(
   actor: Actor,
@@ -57,17 +73,61 @@ function productView(
     const stored = savedImage.exec(item.url);
     if (!stored && !inlineImage.test(item.url)) return [];
     if (stored?.[2] && stored[2] !== tableId) return [];
+    const imgColorKey =
+      typeof item.colorFieldKey === "string" && item.colorFieldKey
+        ? item.colorFieldKey
+        : "color";
+    const colorReadable = imgColorKey !== "protected" && canRead(imgColorKey);
     return [
       {
         id: item.id,
         source: item.url,
-        color:
-          canRead("color") && item.colorFieldKey !== "protected"
-            ? String(item.color || "")
-            : undefined,
+        color: colorReadable ? String(item.color || "").trim() : undefined,
       },
     ];
   });
+
+  // 按优先级提取「标准颜色」：固定档案标准颜色键 > 其他标签为“标准颜色”的字段 > 供应商颜色 > 图片已标颜色
+  let standardColors: string[] = [];
+  let colorSource: "standard" | "supplier" | "images" | "none" = "none";
+  if (canRead(archiveStandardColorKey)) {
+    const rawStd = visible.extraFields?.[archiveStandardColorKey];
+    const parsed = uniqueColors(selectionImageColorValues(undefined, rawStd));
+    if (parsed.length) {
+      standardColors = parsed;
+      colorSource = "standard";
+    }
+  }
+  if (!standardColors.length) {
+    const stdField = (p.textFields || []).find(
+      (f) => f.label === "标准颜色" && !f.deleted && canRead(f.key),
+    );
+    if (stdField) {
+      const parsed = uniqueColors(
+        selectionImageColorValues(stdField, visible.extraFields?.[stdField.key]),
+      );
+      if (parsed.length) {
+        standardColors = parsed;
+        colorSource = "standard";
+      }
+    }
+  }
+  if (!standardColors.length && canRead("color")) {
+    const parsed = uniqueColors(selectionImageColorValues(undefined, visible.color));
+    if (parsed.length) {
+      standardColors = parsed;
+      colorSource = "supplier";
+    }
+  }
+  if (!standardColors.length) {
+    const parsed = uniqueColors(images.map((img) => img.color || ""));
+    if (parsed.length) {
+      standardColors = parsed;
+      colorSource = "images";
+    }
+  }
+  const standardColorsText = standardColors.join(" / ");
+
   return {
     id: String(visible.id),
     tableId,
@@ -75,9 +135,12 @@ function productView(
     name: String(
       visible.extraFields?.["custom:product:name"] || visible.xutiStyleNo,
     ),
+    standardColors,
+    colorSource,
     facts: {
       name: visible.extraFields?.["custom:product:name"],
-      colors: visible.color,
+      standardColors: standardColorsText,
+      colors: standardColorsText || visible.color,
       material: visible.material,
       sellingPoints: visible.sellingPoints,
     },
