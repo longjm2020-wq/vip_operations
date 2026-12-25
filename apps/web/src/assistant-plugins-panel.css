@@ -377,6 +377,37 @@
   color: var(--app-secondary);
 }
 
+.assistant-plugin-chrome-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--app-radius-md, 8px);
+  border: 1px solid var(--app-glass-border);
+  background: var(--app-glass-muted);
+}
+
+.assistant-plugin-chrome-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--app-secondary);
+}
+
+.assistant-plugin-chrome-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  font-size: 12px;
+  color: var(--app-secondary);
+}
+
+.assistant-plugin-chrome-meta strong {
+  color: var(--app-text);
+  font-weight: 500;
+}
+
 @media (max-width: 640px) {
   .assistant-plugins-switcher {
     grid-template-columns: 1fr;

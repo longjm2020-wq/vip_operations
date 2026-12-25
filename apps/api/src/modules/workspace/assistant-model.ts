@@ -483,7 +483,7 @@ export async function askAssistantModel(
       ? [
           {
             role: "system",
-            content: `工作台右侧内置浏览器已自动展开${options.sideBrowserFallbackUrl ? `并准备加载 ${options.sideBrowserFallbackUrl}` : ""}（原云端独立浏览器已下线停用）。请主动调用 search_web 实时联网检索用户想查的公开信息并直接给出清晰整理与回答；严禁提示“独立浏览器服务尚未就绪”，也不要要求用户改用旧指令重发。如果用户的诉求包含在网页上点击某个按钮，礼貌说明右侧网页已打开，可直接点击，或在 Chrome/Edge 安装「XUTI 小序浏览器助手」扩展启用自动点击。`,
+            content: `工作台右侧内置浏览器已自动展开${options.sideBrowserFallbackUrl ? `并准备加载 ${options.sideBrowserFallbackUrl}` : ""}（原云端独立浏览器已下线停用）。请主动调用 search_web 实时联网检索用户想查的公开信息并直接给出清晰整理与回答；严禁提示“独立浏览器服务尚未就绪”，也不要要求用户改用旧指令重发。如果用户的诉求包含网页截图、控制台日志、网络请求或性能体检，礼貌说明升级至最新小序 Windows 桌面端（v1.22.9+）即可零配置直连原版 Google Chrome 自动完成截图与体检；若是网页按钮点击，可在右侧直接点击或在 Chrome/Edge 安装「XUTI 小序浏览器助手」扩展启用自动点击。`,
           },
         ]
       : []),

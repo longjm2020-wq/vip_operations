@@ -1,10 +1,12 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Alert,
   App,
   Button,
   Input,
   Modal,
+  Progress,
+  Segmented,
   Select,
   Space,
   Spin,
@@ -33,6 +35,15 @@ import {
   type BrowserExtensionFamily,
 } from "./browser-extension-client";
 import type { BrowserExtensionInfo } from "../../../packages/contracts/src/browser-extension";
+import {
+  canUseChromeDevTools,
+  getChromeDevToolsStatus,
+  resetChromeDevToolsSession,
+  retryChromeDevToolsSetup,
+  setChromeDevToolsMode,
+  type ChromeDevToolsMode,
+  type ChromeDevToolsStatus,
+} from "./desktop-client";
 import "./assistant-plugins-panel.css";
 
 const HOOK_EVENT_LABELS: Record<PluginHookEvent, string> = {
@@ -102,6 +113,79 @@ export function AssistantPluginsPanel({
   const [skillModalPlugin, setSkillModalPlugin] = useState<
     "computer_use" | "browser" | null
   >(null);
+  const chromeBridgeSupported = canUseChromeDevTools();
+  const [chromeStatus, setChromeStatus] = useState<ChromeDevToolsStatus | null>(
+    null,
+  );
+  const [chromeBusy, setChromeBusy] = useState(false);
+
+  useEffect(() => {
+    if (activePlugin !== "browser" || !chromeBridgeSupported) return;
+    let alive = true;
+    let timer: number | undefined;
+    const load = async () => {
+      try {
+        const next = await getChromeDevToolsStatus();
+        if (!alive) return;
+        setChromeStatus(next);
+        if (next.state === "preparing" || next.state === "idle") {
+          timer = window.setTimeout(() => void load(), 2000);
+        }
+      } catch {
+        /* 状态读取失败时保留界面可用 */
+      }
+    };
+    void load();
+    return () => {
+      alive = false;
+      if (timer) window.clearTimeout(timer);
+    };
+  }, [activePlugin, chromeBridgeSupported]);
+
+  const handleChromeModeChange = async (nextMode: ChromeDevToolsMode) => {
+    setChromeBusy(true);
+    try {
+      const updated = await setChromeDevToolsMode(nextMode);
+      setChromeStatus(updated);
+      message.success(
+        nextMode === "autoconnect"
+          ? "已切换为直连日常 Chrome 模式（复用登录态）"
+          : "已切换为独立干净 Chrome 模式（新手推荐）",
+      );
+    } catch (cause) {
+      message.error(
+        cause instanceof Error ? cause.message : "切换 Chrome 连接模式失败",
+      );
+    } finally {
+      setChromeBusy(false);
+    }
+  };
+
+  const handleChromeRetry = async () => {
+    setChromeBusy(true);
+    try {
+      const updated = await retryChromeDevToolsSetup();
+      setChromeStatus(updated);
+      message.info("已开始自动配置原版 Chrome 引擎，请稍候…");
+    } catch (cause) {
+      message.error(cause instanceof Error ? cause.message : "重试配置失败");
+    } finally {
+      setChromeBusy(false);
+    }
+  };
+
+  const handleChromeReset = async () => {
+    setChromeBusy(true);
+    try {
+      const updated = await resetChromeDevToolsSession();
+      setChromeStatus(updated);
+      message.success("已重置原版 Chrome 连接");
+    } catch (cause) {
+      message.error(cause instanceof Error ? cause.message : "重置连接失败");
+    } finally {
+      setChromeBusy(false);
+    }
+  };
 
   const detectedFamily = useMemo<BrowserExtensionFamily>(() => {
     const reported = extensionStatus.info?.browserFamily;
@@ -417,6 +501,147 @@ export function AssistantPluginsPanel({
         </section>
       ) : (
         <section className="assistant-plugin-section">
+          <div className="assistant-plugin-section-head">
+            <h4>原版 Chrome 眼睛与手（换电脑全自动免配置）</h4>
+            {chromeBridgeSupported && chromeStatus ? (
+              chromeStatus.ready && chromeStatus.chromeInstalled ? (
+                <Tag color="success">已自动就绪 · 免手工配置</Tag>
+              ) : chromeStatus.state === "preparing" ? (
+                <Tag color="processing">自动配置中 {chromeStatus.progress}%</Tag>
+              ) : !chromeStatus.chromeInstalled ? (
+                <Tag color="warning">待安装 Google Chrome</Tag>
+              ) : (
+                <Tag color="error">需要重试配置</Tag>
+              )
+            ) : (
+              <Tag color="default">需桌面端 v1.22.9+</Tag>
+            )}
+          </div>
+          {chromeBridgeSupported ? (
+            <div className="assistant-plugin-chrome-card">
+              <p className="assistant-plugin-section-note">
+                换任何一台新 Windows 电脑打开小序都会在后台自动下载并校验便携运行时与官方 chrome-devtools-mcp（无需装 Node.js 或改环境变量）。直接在聊天里说“打开 qq.com 并截图、检查控制台和性能概况”即可。
+              </p>
+              {chromeStatus?.state === "preparing" && (
+                <div className="assistant-plugin-chrome-progress">
+                  <Progress
+                    percent={chromeStatus.progress || 10}
+                    size="small"
+                    status="active"
+                  />
+                  <span>{chromeStatus.stage}</span>
+                </div>
+              )}
+              {chromeStatus?.state === "error" && (
+                <Alert
+                  type="warning"
+                  showIcon
+                  title={chromeStatus.error || "原版 Chrome 引擎自动配置未完成"}
+                  action={
+                    <Button
+                      size="small"
+                      type="primary"
+                      loading={chromeBusy}
+                      onClick={() => void handleChromeRetry()}
+                    >
+                      重试配置
+                    </Button>
+                  }
+                />
+              )}
+              {chromeStatus && !chromeStatus.chromeInstalled && (
+                <Alert
+                  type="info"
+                  showIcon
+                  title="未检测到原版 Google Chrome"
+                  description="安装 Google Chrome 后即可零配置开启截图、控制台与性能体检。"
+                  action={
+                    <Button
+                      size="small"
+                      type="primary"
+                      href="https://www.google.com/chrome/"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      前往下载
+                    </Button>
+                  }
+                />
+              )}
+              {chromeStatus && (
+                <div className="assistant-plugin-chrome-meta">
+                  <span>
+                    本机 Chrome：
+                    <strong>
+                      {chromeStatus.chromeInstalled
+                        ? chromeStatus.chromeVersion || "已安装"
+                        : "未安装"}
+                    </strong>
+                  </span>
+                  <span>
+                    MCP 引擎：<strong>v{chromeStatus.mcpVersion}</strong>
+                  </span>
+                </div>
+              )}
+              <div className="assistant-plugin-setting-row">
+                <div className="assistant-plugin-setting-copy">
+                  <strong>Chrome 连接模式</strong>
+                  <span>新手推荐「独立干净」开箱即用；需要复用已登录账号时选「直连日常」。</span>
+                </div>
+                <Space size={8} wrap>
+                  <Segmented<ChromeDevToolsMode>
+                    size="small"
+                    disabled={chromeBusy}
+                    value={chromeStatus?.mode || "standalone"}
+                    options={[
+                      { label: "独立干净（推荐）", value: "standalone" },
+                      {
+                        label: "直连日常 Chrome",
+                        value: "autoconnect",
+                        disabled: Boolean(
+                          chromeStatus && !chromeStatus.supportsAutoConnect,
+                        ),
+                      },
+                    ]}
+                    onChange={(val) => void handleChromeModeChange(val)}
+                  />
+                  <Button
+                    size="small"
+                    disabled={chromeBusy}
+                    onClick={() => void handleChromeReset()}
+                  >
+                    重置连接
+                  </Button>
+                </Space>
+              </div>
+              {chromeStatus?.mode === "autoconnect" && (
+                <Alert
+                  type="info"
+                  showIcon
+                  title="直连日常 Chrome 只需一次设置"
+                  description="在日常 Chrome 地址栏打开 chrome://inspect/#remote-debugging 并开启远程调试；首次让小序操作网页时，在 Chrome 顶部弹窗点一次「允许」即可。"
+                />
+              )}
+            </div>
+          ) : (
+            <Alert
+              type="info"
+              showIcon
+              title="更新小序 Windows 桌面端至 v1.22.9+ 即可免配置使用"
+              description="新版桌面端换电脑自动准备便携运行时，直接操控原版 Chrome 进行真实截图、控制台排错与性能体检；普通网页端仍可通过下方浏览器扩展使用右栏浏览。"
+              action={
+                <Button
+                  size="small"
+                  type="primary"
+                  href="/downloads/xuti-setup.exe"
+                  download="xuti-setup.exe"
+                >
+                  下载新版桌面端
+                </Button>
+              }
+            />
+          )}
+
           <div className="assistant-plugin-section-head">
             <h4>设置与浏览器扩展连接</h4>
             {!nativeDesktop && (

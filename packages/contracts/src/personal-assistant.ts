@@ -91,6 +91,22 @@ export type AssistantExecutionTrace = {
   reasoning?: string;
   steps: AssistantTraceStep[];
 };
+export type AssistantChromeScreenshot = {
+  dataUrl: string;
+  caption: string;
+  url?: string;
+};
+export type AssistantChromeDiagnostics = {
+  mode: "standalone" | "autoconnect";
+  chromeVersion?: string;
+  consoleErrors: number;
+  consoleWarnings: number;
+  failedRequests: number;
+  totalRequests: number;
+  performanceScore?: number;
+  lcpMs?: number;
+  loadMs?: number;
+};
 export type AssistantMessage = {
   id: string;
   /** Latest submission when a failed desktop copy resumes the original user turn. */
@@ -107,6 +123,8 @@ export type AssistantMessage = {
   citations?: { title: string; url: string }[];
   navigation?: string;
   webNavigation?: AssistantWebCommand;
+  chromeScreenshots?: AssistantChromeScreenshot[];
+  chromeDiagnostics?: AssistantChromeDiagnostics;
   desktopTaskId?: string;
   browserTaskId?: string;
   teamRunId?: string;

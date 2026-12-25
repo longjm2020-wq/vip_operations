@@ -48,6 +48,7 @@ export const sourceFiles = [
   "apps/desktop/SplashOverlay.cs",
   "apps/desktop/DesktopUpdater.cs",
   "apps/desktop/LocalSessionHub.cs",
+  "apps/desktop/ChromeDevToolsBridge.cs",
   "apps/desktop/DesktopShell.cs",
   "apps/desktop/xuti-icon.png",
   "apps/desktop/app.manifest",

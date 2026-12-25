@@ -251,16 +251,16 @@ export const PLUGIN_SKILL_DOCUMENTS: Record<
   browser: {
     id: "browser",
     title: "Browser",
-    subtitle: "控制应用内嵌浏览器与 Chrome / Edge 等外部浏览器扩展",
-    version: "1.1.0",
+    subtitle: "直连原版 Google Chrome（chrome-devtools-mcp）与内嵌/扩展浏览器",
+    version: "1.2.0",
     category: "Engineering",
     capabilities: "Interactive, Read, Write",
     summary:
-      "支持在工作台右侧应用内浏览器（桌面端原生 WebView2 / 扩展内嵌面板）与 Chrome、Edge、Brave、Opera、Vivaldi 浏览器扩展中导航、读取可见页面元素、点击、逐字输入、滚动、截图及测试 localhost 本地开发页面。",
+      "桌面端 v1.22.9+ 内置官方 chrome-devtools-mcp 全自动免配置引擎，换新电脑打开即用（自动下载校验便携运行时，无需安装 Node.js）：可直接操控原版 Google Chrome 完成实拍截图、控制台报错检查、网络请求诊断、Lighthouse 性能体检、手机视图与暗黑模式预览；同时保留右侧内嵌浏览器与 Chrome/Edge/Brave/Opera/Vivaldi 扩展支持。",
     quickPrompts: [
+      "打开 qq.com 并截图、检查控制台和性能概况",
       "在右侧浏览器打开 http://localhost:5173 并检查页面交互状态",
       "用浏览器打开百度并搜索今年春夏女装风衣流行趋势",
-      "在当前右侧网页中提取核心内容并整理成要点",
     ],
     sections: [
       {
@@ -345,7 +345,7 @@ const EXPLICIT_BROWSER_PATTERNS: Array<{
 ];
 
 const EXPLICIT_BROWSER_ACTION_RE =
-  /(?:打开|访问|前往|进入|展示|预览|测试|检查.*(?:页面|界面|交互|样式|按钮|结账|表单)|点击|点开|填写|输入|滚动|截图|localhost|127\.0\.0\.1)/iu;
+  /(?:打开|访问|前往|进入|展示|预览|测试|检查.*(?:页面|界面|交互|样式|按钮|结账|表单|控制台|性能|网络)|点击|点开|填写|输入|滚动|截图|控制台|console|性能|lighthouse|网络请求|手机视图|暗黑模式|localhost|127\.0\.0\.1)/iu;
 
 const SEMANTIC_READ_ONLY_RE =
   /(?:总结|概括|翻译|提炼|分析|提取要点|解读|对比|查一下.*数据|这篇(?:文章|网页|链接)讲了什么)/u;
@@ -363,6 +363,7 @@ export function resolveBrowserSurface(input: {
   extensionConnected: boolean;
   detectedBrowserFamily?: BrowserFamily;
   hasActiveEmbeddedTab?: boolean;
+  chromeDevToolsAvailable?: boolean;
 }): BrowserSurfaceDecision {
   const text = input.instruction.trim();
   if (!input.settings.browserEnabled) {
@@ -428,6 +429,13 @@ export function resolveBrowserSurface(input: {
     }
 
     // 明确点名了 Chrome / Edge / Brave / Opera / Vivaldi
+    if (explicitMatch.family === "chrome" && input.chromeDevToolsAvailable) {
+      return {
+        surface: "chrome",
+        explicit: true,
+        reason: "用户显式指定 Google Chrome，已直连本机原版 Chrome DevTools MCP 引擎。",
+      };
+    }
     const matchesCurrentFamily =
       input.extensionConnected &&
       input.detectedBrowserFamily === explicitMatch.family;
@@ -456,7 +464,7 @@ export function resolveBrowserSurface(input: {
     HAS_URL_RE.test(text) &&
     !hasLocalhost &&
     SEMANTIC_READ_ONLY_RE.test(text) &&
-    !/(?:打开|点击|填写|输入|滚动|截图|登录|查看页面|测试)/u.test(text);
+    !/(?:打开|点击|填写|输入|滚动|截图|登录|查看页面|测试|控制台|console|性能|lighthouse|网络请求|手机视图|暗黑模式)/iu.test(text);
 
   if (input.settings.preferApiOverBrowser && pureSemanticUrl) {
     return {
@@ -477,6 +485,18 @@ export function resolveBrowserSurface(input: {
 
   // 3) 按用户偏好或运行时默认选择最合适的可用浏览器表面
   if (input.isDesktopApp) {
+    if (
+      input.chromeDevToolsAvailable &&
+      (input.settings.preferredBrowserSurface === "chrome" ||
+        (input.settings.preferredBrowserSurface === "auto" &&
+          /(?:截图|控制台|console|性能|lighthouse|网络请求|手机视图|暗黑模式)/iu.test(text)))
+    ) {
+      return {
+        surface: "chrome",
+        explicit: false,
+        reason: "桌面端已就绪原版 Chrome DevTools MCP 引擎，优先处理截图与调试诊断请求。",
+      };
+    }
     return {
       surface: "in_app",
       explicit: false,

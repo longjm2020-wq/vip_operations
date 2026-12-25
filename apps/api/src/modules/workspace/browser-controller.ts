@@ -13,6 +13,7 @@ import {
   queueBrowserNavigation,
   closeBrowserSessionForUser,
   decideEmbeddedBrowserStep,
+  decideChromeDevToolsStep,
 } from "./assistant-browser.js";
 
 @Controller("api/v1/my-workspace/assistant/browser")
@@ -86,5 +87,11 @@ export class AssistantBrowserController {
     @Body() input: unknown,
   ) {
     return decideEmbeddedBrowserStep(context(request), input);
+  }
+  @Post("chrome-step") async chromeStep(
+    @Req() request: AuthRequest,
+    @Body() input: unknown,
+  ) {
+    return decideChromeDevToolsStep(context(request), input);
   }
 }

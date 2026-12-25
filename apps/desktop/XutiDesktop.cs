@@ -42,6 +42,7 @@ static class Program {
         if (args.Length == 1 && args[0] == "--self-test") return Native.SelfTest() + ShellPolicy.SelfTest() + LocalPythonRunner.SelfTest() + AssistantForm.ConnectionSelfTest() + MachineSetup.SelfTest() + SubscriptionEngines.SelfTest() + DesktopCopilotEngine.SelfTest();
         if (args.Length == 1 && args[0] == "--runtime-check") return DesktopShell.CheckRuntime();
         if (args.Length == 1 && args[0]=="--self-test-independent-browser")return IndependentBrowser.TestWebView();
+        if (args.Length == 1 && args[0]=="--self-test-chrome-devtools")return ChromeDevToolsBridge.LiveSelfTest();
         if (args.Length == 2 && args[0] == "--ui-preview") { Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false); return AssistantForm.Preview(args[1]); }
         if(!IsolatedWindows.Configure(args))return 1;
         string updatedFromDir = null, updatedVersion = null;

@@ -75,6 +75,10 @@ static partial class ShellPolicy {
         if(channel=="xuti-desktop" && action.StartsWith("engine-",StringComparison.Ordinal)){
             SubscriptionEngines.Validate(d,action,source,current);return d;
         }
+        if(channel=="xuti-desktop" && action.StartsWith("chrome-devtools-",StringComparison.Ordinal)){
+            if(raw.Length>32768)throw new Exception("请求过长");
+            ChromeDevToolsBridge.Validate(d,action,source,current);return d;
+        }
         bool localSession=action.StartsWith("local-session-",StringComparison.Ordinal)||action=="local-jst-export"||action=="local-compass-download";
         if(channel=="xuti-desktop" && action.StartsWith("workspace-",StringComparison.Ordinal)){
             if(raw.Length>8192 || new Uri(source).AbsolutePath!="/my-workspace" ||
@@ -241,6 +245,7 @@ static partial class ShellPolicy {
             IndependentBrowser.SelfTest();
             FileInventory.SelfTest();
             EmbeddedBrowserHost.SelfTest();
+            ChromeDevToolsBridge.SelfTest();
             var rectNormal=DesktopShell.ComputeClientBoundsForNcCalcSize(100,100,1440,1000,false,8,8);
             if(rectNormal.Left!=100 || rectNormal.Top!=100 || rectNormal.Right!=1440 || rectNormal.Bottom!=1000)throw new Exception("Normal window should remove left/right/bottom non-client borders");
             var rectMax=DesktopShell.ComputeClientBoundsForNcCalcSize(-8,-8,1928,1088,true,8,8);
@@ -1315,7 +1320,7 @@ sealed class DesktopShell : Form {
             }
             exiting=true;BeginInvoke(new Action(Close));
         };
-        FormClosed+=(s,e)=>{CleanupTrayAndSystemHooks();if(voiceCopilotHotKey!=null){voiceCopilotHotKey.Dispose();voiceCopilotHotKey=null;}AiAutomationBanner.Shutdown();SkydiveHud.Shutdown();DesktopGuideOverlay.Clear();SubscriptionEngines.StopAll();StopIndependent();if(tools!=null)tools.Dispose();if(independent!=null)independent.Dispose();foreach(var b in browsers.ToArray())b.Close();localSessions.Dispose();embeddedBrowser.Dispose();ClearLocalMedia();mediaLifetime.Dispose();mediaExpiry.Dispose();splash.Dispose();assistant.Dispose();workspace.Dispose();};
+        FormClosed+=(s,e)=>{CleanupTrayAndSystemHooks();if(voiceCopilotHotKey!=null){voiceCopilotHotKey.Dispose();voiceCopilotHotKey=null;}AiAutomationBanner.Shutdown();SkydiveHud.Shutdown();DesktopGuideOverlay.Clear();SubscriptionEngines.StopAll();ChromeDevToolsBridge.StopAll();StopIndependent();if(tools!=null)tools.Dispose();if(independent!=null)independent.Dispose();foreach(var b in browsers.ToArray())b.Close();localSessions.Dispose();embeddedBrowser.Dispose();ClearLocalMedia();mediaLifetime.Dispose();mediaExpiry.Dispose();splash.Dispose();assistant.Dispose();workspace.Dispose();};
         ShellStyle.Apply(this,false);
         BackColor=Color.FromArgb(4,8,20);
         workPanel.BackColor=Color.FromArgb(4,8,20);
@@ -1947,7 +1952,7 @@ sealed class DesktopShell : Form {
                 // 附件下载导航不破坏当前页面状态，也不覆盖 pendingUrl
                 if(ShellPolicy.IsDownloadOnlyUrl(e.Uri)){activeDownloadNavId=e.NavigationId;return;}
                 activeDownloadNavId=0;
-                navigation++;SubscriptionEngines.StopAll();
+                navigation++;SubscriptionEngines.StopAll();ChromeDevToolsBridge.StopAll();
                 StopIndependent();
                 ClearLocalMedia();
                 embeddedBrowser.HidePanel();
@@ -1988,14 +1993,14 @@ sealed class DesktopShell : Form {
                 Uri u;if(!Uri.TryCreate(e.Request.Uri,UriKind.Absolute,out u)||!ShellPolicy.Trusted(e.Request.Uri))return;
                 if((u.AbsolutePath=="/api/v1/auth/logout"&&e.Response.StatusCode<300)||(u.AbsolutePath=="/api/v1/auth/me"&&e.Response.StatusCode==401)) {
                     ClearLocalMedia();
-                    SubscriptionEngines.StopAll();
+                    SubscriptionEngines.StopAll();ChromeDevToolsBridge.StopAll();
                     try{await assistant.Disconnect();}catch{}
                 }
             };
             // No native object, token, filesystem or execution API is injected into any page.
             await core.AddScriptToExecuteOnDocumentCreatedAsync(@"(() => {
                 if (window !== window.top || location.origin !== 'https://vip-web-production.up.railway.app') return;
-                Object.defineProperty(window, 'xutiDesktop', {value: Object.freeze({version:'" + ShellPolicy.Version + @"',localBrowser:true,embeddedBrowser:true,embeddedBrowserChromeless:true,nativeUpdates:true,smoothUpdates:true,independentWork:true,smartApps:true,autoChild:" + (IsolatedWindows.Child||IsolatedWindows.Guest?"false":"true") + @",subscriptionEngines:true,subscriptionStreaming:true,subscriptionOptions:true,subscriptionQuota:true,subscriptionModels:true,subscriptionGlobal:true,antigravityVision:true,antigravitySearch:true,employeeAgents:true,localSessionHub:true,localMediaIndex:true,localDetailStudio:true,localFaceLock:true,localFolderPicker:true,competitorCollector:true,desktopCopilot:true,skydiveHud:true,guideOverlay:true,voiceHotkey:true,mcpBridge:true,titleBarUpdate:true,fileSystemPermission:true,trayResident:true}), writable:false});
+                Object.defineProperty(window, 'xutiDesktop', {value: Object.freeze({version:'" + ShellPolicy.Version + @"',localBrowser:true,embeddedBrowser:true,embeddedBrowserChromeless:true,nativeUpdates:true,smoothUpdates:true,independentWork:true,smartApps:true,autoChild:" + (IsolatedWindows.Child||IsolatedWindows.Guest?"false":"true") + @",subscriptionEngines:true,subscriptionStreaming:true,subscriptionOptions:true,subscriptionQuota:true,subscriptionModels:true,subscriptionGlobal:true,antigravityVision:true,antigravitySearch:true,employeeAgents:true,localSessionHub:true,localMediaIndex:true,localDetailStudio:true,localFaceLock:true,localFolderPicker:true,competitorCollector:true,desktopCopilot:true,skydiveHud:true,guideOverlay:true,voiceHotkey:true,mcpBridge:true,chromeDevTools:true,titleBarUpdate:true,fileSystemPermission:true,trayResident:true}), writable:false});
                 let lastTheme;
                 const theme = () => {
                     const value=document.documentElement.dataset.theme;
@@ -2006,7 +2011,7 @@ sealed class DesktopShell : Form {
                 };
                 addEventListener('DOMContentLoaded', () => {new MutationObserver(theme).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});theme();});
             })();");
-            if(!IsolatedWindows.Child&&!IsolatedWindows.Guest)SubscriptionEngines.Warmup(false);
+            if(!IsolatedWindows.Child&&!IsolatedWindows.Guest){SubscriptionEngines.Warmup(false);ChromeDevToolsBridge.Warmup(false);}
             ready=true;splash.UpdateStage("正在连接你的工作台…",72f);core.Navigate(pendingUrl);
         } catch(Exception problem) {
             if(!exiting && !IsDisposed && !closePending)ShowNotice(
@@ -2020,6 +2025,11 @@ sealed class DesktopShell : Form {
         try {
             var data=ShellPolicy.Message(e.Source,workspace.CoreWebView2.Source,e.WebMessageAsJson);
             string action=AssistantForm.S(data,"action");id=AssistantForm.S(data,"id");
+            if(action.StartsWith("chrome-devtools-",StringComparison.Ordinal)){
+                if(IsolatedWindows.Child||IsolatedWindows.Guest)throw new InvalidOperationException("请使用主电脑桌面端。");
+                var chromeResult=await ChromeDevToolsBridge.ExecuteAsync(action,data);
+                Reply(version,new{channel="xuti-desktop",id,ok=true,data=chromeResult});return;
+            }
             if(action.StartsWith("engine-",StringComparison.Ordinal)){
                 if(IsolatedWindows.Child||IsolatedWindows.Guest)throw new InvalidOperationException("请使用主电脑桌面端。");
                 string path=new Uri(e.Source).AbsolutePath;

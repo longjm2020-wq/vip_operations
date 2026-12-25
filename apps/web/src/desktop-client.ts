@@ -61,6 +61,7 @@ declare global {
       guideOverlay?: true;
       voiceHotkey?: true;
       mcpBridge?: true;
+      chromeDevTools?: true;
       titleBarUpdate?: true;
       fileSystemPermission?: true;
     }>;
@@ -1475,4 +1476,144 @@ export function subscribeDesktopCopilotVoiceTrigger(
   };
   bridge.addEventListener("message", listener);
   return () => bridge.removeEventListener("message", listener);
+}
+
+export type ChromeDevToolsMode = "standalone" | "autoconnect";
+
+export type ChromeDevToolsStatus = {
+  state: "idle" | "preparing" | "ready" | "error";
+  stage: string;
+  progress: number;
+  error: string;
+  ready: boolean;
+  mode: ChromeDevToolsMode;
+  mcpVersion: string;
+  nodeVersion: string;
+  chromeInstalled: boolean;
+  chromeVersion: string;
+  supportsAutoConnect: boolean;
+};
+
+export type ChromeDevToolsContentItem =
+  | { type: "text"; text: string }
+  | { type: "image"; mimeType: string; data: string };
+
+export type ChromeDevToolsCallResult = {
+  isError: boolean;
+  content: ChromeDevToolsContentItem[];
+  mode: ChromeDevToolsMode;
+};
+
+/** 当前是否运行在内置官方 chrome-devtools-mcp 自动免配置引擎的桌面端（v1.22.9+）。 */
+export function canUseChromeDevTools() {
+  return isDesktopClient() && window.xutiDesktop?.chromeDevTools === true;
+}
+
+function requireChromeDevToolsBridge() {
+  const bridge =
+    typeof window !== "undefined" ? window.chrome?.webview : undefined;
+  if (!canUseChromeDevTools() || !bridge) {
+    throw new Error("请更新至小序 Windows 桌面端 v1.22.9+ 后使用原版 Chrome 眼睛与手");
+  }
+  return bridge;
+}
+
+function isValidChromeStatus(v: unknown): v is ChromeDevToolsStatus {
+  return (
+    typeof v === "object" &&
+    v !== null &&
+    typeof (v as ChromeDevToolsStatus).state === "string" &&
+    typeof (v as ChromeDevToolsStatus).mode === "string"
+  );
+}
+
+/** 读取本机原版 Chrome 与 MCP 引擎自动配置状态。 */
+export function getChromeDevToolsStatus(signal?: AbortSignal) {
+  const bridge = requireChromeDevToolsBridge();
+  return requestDesktopBridge<ChromeDevToolsStatus>(
+    bridge,
+    { action: "chrome-devtools-status" },
+    {
+      timeout: 10000,
+      timeoutMessage: "读取原版 Chrome 状态超时",
+      failureMessage: "未能读取原版 Chrome 状态",
+      valid: isValidChromeStatus,
+    },
+    signal,
+  );
+}
+
+/** 触发重试自动下载并配置便携 Node.js 与 chrome-devtools-mcp。 */
+export function retryChromeDevToolsSetup(signal?: AbortSignal) {
+  const bridge = requireChromeDevToolsBridge();
+  return requestDesktopBridge<ChromeDevToolsStatus>(
+    bridge,
+    { action: "chrome-devtools-retry" },
+    {
+      timeout: 15000,
+      timeoutMessage: "发起原版 Chrome 自动配置超时",
+      failureMessage: "未能重试自动配置",
+      valid: isValidChromeStatus,
+    },
+    signal,
+  );
+}
+
+/** 切换原版 Chrome 运行模式（standalone 独立干净 / autoconnect 直连日常 Chrome）。 */
+export function setChromeDevToolsMode(
+  mode: ChromeDevToolsMode,
+  signal?: AbortSignal,
+) {
+  const bridge = requireChromeDevToolsBridge();
+  return requestDesktopBridge<ChromeDevToolsStatus>(
+    bridge,
+    { action: "chrome-devtools-mode", mode },
+    {
+      timeout: 15000,
+      timeoutMessage: "切换 Chrome 连接模式超时",
+      failureMessage: "切换 Chrome 连接模式失败",
+      valid: isValidChromeStatus,
+    },
+    signal,
+  );
+}
+
+/** 重置并断开当前持久化的原版 Chrome MCP 会话。 */
+export function resetChromeDevToolsSession(signal?: AbortSignal) {
+  const bridge = requireChromeDevToolsBridge();
+  return requestDesktopBridge<ChromeDevToolsStatus>(
+    bridge,
+    { action: "chrome-devtools-reset" },
+    {
+      timeout: 15000,
+      timeoutMessage: "重置原版 Chrome 会话超时",
+      failureMessage: "重置原版 Chrome 会话失败",
+      valid: isValidChromeStatus,
+    },
+    signal,
+  );
+}
+
+/** 调用桌面端白名单内的官方 chrome-devtools-mcp 工具。 */
+export function callChromeDevToolsTool(
+  tool: string,
+  args: Record<string, unknown> = {},
+  timeoutMs = 75000,
+  signal?: AbortSignal,
+) {
+  const bridge = requireChromeDevToolsBridge();
+  return requestDesktopBridge<ChromeDevToolsCallResult>(
+    bridge,
+    { action: "chrome-devtools-call", tool, args },
+    {
+      timeout: timeoutMs,
+      timeoutMessage: `原版 Chrome 执行 ${tool} 超时，请稍后重试`,
+      failureMessage: `原版 Chrome 执行 ${tool} 失败`,
+      valid: (v): v is ChromeDevToolsCallResult =>
+        typeof v === "object" &&
+        v !== null &&
+        Array.isArray((v as ChromeDevToolsCallResult).content),
+    },
+    signal,
+  );
 }

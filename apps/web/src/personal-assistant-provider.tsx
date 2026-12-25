@@ -215,6 +215,7 @@ import {
 } from "./browser-extension-client";
 import {
   canPickLocalFolder,
+  canUseChromeDevTools,
   desktopClientRequest,
   formatLocalAccelSummary,
   injectPickedLocalFolder,
@@ -248,6 +249,10 @@ import {
   parseEmbeddedBrowserTask,
   runEmbeddedBrowserTask,
 } from "./embedded-browser-agent";
+import {
+  parseChromeDevToolsTask,
+  runChromeDevToolsTask,
+} from "./chrome-devtools-agent";
 import {
   assistantWebsiteUrl,
   extractBrowsingTargetUrl,
@@ -538,6 +543,12 @@ export function PersonalAssistantProvider({
   >({});
   const [embeddedBrowserRunningNote, setEmbeddedBrowserRunningNote] =
     useState("");
+  const [chromePreviewShot, setChromePreviewShot] = useState<{
+    dataUrl: string;
+    caption: string;
+    url?: string;
+  } | null>(null);
+  const chromeSessionUsedRef = useRef(false);
   const backgroundRun = useRef<ReturnType<typeof browserRun> | null>(null);
   const [webPaused, setWebPaused] = useState(false);
   const [workMode, setWorkMode] = useState<WorkMode>("smart");
@@ -2763,6 +2774,119 @@ export function PersonalAssistantProvider({
     let suggested: Plan | undefined;
     let song: ReturnType<typeof musicPlayback>;
     let reviewedFiles=false;
+    // 原版 Chrome 眼睛与手（chrome-devtools-mcp）优先于复合任务规划与旧后台浏览
+    const earlyLiveEmbeddedState = getLatestEmbeddedBrowserState();
+    const earlySurfaceDecision =
+      docked &&
+      !protectedChat &&
+      draftOverride?.mode !== "chat" &&
+      workMode !== "assist" &&
+      !agent.attachments.length
+        ? resolveBrowserSurface({
+            instruction: value,
+            settings: activePluginSettings,
+            isDesktopApp: nativeDesktop,
+            extensionConnected: isBrowserExtensionDetected(),
+            detectedBrowserFamily: detectBrowserFamily(),
+            hasActiveEmbeddedTab: Boolean(
+              (earlyLiveEmbeddedState?.open && earlyLiveEmbeddedState.frameKey) ||
+                chromeSessionUsedRef.current,
+            ),
+            chromeDevToolsAvailable: canUseChromeDevTools(),
+          })
+        : undefined;
+    const chromeDevToolsTask =
+      docked &&
+      !protectedChat &&
+      draftOverride?.mode !== "chat" &&
+      workMode !== "assist" &&
+      !agent.attachments.length &&
+      earlySurfaceDecision?.surface !== "prefer_tool" &&
+      earlySurfaceDecision?.surface !== "unavailable"
+        ? parseChromeDevToolsTask(value, {
+            chromeAvailable: canUseChromeDevTools(),
+            hasActiveChromePage: chromeSessionUsedRef.current,
+            browserEnabled: activePluginSettings.browserEnabled,
+          })
+        : undefined;
+    if (chromeDevToolsTask) {
+      const userMsgId = crypto.randomUUID();
+      const assistantMsgId = crypto.randomUUID();
+      const nowIso = new Date().toISOString();
+      setSection("chat");
+      setOpen(true);
+      activeSend.current = requestId;
+      setSending(true);
+      setError("");
+      setText("");
+      voice.stop();
+      speech.stop();
+      setLocalEmbeddedMessages((prev) => [
+        ...prev,
+        {
+          id: userMsgId,
+          role: "user",
+          text: value,
+          createdAt: nowIso,
+        },
+      ]);
+      const startedAt = Date.now();
+      try {
+        const outcome = await runChromeDevToolsTask({
+          intent: chromeDevToolsTask,
+          onProgress: (progress) => {
+            setEmbeddedBrowserRunningNote(
+              `${progress.title}${progress.detail ? ` · ${progress.detail}` : ""}`,
+            );
+          },
+        });
+        chromeSessionUsedRef.current = true;
+        const durationMs = Math.max(200, Date.now() - startedAt);
+        setLocalEmbeddedMessages((prev) => [
+          ...prev,
+          {
+            id: assistantMsgId,
+            role: "assistant",
+            text: outcome.text,
+            createdAt: new Date().toISOString(),
+            ...(outcome.url
+              ? {
+                  webNavigation: {
+                    url: outcome.url,
+                    title: outcome.title || new URL(outcome.url).hostname,
+                  },
+                }
+              : {}),
+            ...(outcome.screenshots.length
+              ? { chromeScreenshots: outcome.screenshots }
+              : {}),
+            ...(outcome.diagnostics
+              ? { chromeDiagnostics: outcome.diagnostics }
+              : {}),
+            trace: {
+              summary:
+                outcome.status === "done"
+                  ? "已在原版 Chrome 完成检查与截图"
+                  : "已在原版 Chrome 暂停等待你处理",
+              durationMs,
+              steps: outcome.steps.map((stepText) => ({
+                title: stepText,
+                status: "done" as const,
+              })),
+            },
+          },
+        ]);
+      } catch (e) {
+        if (activeSend.current === requestId) {
+          setError(`原版 Chrome 执行失败：${(e as Error).message}`);
+        }
+      } finally {
+        setEmbeddedBrowserRunningNote("");
+        if (activeSend.current === requestId) activeSend.current = "";
+        setSending(false);
+      }
+      return;
+    }
     // 多步复合自然语言目标优先由通用任务执行引擎规划 DAG 并渲染统一任务进度卡
     if (
       docked &&
@@ -3128,6 +3252,7 @@ export function PersonalAssistantProvider({
             hasActiveEmbeddedTab: Boolean(
               liveEmbeddedState?.open && liveEmbeddedState.frameKey,
             ),
+            chromeDevToolsAvailable: canUseChromeDevTools(),
           })
         : undefined;
     if (
@@ -6159,6 +6284,73 @@ export function PersonalAssistantProvider({
                     />
                   )}
                   {item.role === "assistant" &&
+                    (item.chromeDiagnostics || item.chromeScreenshots?.length) && (
+                      <div className="assistant-chrome-report">
+                        {item.chromeDiagnostics && (
+                          <div className="assistant-chrome-badges">
+                            <span className="assistant-chrome-badge">
+                              原版 Chrome
+                              {item.chromeDiagnostics.chromeVersion
+                                ? ` ${item.chromeDiagnostics.chromeVersion.split(".")[0]}`
+                                : ""}
+                              {" · "}
+                              {item.chromeDiagnostics.mode === "autoconnect"
+                                ? "直连日常"
+                                : "独立托管"}
+                            </span>
+                            <span
+                              className={`assistant-chrome-badge ${item.chromeDiagnostics.consoleErrors > 0 ? "is-err" : item.chromeDiagnostics.consoleWarnings > 0 ? "is-warn" : "is-ok"}`}
+                            >
+                              控制台 {item.chromeDiagnostics.consoleErrors} 错误 /{" "}
+                              {item.chromeDiagnostics.consoleWarnings} 警告
+                            </span>
+                            <span
+                              className={`assistant-chrome-badge ${item.chromeDiagnostics.failedRequests > 0 ? "is-warn" : "is-ok"}`}
+                            >
+                              网络 {item.chromeDiagnostics.failedRequests}/
+                              {item.chromeDiagnostics.totalRequests} 异常
+                            </span>
+                            {typeof item.chromeDiagnostics.performanceScore ===
+                              "number" && (
+                              <span
+                                className={`assistant-chrome-badge ${item.chromeDiagnostics.performanceScore >= 80 ? "is-ok" : item.chromeDiagnostics.performanceScore >= 50 ? "is-warn" : "is-err"}`}
+                              >
+                                性能 {item.chromeDiagnostics.performanceScore} 分
+                              </span>
+                            )}
+                            {typeof item.chromeDiagnostics.lcpMs === "number" && (
+                              <span className="assistant-chrome-badge">
+                                首屏 LCP {(item.chromeDiagnostics.lcpMs / 1000).toFixed(1)}s
+                              </span>
+                            )}
+                          </div>
+                        )}
+                        {item.chromeScreenshots && item.chromeScreenshots.length > 0 && (
+                          <div className="assistant-chrome-shots">
+                            {item.chromeScreenshots.map((shot, idx) => (
+                              <div key={`${item.id}-shot-${idx}`} className="assistant-chrome-shot">
+                                <img
+                                  className="assistant-chrome-shot-img"
+                                  src={shot.dataUrl}
+                                  alt={shot.caption}
+                                  onClick={() => setChromePreviewShot(shot)}
+                                />
+                                <div className="assistant-chrome-shot-foot">
+                                  <span title={shot.caption}>{shot.caption}</span>
+                                  <a
+                                    href={shot.dataUrl}
+                                    download={`chrome-screenshot-${idx + 1}.jpg`}
+                                  >
+                                    保存
+                                  </a>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  {item.role === "assistant" &&
                     item.webNavigation &&
                     assistantWebsiteUrl(item.webNavigation.url) && (
                       <div className="assistant-tool-links">
@@ -6914,6 +7106,32 @@ export function PersonalAssistantProvider({
           onClose={() => setAssetPickerOpen(false)}
         />
       )}
+      <Modal
+        open={Boolean(chromePreviewShot)}
+        title={chromePreviewShot?.caption || "原版 Chrome 实拍截图"}
+        footer={
+          chromePreviewShot ? (
+            <Button
+              type="primary"
+              href={chromePreviewShot.dataUrl}
+              download="chrome-screenshot.jpg"
+            >
+              保存截图
+            </Button>
+          ) : null
+        }
+        width={960}
+        destroyOnHidden
+        onCancel={() => setChromePreviewShot(null)}
+      >
+        {chromePreviewShot && (
+          <img
+            src={chromePreviewShot.dataUrl}
+            alt={chromePreviewShot.caption}
+            style={{ width: "100%", borderRadius: 8, display: "block" }}
+          />
+        )}
+      </Modal>
       {canConfigureModelPicker && (
         <Modal
           open={pickerConfigOpen}

@@ -212,6 +212,7 @@ static class MachineSetup {
         Console.WriteLine("ChildSession: "+ChildEnabled()+"; HyperV: "+(vm==HyperVCheck.Installed));
         Console.WriteLine("Hyper-V: "+vm.Label+" / install offered: "+(vm.Features!=null));
         Console.WriteLine("Python ready: "+LocalPythonRunner.IsEnvReady);
+        Console.WriteLine(ChromeDevToolsBridge.EnvironmentSummary());
         return 0;
     }
     public static int SelfTest() {
