@@ -2000,7 +2000,7 @@ sealed class DesktopShell : Form {
             // No native object, token, filesystem or execution API is injected into any page.
             await core.AddScriptToExecuteOnDocumentCreatedAsync(@"(() => {
                 if (window !== window.top || location.origin !== 'https://vip-web-production.up.railway.app') return;
-                Object.defineProperty(window, 'xutiDesktop', {value: Object.freeze({version:'" + ShellPolicy.Version + @"',localBrowser:true,embeddedBrowser:true,embeddedBrowserChromeless:true,nativeUpdates:true,smoothUpdates:true,independentWork:true,smartApps:true,autoChild:" + (IsolatedWindows.Child||IsolatedWindows.Guest?"false":"true") + @",subscriptionEngines:true,subscriptionStreaming:true,subscriptionOptions:true,subscriptionQuota:true,subscriptionModels:true,subscriptionGlobal:true,antigravityVision:true,antigravitySearch:true,employeeAgents:true,localSessionHub:true,localMediaIndex:true,localDetailStudio:true,localFaceLock:true,localFolderPicker:true,competitorCollector:true,desktopCopilot:true,skydiveHud:true,guideOverlay:true,voiceHotkey:true,mcpBridge:true,chromeDevTools:true,titleBarUpdate:true,fileSystemPermission:true,trayResident:true}), writable:false});
+                Object.defineProperty(window, 'xutiDesktop', {value: Object.freeze({version:'" + ShellPolicy.Version + @"',localBrowser:true,embeddedBrowser:true,embeddedBrowserChromeless:true,nativeUpdates:true,smoothUpdates:true,independentWork:true,smartApps:true,autoChild:" + (IsolatedWindows.Child||IsolatedWindows.Guest?"false":"true") + @",subscriptionEngines:true,subscriptionStreaming:true,subscriptionOptions:true,subscriptionQuota:true,subscriptionModels:true,subscriptionGlobal:true,antigravityVision:true,antigravitySearch:true,localDesktopVision:true,mediaControls:true,skillCache:true,employeeAgents:true,localSessionHub:true,localMediaIndex:true,localDetailStudio:true,localFaceLock:true,localFolderPicker:true,competitorCollector:true,desktopCopilot:true,skydiveHud:true,guideOverlay:true,voiceHotkey:true,mcpBridge:true,chromeDevTools:true,titleBarUpdate:true,fileSystemPermission:true,trayResident:true}), writable:false});
                 let lastTheme;
                 const theme = () => {
                     const value=document.documentElement.dataset.theme;
@@ -2031,6 +2031,11 @@ sealed class DesktopShell : Form {
                 Reply(version,new{channel="xuti-desktop",id,ok=true,data=chromeResult});return;
             }
             if(action.StartsWith("engine-",StringComparison.Ordinal)){
+                if(action=="engine-local-route") {
+                    if(!IsolatedWindows.Child&&!IsolatedWindows.Guest) SubscriptionEngines.ApplyLocalRouteMessage(data);
+                    Reply(version,new{channel="xuti-desktop",id,ok=true,data=new{synced=true}});
+                    return;
+                }
                 if(IsolatedWindows.Child||IsolatedWindows.Guest)throw new InvalidOperationException("请使用主电脑桌面端。");
                 string path=new Uri(e.Source).AbsolutePath;
                 var cookies=await workspace.CoreWebView2.CookieManager.GetCookiesAsync(ShellPolicy.Origin+"/api/v1/my-workspace/assistant/subscriptions/owner");

@@ -62,6 +62,7 @@ const actionLabels: Record<StepReceipt["action"], string> = {
   wait: "等待",
   guide_highlight: "屏幕画圈引导",
   batch: "多步连续动作",
+  media_control: "系统媒体控制",
 };
 const resultLabels: Record<StepReceipt["result"], string> = {
   ok: "已执行",

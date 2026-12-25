@@ -38,6 +38,7 @@ function extractHttpError(error: unknown): { status: number; code?: string; mess
 describe("个人订阅诊断报错与 AiHubMix 硬隔离", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    trySubscriptionWithDiagnosticsMock.mockReset();
     rowsMock.mockResolvedValue([]);
     encryptionReadyMock.mockReturnValue(true);
   });
@@ -127,7 +128,7 @@ describe("个人订阅诊断报错与 AiHubMix 硬隔离", () => {
       return true;
     });
 
-    trySubscriptionWithDiagnosticsMock.mockResolvedValueOnce({
+    trySubscriptionWithDiagnosticsMock.mockResolvedValue({
       outcome: "empty",
       engine: "codex",
       answerLength: 0,

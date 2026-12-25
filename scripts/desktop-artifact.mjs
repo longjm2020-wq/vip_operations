@@ -19,6 +19,8 @@ export const extensionFiles = [
 export const sourceFiles = [
   "apps/desktop/XutiDesktop.cs",
   "apps/desktop/DesktopCopilotEngine.cs",
+  "apps/desktop/DesktopSkillCache.cs",
+  "apps/desktop/DesktopLocalPlanner.cs",
   "apps/desktop/SkydiveHud.cs",
   "apps/desktop/SubscriptionEngines.cs",
   "apps/desktop/SubscriptionSessions.cs",

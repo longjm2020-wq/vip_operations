@@ -52,9 +52,11 @@ import {
   markProviderQuotaExhausted,
 } from "../../apps/api/src/ai-quota-cooldown.js";
 import {
+  clearFastDirectVisionCache,
   collectAllChatCandidates,
   executeChatWithQuotaFallback,
   hasAnyReadyChatChannel,
+  hasReadyFastDirectVisionChannel,
 } from "../../apps/api/src/ai-quota-router.js";
 import { encryptSecret } from "../../apps/api/src/modules/analytics/secrets.js";
 
@@ -85,6 +87,7 @@ describe("全站 AI 额度自动路由 (ai-quota-router)", () => {
   beforeEach(async () => {
     vi.stubEnv("COMPASS_MAIL_KEY", "a".repeat(64));
     clearProviderQuotaCooldown();
+    clearFastDirectVisionCache();
     await fixture.db!.exec(`
       TRUNCATE compass_ai_settings, runware_settings, agentai_settings, agentai_model_verifications,
                bailian_chat_settings, ai_relay_stations RESTART IDENTITY
@@ -797,5 +800,96 @@ describe("全站 AI 额度自动路由 (ai-quota-router)", () => {
     expect(
       isProviderCoolingDown("relay:44444444-4444-4444-8444-444444444444"),
     ).toBe(false);
+  });
+
+  it("prioritizes verified non-AiHubMix fast direct vision channel, falls back to subscription, and never auto-routes AiHubMix", async () => {
+    const db = fixture.db!;
+    const owner = "77";
+    const client = randomUUID();
+    const poll = { op: "poll" as const, client, owner };
+    await exchange(owner, { ...poll, op: "start", engine: "codex" });
+
+    // 1. 仅存在 AiHubMix Flash 时绝不判定为快车道，且不调用 AiHubMix fetch
+    await db.query(
+      `INSERT INTO ai_relay_stations (id,name,base_url,enabled,api_key_encrypted,models_snapshot,probe_stats)
+       VALUES ('55555555-5555-4555-8555-555555555555','AiHubMix','https://aihubmix.com/v1',true,$1,$2::jsonb,$3::jsonb)`,
+      [
+        encryptSecret("hub-key"),
+        JSON.stringify([
+          { model: "gemini-2.5-flash", category: "chat", available: true, vision: true, structured: true },
+        ]),
+        JSON.stringify({ "gemini-2.5-flash": { verifiedAt: new Date().toISOString() } }),
+      ],
+    );
+    expect(await hasReadyFastDirectVisionChannel()).toBe(false);
+
+    // 2. 启用非 AiHubMix 已验证极速视觉中转后，优先直连快车道返回
+    clearFastDirectVisionCache();
+    await db.query(
+      `INSERT INTO ai_relay_stations (id,name,base_url,enabled,api_key_encrypted,models_snapshot,probe_stats)
+       VALUES ('66666666-6666-4666-8666-666666666666','FastRelay','https://fast.example.test/v1',true,$1,$2::jsonb,$3::jsonb)`,
+      [
+        encryptSecret("fast-key"),
+        JSON.stringify([
+          { model: "gemini-2.5-flash", category: "chat", available: true, vision: true, structured: true },
+        ]),
+        JSON.stringify({ "gemini-2.5-flash": { verifiedAt: new Date().toISOString() } }),
+      ],
+    );
+    expect(await hasReadyFastDirectVisionChannel()).toBe(true);
+    const fastFetch = vi.fn(async (url: string) => {
+      expect(String(url)).toContain("fast.example.test");
+      return Response.json({
+        model: "gemini-2.5-flash",
+        choices: [{ finish_reason: "stop", message: { content: '{"kind":"wait","description":"ok"}' } }],
+      });
+    });
+    vi.stubGlobal("fetch", fastFetch);
+
+    const fastRes = await runWithAiUser({ userId: owner }, () =>
+      executeChatWithQuotaFallback({
+        feature: "assistant_desktop",
+        needsVision: true,
+        preferFastDirectVision: true,
+        maxTokens: 200,
+        timeoutMs: 4000,
+        messages: [{ role: "user", content: "看屏" }],
+      }),
+    );
+    expect(fastRes.candidate.provider).toBe("relay");
+    expect(fastRes.candidate.modelId).toBe("gemini-2.5-flash");
+    expect(fastFetch).toHaveBeenCalledTimes(1);
+
+    // 3. 快车道失败时无缝回退个人订阅主通道
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("upstream error", { status: 503 })),
+    );
+    const fallbackPromise = runWithAiUser({ userId: owner }, () =>
+      executeChatWithQuotaFallback({
+        feature: "assistant_desktop",
+        needsVision: true,
+        preferFastDirectVision: true,
+        maxTokens: 200,
+        timeoutMs: 4000,
+        messages: [{ role: "user", content: "看屏回退" }],
+      }),
+    );
+    let claimedTaskId = "";
+    await vi.waitFor(async () => {
+      const polled = await exchange(owner, poll);
+      if ("task" in polled && polled.task) claimedTaskId = polled.task.id;
+      expect(claimedTaskId).not.toBe("");
+    });
+    await exchange(owner, {
+      ...poll,
+      op: "finish",
+      engine: "codex",
+      id: claimedTaskId,
+      answer: '{"kind":"wait","description":"from-sub"}',
+    });
+    const fallbackRes = await fallbackPromise;
+    expect(fallbackRes.candidate.provider).toBe("subscription");
+    await exchange(owner, { ...poll, op: "stop" });
   });
 });

@@ -201,6 +201,7 @@ export class AssistantDesktopController {
             copilotCapable: z.literal(true).optional(),
             somCapable: z.literal(true).optional(),
             guideOverlayCapable: z.literal(true).optional(),
+            mediaControls: z.literal(true).optional(),
             retainedTaskId: z.string().uuid().nullable().optional(),
           })
           .strict(),
@@ -230,6 +231,7 @@ export class AssistantDesktopController {
           copilotCapable: b.copilotCapable,
           somCapable: b.somCapable,
           guideOverlayCapable: b.guideOverlayCapable,
+          mediaControls: b.mediaControls,
           platform: b.platform,
           retainedTaskId: b.retainedTaskId,
         });

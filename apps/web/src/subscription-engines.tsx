@@ -658,6 +658,106 @@ export function useSubscriptionPriority(owner: string) {
     };
   }, [owner, mode, modelsSupported]);
 
+  // 将当前就绪且未冷却的本机订阅路由快照单向同步给同进程 DesktopShell（供桌面副驾 L2B 零中转闭环直接调用）
+  useEffect(() => {
+    const bridge = window.chrome?.webview;
+    if (!owner || !bridge || !window.xutiDesktop?.localDesktopVision) return;
+    const readySet = new Set<Engine>(
+      (snapshot?.runtimes ?? [])
+        .filter((r) => r.state === "就绪")
+        .map((r) => r.engine),
+    );
+    const nowMs = Date.now();
+    const isRouteAvailable = (a: Account, model: string) => {
+      if (!a.status || a.status === "已退出" || !readySet.has(a.engine)) {
+        return false;
+      }
+      const group = subscriptionQuotaGroupForModel(a.engine, model);
+      const until = cooldownMap.get(subscriptionCooldownKey(a.profile, group));
+      if (until && until > nowMs) return false;
+      const cachedQuota = quotaCache.get(modelCacheKey(owner, a.profile));
+      const remaining = effectiveRemainingPercent(
+        a.engine,
+        model,
+        cachedQuota?.limits,
+      );
+      return remaining !== 0;
+    };
+    const buildRoutes = () => {
+      if (mode === "off") return [];
+      const supportsModels = !!window.xutiDesktop?.subscriptionModels;
+      if (mode === "pinned" && account) {
+        const resolved = resolveSubscriptionChatParams({
+          engine: account.engine,
+          pref: readAccountPref(owner, account.profile),
+          taskEffort: "low",
+          supportsModels,
+          catalog: modelsCache.get(modelCacheKey(owner, account.profile)),
+        });
+        if (!isRouteAvailable(account, resolved.model)) return [];
+        return [
+          {
+            profile: account.profile,
+            engine: account.engine,
+            model: supportsModels ? resolved.model : "",
+            effort: resolved.effort || "low",
+          },
+        ];
+      }
+      const scored = (snapshot?.accounts ?? [])
+        .map((a) => {
+          const resolved = resolveSubscriptionChatParams({
+            engine: a.engine,
+            pref: readAccountPref(owner, a.profile),
+            taskEffort: "low",
+            supportsModels,
+            catalog: modelsCache.get(modelCacheKey(owner, a.profile)),
+          });
+          if (!isRouteAvailable(a, resolved.model)) return null;
+          const cachedQuota = quotaCache.get(modelCacheKey(owner, a.profile));
+          const remaining = effectiveRemainingPercent(
+            a.engine,
+            resolved.model,
+            cachedQuota?.limits,
+          );
+          return {
+            profile: a.profile,
+            engine: a.engine,
+            model: supportsModels ? resolved.model : "",
+            effort: resolved.effort || "low",
+            remaining: remaining ?? 50,
+          };
+        })
+        .filter((item): item is NonNullable<typeof item> => item !== null)
+        .sort((a, b) => {
+          // 桌面视觉直连优先原生单轮多模态 + 热进程复用的 Codex，同引擎内按剩余额度降序
+          if (a.engine !== b.engine) return a.engine === "codex" ? -1 : 1;
+          return b.remaining - a.remaining;
+        })
+        .slice(0, 8)
+        .map(({ profile, engine, model, effort }) => ({
+          profile,
+          engine,
+          model,
+          effort,
+        }));
+      return scored;
+    };
+    const routes = buildRoutes();
+    try {
+      bridge.postMessage({
+        channel: "xuti-desktop",
+        action: "engine-local-route",
+        id: crypto.randomUUID(),
+        owner,
+        enabled: routes.length > 0 ? "true" : "false",
+        routes: JSON.stringify(routes),
+      });
+    } catch {
+      /* 单向内存同步失败不影响主聊天与订阅租约 */
+    }
+  }, [owner, mode, account?.profile, snapshot, prefsTick, modelsTick]);
+
   // 注册本机在线租约并执行来自服务端的订阅推理任务
   useEffect(() => {
     if (!owner || (mode !== "auto" && mode !== "pinned")) return;

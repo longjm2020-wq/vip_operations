@@ -5,6 +5,7 @@ import {
 import {
   checkFeatureChatReady,
   executeChatWithQuotaFallback,
+  hasReadyFastDirectVisionChannel,
   matchesRoutedModel,
 } from "../../ai-quota-router.js";
 import { runWithAiUser, setCurrentAiUser } from "../../ai-user-context.js";
@@ -28,7 +29,12 @@ import {
   desktopLiveAskSchema,
   desktopLaunchableApps,
   desktopLaunchableAppLabels,
+  desktopMediaActionLabels,
+  desktopMediaControlIntent,
+  desktopMediaNativeActions,
   type DesktopLaunchableApp,
+  type DesktopMediaNativeAction,
+  type DesktopSomElement,
   desktopObservationSchema,
   desktopMissingAttachmentDirectory,
   desktopTaskSchema,
@@ -43,6 +49,7 @@ import {
 } from "../../../../../packages/contracts/src/assistant-desktop.js";
 import {
   assessDesktopActionGuard,
+  isAllowedSkillCacheAction,
   sanitizeSomElements,
   sanitizeUntrustedScreenText,
 } from "../../../../../packages/contracts/src/desktop-safety-gate.js";
@@ -88,6 +95,41 @@ import {
 } from "../../../../../packages/contracts/src/desktop-local-script.js";
 import { evaluatePluginHooks } from "../../../../../packages/contracts/src/assistant-plugins.js";
 import { readAssistantPluginSettings } from "./assistant-plugins.js";
+
+const MEDIA_NATIVE_ACTION_SET = new Set<string>(desktopMediaNativeActions);
+const mediaCapableDevices = new Map<string, number>();
+let mediaControlsColumnCache: { exists: boolean; checkedAt: number } | undefined;
+
+function isMediaNativeAction(action: unknown): action is DesktopMediaNativeAction {
+  return typeof action === "string" && MEDIA_NATIVE_ACTION_SET.has(action);
+}
+
+async function hasMediaControlsColumn(client: Pick<Tx, "$queryRawUnsafe">): Promise<boolean> {
+  const now = Date.now();
+  if (mediaControlsColumnCache && now - mediaControlsColumnCache.checkedAt < 60_000) {
+    return mediaControlsColumnCache.exists;
+  }
+  try {
+    const rowsRes = (await client.$queryRawUnsafe(
+      "SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='assistant_desktop_devices' AND column_name='media_controls') AS has_col",
+    )) as Row[];
+    const exists = Boolean(rowsRes[0]?.has_col);
+    mediaControlsColumnCache = { exists, checkedAt: now };
+    return exists;
+  } catch {
+    return false;
+  }
+}
+
+function isMediaDeviceCached(deviceId: string): boolean {
+  const expiresAt = mediaCapableDevices.get(deviceId);
+  if (!expiresAt) return false;
+  if (Date.now() > expiresAt) {
+    mediaCapableDevices.delete(deviceId);
+    return false;
+  }
+  return true;
+}
 
 function isFolderBatch(action: unknown) {
   return action === "create_desktop_entries" || action === "create_desktop_folders" || action === "create_folder_notes" || action === "create_folders_with_notes" || action === "copy_folder_attachment" || isAttachmentManifest(action);
@@ -429,6 +471,7 @@ const stepReceipt = z.object({
     "wait",
     "guide_highlight",
     "batch",
+    "media_control",
     "file_copy",
     "create_folders",
     "create_folders_and_notes",
@@ -536,6 +579,9 @@ export function desktopTaskView(row: Row): DesktopTask {
       : {}),
     ...(row.can_continue_typing ? { canContinueTyping: true } : {}),
     ...(row.native_action ? { nativeAction: row.native_action } : {}),
+    ...(row.model_ref && !isAutoModelRef(row.model_ref)
+      ? { explicitModel: true }
+      : {}),
     ...(folderSteps ? { folderSteps } : {}),
     ...(isAttachmentManifest(row.native_action) ? { folderAttachments: row.folder_attachments, folderCreation: row.folder_creation } : {}),
     ...(row.native_action === "copy_folder_attachment" ? { folderAttachment: row.folder_attachment, folderCreation: row.folder_creation } : {}),
@@ -1031,7 +1077,7 @@ export async function queueDesktopTask(
         c.actor.id,
       )
     : null;
-  const requestedAction = previousId
+  const requestedNotepad = previousId
     ? source?.application === "notepad" &&
       !b.localBrowser &&
       literalNotepadText(b.instruction)
@@ -1130,6 +1176,35 @@ export async function queueDesktopTask(
       "请在电脑操作中单独发送复制指令，写明源文件或源目录里的文件，以及已有目标目录。",
       400,
     );
+  const mediaCandidate =
+    !requestedNotepad &&
+    !mac &&
+    !previousId &&
+    !b.localBrowser &&
+    !attachment &&
+    !entries &&
+    !folderCompound &&
+    !folderPlan &&
+    !notes &&
+    !wecom &&
+    !winCopy
+      ? desktopMediaControlIntent(b.instruction)
+      : undefined;
+  const hasMediaCol = mediaCandidate ? await hasMediaControlsColumn(db) : false;
+  const mediaRow =
+    mediaCandidate && hasMediaCol
+      ? await one(
+          db,
+          "SELECT media_controls FROM assistant_desktop_devices WHERE id=$1::uuid AND user_id=$2::bigint",
+          b.deviceId,
+          c.actor.id,
+        )
+      : undefined;
+  const deviceSupportsMedia =
+    Boolean(mediaCandidate) &&
+    (Boolean(mediaRow?.media_controls) || isMediaDeviceCached(b.deviceId));
+  const requestedAction =
+    requestedNotepad ?? (deviceSupportsMedia ? mediaCandidate : undefined);
   const nativeAction = mac
     ? "copy_finder_files"
     : entries ? "create_desktop_entries" : attachment ? attachment.action : notes ? "create_folder_notes" : folderCompound ? "create_folders_with_notes" : folderPlan ? "create_desktop_folders" : capability?.use_native
@@ -1175,7 +1250,9 @@ export async function queueDesktopTask(
         existing.instruction !== b.instruction ||
         (!existing.file_copy_flow && wecom !== "open" &&
           (existing.native_action
-            ? existing.native_action !== "copy_finder_files" && !isFolderBatch(existing.native_action) &&
+            ? existing.native_action !== "copy_finder_files" &&
+              !isFolderBatch(existing.native_action) &&
+              !isMediaNativeAction(existing.native_action) &&
               b.model !== undefined &&
               existing.model_ref !== b.model
             : existing.model_ref !== savedModelRef)) ||
@@ -1296,7 +1373,7 @@ export async function queueDesktopTask(
     );
     const hasExecutionModeCol = Boolean(colCheck?.has_col);
     const stageText = entries ? desktopEntryGuidance.waiting :
-      manifest ? (attachment?.action === "create_folders_with_attachments" ? "等待本机在后台批量建目录、复制并核验全部附件" : "等待本机向已指定的目录复制并核验全部附件") : file ? "等待本机将本次附件复制到指定子文件夹并核验" : folderCompound ? "等待后台创建并核验子文件夹和同名文本文件" : notes ? "等待本机在已核验的子文件夹中创建同名文本文件" : folderPlan ? "等待本机在后台批量创建并核验文件夹" : wecom ? "等待本机定位企业微信窗口" : createsDesktopFolder
+      manifest ? (attachment?.action === "create_folders_with_attachments" ? "等待本机在后台批量建目录、复制并核验全部附件" : "等待本机向已指定的目录复制并核验全部附件") : file ? "等待本机将本次附件复制到指定子文件夹并核验" : folderCompound ? "等待后台创建并核验子文件夹和同名文本文件" : notes ? "等待本机在已核验的子文件夹中创建同名文本文件" : folderPlan ? "等待本机在后台批量创建并核验文件夹" : isMediaNativeAction(nativeAction) ? `等待本机执行：${desktopMediaActionLabels[nativeAction]}` : wecom ? "等待本机定位企业微信窗口" : createsDesktopFolder
         ? "等待本机在桌面新建文件夹并复制指定内容"
         : previous
           ? "等待本机核对上次操作的窗口"
@@ -1456,6 +1533,109 @@ async function controlNotepad(
       409,
     );
   return desktopTaskView(result!);
+}
+
+const mediaControlSchema = z.discriminatedUnion("action", [
+  z
+    .object({
+      action: z.literal("start_media"),
+      authorizationId: z.string().uuid(),
+      attemptId: z.string().uuid(),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal("complete_media"),
+      authorizationId: z.string().uuid(),
+      attemptId: z.string().uuid(),
+    })
+    .strict(),
+]);
+
+/** L0 系统级零识屏媒体控制状态推进（仅允许已配对授权且声明了 mediaControls 的设备确认）。 */
+async function controlMediaNative(
+  c: Context,
+  taskId: string,
+  input: unknown,
+  deviceId?: string,
+) {
+  if (!deviceId) fail("FORBIDDEN", "此操作需要本机桌面端确认", 403);
+  const b = parse(mediaControlSchema, input);
+  const start = b.action === "start_media";
+  return db.$transaction(async (tx) => {
+    const task = await one(
+      tx,
+      `SELECT t.*, t.delivered_at > now() - interval '30 seconds' AS delivered
+       FROM assistant_desktop_tasks t
+       JOIN assistant_desktop_devices d ON d.id = t.device_id
+       WHERE t.id=$1::uuid AND t.device_id=$2::uuid AND t.user_id=$3::bigint
+         AND d.user_id=t.user_id AND d.token_hash IS NOT NULL AND d.revoked_at IS NULL AND d.expires_at>now()
+         AND d.native_actions AND d.engine_seen_at>now()-interval '20 seconds'
+         AND t.authorization_id=$4::uuid AND d.authorization_id=$4::uuid
+         AND NOT t.browser_only AND t.native_action = ANY($5::text[])
+       FOR UPDATE OF t`,
+      taskId,
+      deviceId,
+      c.actor.id,
+      b.authorizationId,
+      [...desktopMediaNativeActions],
+    );
+    if (!task)
+      fail(
+        "NATIVE_TASK_CHANGED",
+        "媒体控制任务或设备授权已变化，请核对后继续",
+        409,
+      );
+    const label = isMediaNativeAction(task.native_action)
+      ? desktopMediaActionLabels[task.native_action]
+      : "系统媒体控制";
+    if (!start && task.status === "DONE" && task.last_ack === b.attemptId) {
+      return desktopTaskView(task);
+    }
+    if (
+      start
+        ? task.status !== "WAITING" || !task.delivered
+        : task.status !== "RUNNING" || task.planning_id !== b.attemptId
+    ) {
+      fail(
+        "NATIVE_TASK_CHANGED",
+        "任务状态、本机接单或授权已变化，请核对后继续",
+        409,
+      );
+    }
+    if (start) {
+      const started = await one(
+        tx,
+        `UPDATE assistant_desktop_tasks
+         SET status='RUNNING', stage=$2, started_at=now(), planning_id=$3::uuid, updated_at=now()
+         WHERE id=$1::uuid RETURNING *`,
+        taskId,
+        `正在本机执行：${label}`,
+        b.attemptId,
+      );
+      return desktopTaskView(started!);
+    }
+    const previousTotal = desktopStepReceipts(task).confirmedSteps;
+    const stage = `已在本机执行：${label}`;
+    const receipt = {
+      step: task.step + 1,
+      action: "media_control",
+      result: "ok",
+      description: stage,
+      ...(previousTotal !== undefined ? { confirmedTotal: previousTotal + 1 } : {}),
+    };
+    const finished = await one(
+      tx,
+      `UPDATE assistant_desktop_tasks
+       SET status='DONE', stage=$2, step=step+1, history=$3::jsonb, last_ack=$4::uuid, planning_id=NULL, updated_at=now()
+       WHERE id=$1::uuid RETURNING *`,
+      taskId,
+      stage,
+      JSON.stringify([...(Array.isArray(task.history) ? task.history : []), receipt].slice(-12)),
+      b.attemptId,
+    );
+    return desktopTaskView(finished!);
+  });
 }
 
 const wecomClaim = z.object({ authorizationId: z.string().uuid(), attemptId: z.string().uuid() });
@@ -1704,6 +1884,13 @@ export async function desktopControl(
     (input.action === "start_native" || input.action === "complete_native")
   )
     return controlNotepad(c, taskId, input, deviceId);
+  if (
+    input &&
+    typeof input === "object" &&
+    "action" in input &&
+    (input.action === "start_media" || input.action === "complete_media")
+  )
+    return controlMediaNative(c, taskId, input, deviceId);
   const b = parse(
     z
       .object({
@@ -2204,6 +2391,7 @@ export async function pollDesktop(
     copilotCapable?: boolean;
     somCapable?: boolean;
     guideOverlayCapable?: boolean;
+    mediaControls?: boolean;
     retainedTaskId?: string | null;
     statusOnly?: boolean;
   } = {},
@@ -2248,6 +2436,10 @@ export async function pollDesktop(
       !!options.desktopExplorer ||
       !!options.wecomApp ||
       !!options.fileCopyShortcuts);
+  const fastDirectVision =
+    !options.statusOnly && options.mediaControls
+      ? await hasReadyFastDirectVisionChannel().catch(() => false)
+      : false;
   return db.$transaction(async (tx) => {
     const d = await one(
       tx,
@@ -2313,14 +2505,26 @@ export async function pollDesktop(
         );
       }
     }
+    if (options.mediaControls) {
+      mediaCapableDevices.set(deviceId, Date.now() + 60_000);
+      if (await hasMediaControlsColumn(tx)) {
+        await tx.$executeRawUnsafe(
+          "UPDATE assistant_desktop_devices SET media_controls = true WHERE id = $1::uuid",
+          deviceId,
+        );
+      }
+    }
     const localScriptPoll = options.localPythonWorker
       ? await pollLocalScriptForDevice(tx, c.actor.id, deviceId, {
           localPythonEnv: options.localPythonEnv,
           localFolderPicker: options.localFolderPicker,
         })
       : null;
-    const withLocalScript = <T extends Record<string, unknown>>(payload: T) =>
-      localScriptPoll ? { ...payload, ...localScriptPoll } : payload;
+    const withLocalScript = <T extends Record<string, unknown>>(payload: T) => ({
+      ...payload,
+      ...(fastDirectVision ? { fastDirectVision: true } : {}),
+      ...(localScriptPoll ?? {}),
+    });
     await expireWaiting(tx, c.actor.id, deviceId);
     let row = await one(
       tx,
@@ -2333,6 +2537,7 @@ export async function pollDesktop(
        AND (native_action IS DISTINCT FROM 'create_folders_with_notes' OR $13::boolean)
        AND (native_action IS DISTINCT FROM 'copy_folder_attachment' OR $14::boolean)
        AND (native_action IS NULL OR native_action NOT IN ('copy_folder_attachments','create_folders_with_attachments') OR $15::boolean)
+       AND (native_action IS NULL OR native_action <> ALL($17::text[]) OR $18::boolean)
        AND (NOT file_copy_flow OR $8::boolean) AND (NOT creates_desktop_folder OR $9::boolean) AND (NOT background_copy OR $10::boolean) AND (previous_task_id IS NULL OR $6::boolean) ORDER BY created_at LIMIT 1`,
       deviceId,
       c.actor.id,
@@ -2350,6 +2555,8 @@ export async function pollDesktop(
       !!options.folderAttachment,
       !!options.folderAttachments,
       !!options.desktopEntries,
+      [...desktopMediaNativeActions],
+      !!options.mediaControls,
     );
     const legacyMode = row && legacyFolderBatch(row);
     if (row && ["WAITING", "RUNNING"].includes(row.status) && (legacyMode === "entries" || legacyMode === "compound" || legacyMode === "attachment")) {
@@ -3139,6 +3346,7 @@ async function saveDesktopPlan(
   targetWindow?: { id: string; title: string; application: string },
   wecomInput?: "search" | "draft",
   copilotPatch?: DesktopCopilotSummary,
+  options?: { prePermit?: boolean },
 ) {
   const status =
     action.kind === "done"
@@ -3151,7 +3359,7 @@ async function saveDesktopPlan(
       ? {
           id: randomUUID(),
           requestId,
-          permitIssued: false,
+          permitIssued: Boolean(options?.prePermit),
           action,
           ...(wecomInput ? {wecomInput} : {}),
           ...(targetWindow ? { targetWindow } : {}),
@@ -3398,6 +3606,10 @@ async function planDesktopWithUserContext(
       }, target);
     }
     if (old.file_copy_flow) {
+      if ("localProposal" in b) {
+        fail("FORBIDDEN", "当前受限流程不支持本机直连动作提案", 403);
+      }
+      const fileShortcut = "fileShortcut" in b ? b.fileShortcut : undefined;
       const windows = b.windows;
       if (
         windows?.length !== 2 ||
@@ -3410,13 +3622,13 @@ async function planDesktopWithUserContext(
         );
       let action: DesktopAction;
       let target: (typeof windows)[number] | undefined;
-      if (!old.file_copy_phase && b.fileShortcut === "copy")
+      if (!old.file_copy_phase && fileShortcut === "copy")
         action = {
           kind: "key",
           key: "COPY",
           description: "复制已选中的源文件",
         };
-      else if (old.file_copy_phase === "copied" && !b.fileShortcut) {
+      else if (old.file_copy_phase === "copied" && !fileShortcut) {
         target = windows.find((w) => w.id !== b.windowId)!;
         action = {
           kind: "switch_window",
@@ -3425,7 +3637,7 @@ async function planDesktopWithUserContext(
         };
       } else if (
         old.file_copy_phase === "at_target" &&
-        b.fileShortcut === "paste"
+        fileShortcut === "paste"
       )
         action = {
           kind: "key",
@@ -3446,6 +3658,228 @@ async function planDesktopWithUserContext(
         b.requestId,
         action,
         target,
+      );
+    }
+    const finalizePlannedAction = async (
+      rawDecoded: unknown,
+      executionMode: DesktopExecutionMode,
+      safeSomElements: DesktopSomElement[],
+      copilotPatch: DesktopCopilotSummary,
+      allowPrePermit: boolean,
+      wecomInput?: "search" | "draft",
+    ) => {
+      const parsedAction = parse(desktopActionSchema, rawDecoded);
+      const guarded = assessDesktopActionGuard(
+        parsedAction,
+        executionMode,
+        safeSomElements,
+      );
+      const action = parse(desktopActionSchema, guarded.action);
+      if (wecom && action.kind === "done" && wecomMessageIntent(old.instruction) === "send") {
+        return await saveDesktopPlan(c, deviceId, id, lease!, b.requestId, { kind: "handoff", description: "请在企业微信核对联系人和消息内容后亲自发送。" }, undefined, undefined, copilotPatch);
+      }
+      if (
+        wecom &&
+        ((old.wecom_draft_entered && action.kind !== "done" && action.kind !== "handoff") ||
+          (action.kind === "key" && !["ESC", "LEFT", "RIGHT", "UP", "DOWN", "HOME", "END", "PAGEUP", "PAGEDOWN"].includes(action.key)) ||
+          (action.kind === "click" && action.button !== "left") ||
+          (action.kind === "click_element" && action.button !== "left") ||
+          action.kind === "batch" ||
+          (action.kind === "type" && /[\p{Cc}\u2028\u2029]/u.test(action.text)))
+      ) {
+        return await saveDesktopPlan(c, deviceId, id, lease!, b.requestId, { kind: "handoff", description: "请在企业微信核对当前会话并亲自完成这一步。" }, undefined, undefined, copilotPatch);
+      }
+      action.description = assistantPublicText(action.description);
+      if (
+        action.kind === "key" &&
+        (action.key === "COPY" || action.key === "PASTE")
+      )
+        fail("FORBIDDEN", "文件快捷键必须由本机核验来源和目标", 403);
+      if (
+        action.kind === "key" &&
+        action.key === "CTRL_SHIFT_N" &&
+        explorerIntent !== "folder"
+      )
+        fail(
+          "FORBIDDEN",
+          "新建文件夹快捷键仅用于已核验桌面目录的资源管理器任务",
+          403,
+        );
+      const targetWindow =
+        action.kind === "switch_window"
+          ? b.windows?.find(
+              (w) => w.id === action.windowId && w.id !== b.windowId,
+            )
+          : undefined;
+      if (action.kind === "switch_window" && (!canSwitchWindow || !targetWindow))
+        fail("FORBIDDEN", "模型请求切换到未授权或未知的窗口，任务已暂停", 403);
+      if (
+        action.kind === "launch_app" &&
+        (!canSwitchWindow || old.browser_only || wecom)
+      )
+        fail("FORBIDDEN", "当前任务范围不允许自动启动外部应用", 403);
+      if (
+        old.browser_only &&
+        ((action.kind === "click" && action.button !== "left") ||
+          (action.kind === "click_element" && action.button !== "left") ||
+          (action.kind === "key" && action.key.startsWith("CTRL_")))
+      )
+        fail("FORBIDDEN", "本地浏览器任务只能在网页内容区单击、滚动或输入", 403);
+      // 针对即将执行的真实本机操作步骤执行生命周期敏感动作钩子（含 batch 子步骤逐项核验）
+      const hookCandidates = action.kind === "batch" ? action.steps : [action];
+      for (const candidate of hookCandidates) {
+        if (
+          candidate.kind === "click" ||
+          candidate.kind === "click_element" ||
+          candidate.kind === "type" ||
+          candidate.kind === "type_element" ||
+          candidate.kind === "key" ||
+          candidate.kind === "scroll" ||
+          candidate.kind === "switch_window" ||
+          candidate.kind === "launch_app"
+        ) {
+          const actionHook = evaluatePluginHooks(pluginSettings, {
+            plugin: "computer_use",
+            event: "before_action",
+            application:
+              candidate.kind === "launch_app"
+                ? candidate.app
+                : candidate.kind === "switch_window" && targetWindow
+                  ? targetWindow.application
+                  : isDesktopSurface
+                    ? undefined
+                    : b.application,
+            actionSummary: candidate.description,
+            targetText:
+              candidate.kind === "type" || candidate.kind === "type_element"
+                ? candidate.text
+                : undefined,
+          });
+          if (
+            actionHook.decision === "block" ||
+            actionHook.decision === "require_confirmation"
+          ) {
+            return await saveDesktopPlan(
+              c,
+              deviceId,
+              id,
+              lease!,
+              b.requestId,
+              {
+                kind: "handoff",
+                description:
+                  actionHook.reason ||
+                  "生命周期安全钩子检测到敏感步骤或未授权应用，请亲自确认后继续。",
+              },
+              undefined,
+              undefined,
+              copilotPatch,
+            );
+          }
+        }
+      }
+      const canPrePermit =
+        allowPrePermit &&
+        !old.file_copy_flow &&
+        !old.browser_only &&
+        !wecom &&
+        action.kind !== "done" &&
+        action.kind !== "handoff" &&
+        !(
+          action.kind === "key" &&
+          (action.key === "COPY" ||
+            action.key === "PASTE" ||
+            action.key === "CTRL_SHIFT_N")
+        );
+      return await saveDesktopPlan(
+        c,
+        deviceId,
+        id,
+        lease!,
+        b.requestId,
+        action,
+        targetWindow,
+        wecomInput,
+        copilotPatch,
+        { prePermit: canPrePermit },
+      );
+    };
+    if ("localProposal" in b) {
+      if (old.file_copy_flow || old.browser_only || wecom || desktopExplorer) {
+        fail("FORBIDDEN", "当前受限流程不支持本机直连动作提案", 403);
+      }
+      const executionMode: DesktopExecutionMode =
+        typeof old.execution_mode === "string" &&
+        (desktopExecutionModes as readonly string[]).includes(old.execution_mode)
+          ? (old.execution_mode as DesktopExecutionMode)
+          : "drive";
+      const safeWindow = sanitizeUntrustedScreenText(b.window, 200);
+      const safeSom = sanitizeSomElements(
+        Array.isArray(b.somElements) ? b.somElements : [],
+      );
+      const injectionBlockedThisRound =
+        Number(safeWindow.flagged) + safeSom.flaggedCount;
+      const prevBlockedCount = Number(
+        old.copilot_summary?.injectionBlockedCount || 0,
+      );
+      if (
+        b.proposalSource === "local_skill_cache" &&
+        !isAllowedSkillCacheAction(b.proposedAction)
+      ) {
+        return await saveDesktopPlan(
+          c,
+          deviceId,
+          id,
+          lease,
+          b.requestId,
+          {
+            kind: "handoff",
+            description: "本机技能缓存提案不符合安全规则，已交回人工或视觉模型核对。",
+          },
+          undefined,
+          undefined,
+          {
+            somElementCount: safeSom.elements.length,
+            modeNote: "本机技能缓存校验未通过",
+          },
+        );
+      }
+      const engineLabel =
+        b.localEngine === "codex"
+          ? "Codex"
+          : b.localEngine === "antigravity"
+            ? "Antigravity"
+            : "本机订阅";
+      const copilotPatch: DesktopCopilotSummary = {
+        somElementCount: safeSom.elements.length,
+        ...(injectionBlockedThisRound > 0 || prevBlockedCount > 0
+          ? {
+              injectionBlockedCount: prevBlockedCount + injectionBlockedThisRound,
+            }
+          : {}),
+        modeNote:
+          b.proposalSource === "local_skill_cache"
+            ? "本机技能缓存加速"
+            : `本机直连闭环 · ${engineLabel}`,
+      };
+      console.info(
+        JSON.stringify({
+          event: "desktop_local_proposal_accepted",
+          requestId: c.requestId,
+          taskId: id,
+          source: b.proposalSource,
+          ...(b.localEngine ? { engine: b.localEngine } : {}),
+          ...(b.localModel ? { model: b.localModel } : {}),
+          ...(b.localUsage ? { usage: b.localUsage } : {}),
+          actionKind: b.proposedAction.kind,
+        }),
+      );
+      return await finalizePlannedAction(
+        b.proposedAction,
+        executionMode,
+        safeSom.elements,
+        copilotPatch,
+        true,
       );
     }
     if (!("image" in b))
@@ -3572,6 +4006,8 @@ async function planDesktopWithUserContext(
       feature: "assistant_desktop",
       preferredModel: model,
       needsVision: true,
+      preferFastDirectVision:
+        stepPlan.tier === "simple" && !model.explicitManualSelection,
       preferCostEffective: stepPlan.tier !== "complex",
       reasoningEffort: stepPlan.reasoningEffort,
       maxTokens: stepPlan.maxTokens,
@@ -3671,114 +4107,13 @@ ${modePrompt}
       wecomInput = parse(z.enum(["search","draft"]), decoded.wecomInput);
       delete decoded.wecomInput;
     }
-    const parsedAction = parse(desktopActionSchema, decoded);
-    const guarded = assessDesktopActionGuard(
-      parsedAction,
+    return await finalizePlannedAction(
+      decoded,
       executionMode,
       safeSom.elements,
-    );
-    const action = parse(desktopActionSchema, guarded.action);
-    if (wecom && action.kind === "done" && wecomMessageIntent(old.instruction) === "send") {
-      return await saveDesktopPlan(c, deviceId, id, lease, b.requestId, {kind:"handoff", description:"请在企业微信核对联系人和消息内容后亲自发送。"}, undefined, undefined, copilotPatch);
-    }
-    if (wecom && ((old.wecom_draft_entered && action.kind !== "done" && action.kind !== "handoff") ||
-        (action.kind === "key" && !["ESC","LEFT","RIGHT","UP","DOWN","HOME","END","PAGEUP","PAGEDOWN"].includes(action.key)) ||
-        (action.kind === "click" && action.button !== "left") ||
-        (action.kind === "click_element" && action.button !== "left") ||
-        (action.kind === "batch") ||
-        (action.kind === "type" && /[\p{Cc}\u2028\u2029]/u.test(action.text)))) {
-      return await saveDesktopPlan(c, deviceId, id, lease, b.requestId, {kind:"handoff", description:"请在企业微信核对当前会话并亲自完成这一步。"}, undefined, undefined, copilotPatch);
-    }
-    action.description = assistantPublicText(action.description);
-    if (
-      action.kind === "key" &&
-      (action.key === "COPY" || action.key === "PASTE")
-    )
-      fail("FORBIDDEN", "文件快捷键必须由本机核验来源和目标", 403);
-    if (
-      action.kind === "key" &&
-      action.key === "CTRL_SHIFT_N" &&
-      explorerIntent !== "folder"
-    )
-      fail(
-        "FORBIDDEN",
-        "新建文件夹快捷键仅用于已核验桌面目录的资源管理器任务",
-        403,
-      );
-    const targetWindow =
-      action.kind === "switch_window"
-        ? b.windows?.find(
-            (w) => w.id === action.windowId && w.id !== b.windowId,
-          )
-        : undefined;
-    if (action.kind === "switch_window" && (!canSwitchWindow || !targetWindow))
-      fail("FORBIDDEN", "模型请求切换到未授权或未知的窗口，任务已暂停", 403);
-    if (
-      action.kind === "launch_app" &&
-      (!canSwitchWindow || old.browser_only || wecom)
-    )
-      fail("FORBIDDEN", "当前任务范围不允许自动启动外部应用", 403);
-    if (
-      old.browser_only &&
-      ((action.kind === "click" && action.button !== "left") ||
-        (action.kind === "click_element" && action.button !== "left") ||
-        (action.kind === "key" && action.key.startsWith("CTRL_")))
-    )
-      fail("FORBIDDEN", "本地浏览器任务只能在网页内容区单击、滚动或输入", 403);
-    // 针对模型即将执行的真实本机操作步骤执行生命周期敏感动作钩子（含 batch 子步骤逐项核验）
-    const hookCandidates =
-      action.kind === "batch" ? action.steps : [action];
-    for (const candidate of hookCandidates) {
-      if (
-        candidate.kind === "click" ||
-        candidate.kind === "click_element" ||
-        candidate.kind === "type" ||
-        candidate.kind === "type_element" ||
-        candidate.kind === "key" ||
-        candidate.kind === "scroll" ||
-        candidate.kind === "switch_window" ||
-        candidate.kind === "launch_app"
-      ) {
-        const actionHook = evaluatePluginHooks(pluginSettings, {
-          plugin: "computer_use",
-          event: "before_action",
-          application:
-            candidate.kind === "launch_app"
-              ? candidate.app
-              : candidate.kind === "switch_window" && targetWindow
-                ? targetWindow.application
-                : isDesktopSurface
-                  ? undefined
-                  : b.application,
-          actionSummary: candidate.description,
-          targetText:
-            candidate.kind === "type" || candidate.kind === "type_element"
-              ? candidate.text
-              : undefined,
-        });
-        if (
-          actionHook.decision === "block" ||
-          actionHook.decision === "require_confirmation"
-        ) {
-          return await saveDesktopPlan(c, deviceId, id, lease, b.requestId, {
-            kind: "handoff",
-            description:
-              actionHook.reason ||
-              "生命周期安全钩子检测到敏感步骤或未授权应用，请亲自确认后继续。",
-          }, undefined, undefined, copilotPatch);
-        }
-      }
-    }
-    return await saveDesktopPlan(
-      c,
-      deviceId,
-      id,
-      lease,
-      b.requestId,
-      action,
-      targetWindow,
-      wecomInput,
       copilotPatch,
+      Boolean("fastPermit" in b && b.fastPermit),
+      wecomInput,
     );
   } catch (e) {
     const errBody =
@@ -3893,6 +4228,7 @@ export async function liveAskDesktop(
       const routed = await executeChatWithQuotaFallback({
         feature: "assistant_desktop",
         needsVision: true,
+        preferFastDirectVision: true,
         preferCostEffective: true,
         reasoningEffort: "low",
         maxTokens: 420,

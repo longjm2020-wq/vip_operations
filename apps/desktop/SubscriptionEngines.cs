@@ -183,6 +183,7 @@ static partial class SubscriptionEngines {
     }
     static string State(string engine){lock(Sync){string s;return states.TryGetValue(engine,out s)?s:"待检查";}}
     public static void StopAll(){
+        ClearLocalRouteSnapshot();
         lock(Sync){
             foreach(var job in jobs.Values)job.Cancel();
             foreach(var job in agents.Values)job.Stop.Cancel();
@@ -191,6 +192,137 @@ static partial class SubscriptionEngines {
             foreach(var session in idle.Values)session.Dispose();
             idle.Clear();
         }
+    }
+
+    public sealed class LocalRouteEntry {
+        public string Profile;
+        public string Engine;
+        public string Model;
+        public string Effort;
+    }
+    public sealed class LocalVisionResult {
+        public bool Ok;
+        public string Text;
+        public string Engine;
+        public string Model;
+        public int? InputTokens;
+        public int? OutputTokens;
+        public int? TotalTokens;
+        public int? CachedTokens;
+    }
+    static string localRouteOwner="";
+    static bool localRouteEnabled;
+    static List<LocalRouteEntry> localRouteEntries=new List<LocalRouteEntry>();
+
+    /// <summary>清空本机直连视觉路由快照（登出或停止时调用，严防跨账号串号）。</summary>
+    public static void ClearLocalRouteSnapshot() {
+        lock(Sync) {
+            localRouteOwner="";
+            localRouteEnabled=false;
+            localRouteEntries=new List<LocalRouteEntry>();
+        }
+    }
+    /// <summary>解析并校验来自同进程 WebView2 推送的本机订阅直连视觉路由快照。</summary>
+    public static void ApplyLocalRouteMessage(Dictionary<string,object> d) {
+        string owner=S(d,"owner");
+        OwnerRoot(owner);
+        bool enabled=S(d,"enabled")=="true";
+        string rawRoutes=S(d,"routes");
+        var parsed=new List<LocalRouteEntry>();
+        if(enabled && !String.IsNullOrEmpty(rawRoutes)) {
+            var arr=Json().DeserializeObject(rawRoutes) as object[];
+            if(arr==null || arr.Length>16)throw Error("本机路由参数无效。");
+            for(int i=0;i<arr.Length;i++) {
+                var item=arr[i] as Dictionary<string,object>;
+                if(item==null)continue;
+                string profile=S(item,"profile"), engine=S(item,"engine"), model=S(item,"model"), effort=S(item,"effort");
+                if(!Identifier(profile)||!Engines.Contains(engine))continue;
+                if(model!=""&&!ValidModelId(model))continue;
+                if(String.IsNullOrEmpty(effort)||!AllowedEfforts.Contains(effort))effort="low";
+                parsed.Add(new LocalRouteEntry{Profile=profile,Engine=engine,Model=model,Effort=effort});
+            }
+        }
+        lock(Sync) {
+            localRouteOwner=owner;
+            localRouteEnabled=enabled && parsed.Count>0;
+            localRouteEntries=parsed;
+        }
+    }
+    /// <summary>判断当前进程内是否存在已就绪的本机订阅直连视觉路由。</summary>
+    public static bool HasReadyLocalVisionRoute() {
+        if(IsolatedWindows.Child||IsolatedWindows.Guest)return false;
+        lock(Sync) {
+            return localRouteEnabled && localRouteOwner.Length>0 && localRouteEntries.Count>0;
+        }
+    }
+    /// <summary>在同进程内存中直接调用本机空闲热引擎完成单轮识屏规划，绝不抢占正在进行的主聊天槽位。</summary>
+    public static async Task<LocalVisionResult> TryRunLocalDesktopVisionAsync(string prompt,string question,string base64Jpeg,CancellationToken ct) {
+        if(IsolatedWindows.Child||IsolatedWindows.Guest)return null;
+        if(String.IsNullOrEmpty(prompt)||String.IsNullOrEmpty(base64Jpeg)||!ValidImage(base64Jpeg,true))return null;
+        string owner;
+        List<LocalRouteEntry> candidates;
+        lock(Sync) {
+            if(!localRouteEnabled||localRouteOwner.Length==0||localRouteEntries.Count==0)return null;
+            owner=localRouteOwner;
+            candidates=new List<LocalRouteEntry>(localRouteEntries);
+        }
+        string ownerDir;
+        try { ownerDir=OwnerRoot(owner); } catch { return null; }
+        int tried=0;
+        for(int i=0;i<candidates.Count && tried<2;i++) {
+            if(ct.IsCancellationRequested)return null;
+            var route=candidates[i];
+            if(!Pinned(route.Engine))continue;
+            string home=Path.Combine(ownerDir,route.Profile);
+            if(!File.Exists(Path.Combine(home,"bound")))continue;
+            var localCts=CancellationTokenSource.CreateLinkedTokenSource(ct);
+            localCts.CancelAfter(TimeSpan.FromSeconds(38));
+            bool reserved=false;
+            lock(Sync) {
+                // 主聊天或员工任务正在使用该账号时直接跳过，绝不阻塞或打断主对话
+                if(!jobs.ContainsKey(home) && !HasAgents(home)) {
+                    jobs.Add(home,localCts);
+                    reserved=true;
+                }
+            }
+            if(!reserved) { localCts.Dispose(); continue; }
+            tried++;
+            try {
+                var req=new Dictionary<string,object> {
+                    {"prompt",prompt},
+                    {"previous",""},
+                    {"question",question ?? prompt},
+                    {"effort",String.IsNullOrEmpty(route.Effort)?"low":route.Effort},
+                    {"format","json"},
+                    {"search","off"},
+                    {"images",base64Jpeg},
+                    {"material",""},
+                    {"model",route.Model ?? ""}
+                };
+                var res=await Task.Run(()=>Run(route.Engine,home,"engine-chat",req,(p,t)=>{},localCts.Token)).ConfigureAwait(false);
+                if(res!=null && res.ok && !String.IsNullOrWhiteSpace(res.text)) {
+                    return new LocalVisionResult {
+                        Ok=true,
+                        Text=res.text,
+                        Engine=route.Engine,
+                        Model=String.IsNullOrEmpty(route.Model)?(route.Engine==Codex?"codex-default":"antigravity-default"):route.Model,
+                        InputTokens=res.input,
+                        OutputTokens=res.output,
+                        TotalTokens=res.total,
+                        CachedTokens=res.cached
+                    };
+                }
+            } catch {
+                // 本机直连异常时平滑回退至下一候选或云端视觉通道
+            } finally {
+                lock(Sync) {
+                    CancellationTokenSource currentJob;
+                    if(jobs.TryGetValue(home,out currentJob) && currentJob==localCts) jobs.Remove(home);
+                }
+                localCts.Dispose();
+            }
+        }
+        return null;
     }
     static bool Identifier(string s){Guid id;return Guid.TryParseExact(s,"D",out id) && s==id.ToString();}
     static string OwnerRoot(string owner){
@@ -226,6 +358,11 @@ static partial class SubscriptionEngines {
         }
         switch(action){
             case "engine-list":case "engine-retry":break;
+            case "engine-local-route":
+                string en=S(d,"enabled");
+                if(en!="true"&&en!="false")throw Error("本机路由状态无效");
+                if(S(d,"routes").Length>16384)throw Error("本机路由列表过长");
+                fields.Add("enabled");fields.Add("routes");break;
             case "engine-add":case "engine-rename":
                 string label=S(d,"label").Trim();
                 if(label.Length<1||label.Length>32||label.Any(Char.IsControl))throw Error("请输入 1 到 32 字的账号备注。");
@@ -1000,6 +1137,16 @@ static partial class SubscriptionEngines {
             if(!HasValidSignedInCache(Codex,a,2000)||HasValidSignedInCache(Codex,a,91001))return 1;
             ClearSignedInCache(a);
             if(HasValidSignedInCache(Codex,a,2000))return 1;
+            // 验证本机直连路由快照校验、启用与登出清空
+            var routeReq=new Dictionary<string,object>{
+                {"channel","xuti-desktop"},{"action","engine-local-route"},{"id",Guid.NewGuid().ToString()},{"owner","1"},
+                {"enabled","true"},{"routes",Json().Serialize(new[]{new{profile=Guid.NewGuid().ToString(),engine=Codex,model="gpt-6.3-astra",effort="low"}})}
+            };
+            ShellPolicy.Message(origin,origin,Json().Serialize(routeReq));
+            ApplyLocalRouteMessage(routeReq);
+            if(!IsolatedWindows.Child&&!IsolatedWindows.Guest&&!HasReadyLocalVisionRoute())return 1;
+            ClearLocalRouteSnapshot();
+            if(HasReadyLocalVisionRoute())return 1;
             Console.WriteLine("Subscription profiles, input validation, receipts and interrupted install passed.");
             return 0;
         }finally{if(Directory.Exists(root))Directory.Delete(root,true);}

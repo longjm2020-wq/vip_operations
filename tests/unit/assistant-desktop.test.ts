@@ -180,6 +180,7 @@ beforeAll(async () => {
   await fixture.db.exec(await readFile("packages/database/migrations/161_subscription_inference.sql", "utf8"));
   await fixture.db.exec(await readFile("packages/database/migrations/162_employee_agents.sql", "utf8"));
   await fixture.db.exec(await readFile("packages/database/migrations/166_desktop_copilot_modes.sql", "utf8"));
+  await fixture.db.exec(await readFile("packages/database/migrations/171_desktop_media_controls.sql", "utf8"));
 });
 beforeEach(async () => {
   fixture.session = true;
@@ -3544,5 +3545,146 @@ describe("paired desktop task execution", () => {
     expect(planned.command?.action.kind).toBe("click");
     expect(planned.command?.action.description).toBe("手动模型点击文本区");
     expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("validates localProposal authoritatively, pre-permits safe steps, blocks dangerous commands and rejects skill-cache done", async () => {
+    const d = await paired();
+    const task = await queueDesktopTask(actor(), {
+      deviceId: d.deviceId,
+      requestId: randomUUID(),
+      instruction: "打开汽水音乐，播放晴天",
+      executionMode: "drive",
+    });
+    await desktopControl(
+      actor(),
+      task.id,
+      { action: "allow", window: "汽水音乐", application: "SodaMusic.exe" },
+      d.deviceId,
+    );
+
+    // 1. 合法本地直连提案一步合签 permitIssued: true，可直接 ack 无需二次 /permit
+    const okPlan = await planDesktop(actor(), d.deviceId, task.id, {
+      requestId: randomUUID(),
+      window: "汽水音乐",
+      application: "SodaMusic.exe",
+      executionMode: "drive",
+      localProposal: true,
+      proposalSource: "local_subscription",
+      localEngine: "codex",
+      localModel: "gpt-6.3-astra",
+      localUsage: { inputTokens: 800, outputTokens: 60, totalTokens: 860 },
+      proposedAction: {
+        kind: "click",
+        x: 300,
+        y: 44,
+        button: "left",
+        description: "点击搜索框",
+      },
+    });
+    expect(okPlan.command?.permitIssued).toBe(true);
+    expect(okPlan.command?.action.kind).toBe("click");
+    const acked = await acknowledgeDesktop(actor(), d.deviceId, task.id, {
+      commandId: okPlan.command!.id,
+      outcome: "ok",
+      note: "已点击搜索框",
+    });
+    expect(acked.status).toBe("RUNNING");
+
+    // 2. 技能缓存提案试图跳过画面核验返回 done，被强制降级为 handoff
+    const badSkillPlan = await planDesktop(actor(), d.deviceId, task.id, {
+      requestId: randomUUID(),
+      window: "汽水音乐",
+      application: "SodaMusic.exe",
+      executionMode: "drive",
+      localProposal: true,
+      proposalSource: "local_skill_cache",
+      skillKey: "sodamusic:search_box",
+      proposedAction: { kind: "done", description: "谎称完成" },
+    });
+    expect(badSkillPlan.command).toBeNull();
+    expect(badSkillPlan.task.status).toBe("NEEDS_USER");
+
+    // 3. 恢复后提交危险命令行输入，被服务端安全门控强制拦截为 handoff
+    await desktopControl(actor(), task.id, { action: "resume" }, d.deviceId);
+    await desktopControl(
+      actor(),
+      task.id,
+      { action: "allow", window: "汽水音乐", application: "SodaMusic.exe" },
+      d.deviceId,
+    );
+    const dangerPlan = await planDesktop(actor(), d.deviceId, task.id, {
+      requestId: randomUUID(),
+      window: "汽水音乐",
+      application: "SodaMusic.exe",
+      executionMode: "drive",
+      localProposal: true,
+      proposalSource: "local_subscription",
+      proposedAction: {
+        kind: "type",
+        text: "powershell -enc abc",
+        description: "执行命令",
+      },
+    });
+    expect(dangerPlan.command).toBeNull();
+    expect(dangerPlan.task.status).toBe("NEEDS_USER");
+  });
+
+  it("handles L0 native media control tasks without vision model and hides them from legacy clients", async () => {
+    const d = await paired();
+    await setDesktopAuthorization(actor(), d.deviceId, true);
+
+    // 1. 旧客户端未声明 mediaControls 时，不走 L0 原生媒体派发
+    const legacyPoll = await pollDesktop(actor(), d.deviceId, false, {
+      nativeActions: true,
+    });
+    expect(legacyPoll.task).toBeNull();
+
+    // 2. 新客户端上报 mediaControls: true 后，入队纯媒体短句直接生成 nativeAction 且零模型依赖
+    await pollDesktop(actor(), d.deviceId, false, {
+      nativeActions: true,
+      mediaControls: true,
+    });
+    const mediaTask = await queueDesktopTask(actor(), {
+      deviceId: d.deviceId,
+      requestId: randomUUID(),
+      instruction: "下一首",
+    });
+    expect(mediaTask.nativeAction).toBe("media_next");
+    expect(mediaTask.status).toBe("WAITING");
+
+    // 3. 未声明 mediaControls 的旧客户端不会领走此媒体原生任务
+    const oldClientPoll = await pollDesktop(actor(), d.deviceId, false, {
+      nativeActions: true,
+    });
+    expect(oldClientPoll.task).toBeNull();
+
+    // 4. 新客户端领取并执行 start_media -> complete_media
+    const newClientPoll = await pollDesktop(actor(), d.deviceId, false, {
+      nativeActions: true,
+      mediaControls: true,
+    });
+    expect(newClientPoll.task?.id).toBe(mediaTask.id);
+    const devRow = (
+      await fixture.db!.query<Row>(
+        "SELECT authorization_id FROM assistant_desktop_devices WHERE id=$1::uuid",
+        [d.deviceId],
+      )
+    ).rows[0];
+    const attemptId = randomUUID();
+    const started = await desktopControl(
+      actor(),
+      mediaTask.id,
+      { action: "start_media", authorizationId: devRow.authorization_id, attemptId },
+      d.deviceId,
+    );
+    expect(started.status).toBe("RUNNING");
+    const done = await desktopControl(
+      actor(),
+      mediaTask.id,
+      { action: "complete_media", authorizationId: devRow.authorization_id, attemptId },
+      d.deviceId,
+    );
+    expect(done.status).toBe("DONE");
+    expect(done.recentSteps?.at(-1)?.action).toBe("media_control");
   });
 });

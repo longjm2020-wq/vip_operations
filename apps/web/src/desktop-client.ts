@@ -49,6 +49,9 @@ declare global {
       subscriptionGlobal?: true;
       antigravityVision?: true;
       antigravitySearch?: true;
+      localDesktopVision?: true;
+      mediaControls?: true;
+      skillCache?: true;
       employeeAgents?: true;
       localSessionHub?: true;
       localMediaIndex?: true;

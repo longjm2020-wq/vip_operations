@@ -97,6 +97,8 @@ export interface ExecuteChatFallbackOptions {
   allowProviders?: Set<ChatProviderKind>;
   /** 仅超级管理员手动绑定或本次显式指定某个 AiHubMix 模型时置为 true；自动路由严禁选用 AiHubMix。 */
   allowExplicitAiHubMix?: boolean;
+  /** 可选启用极速直连视觉快车道（仅选取已验证、未冷却、非 AiHubMix 的低延迟视觉模型）。 */
+  preferFastDirectVision?: boolean;
   /** 订阅自由路由任务难易度提示（simple / standard / complex）。 */
   tier?: SubscriptionTaskTier;
   /** 订阅自由路由是否启用联网实时检索（search: "live"）。 */
@@ -140,6 +142,57 @@ export function matchesRoutedModel(
   returnedModel: unknown,
 ): boolean {
   return matchesAgentModel(candidate.internalModel, returnedModel);
+}
+
+function modelCostTier(modelId: string): number {
+  const lower = modelId.toLowerCase();
+  if (/(?:helium|argon|hydrogen|flash|mini|nano|haiku|lite)/i.test(lower)) return 0;
+  if (/(?:sol|sonnet|neon|deepseek)/i.test(lower)) return 1;
+  if (/(?:gpt-6\.[23]-astra|opus|fable)/i.test(lower)) return 3;
+  return 2;
+}
+
+/** 判定候选模型是否符合极速直连视觉快车道条件（严禁选中 AiHubMix）。 */
+export function isFastDirectVisionCandidate(
+  candidate: QuotaChatCandidate,
+): boolean {
+  return (
+    candidate.provider === "relay" &&
+    !candidate.isAiHubMix &&
+    !candidate.coolingDown &&
+    candidate.verified &&
+    candidate.vision &&
+    !candidate.presetOnly &&
+    modelCostTier(candidate.modelId) === 0
+  );
+}
+
+let fastDirectVisionCache: { value: boolean; expiresAt: number } | undefined;
+
+/** 清理极速直连视觉快车道探测缓存（仅供测试或配置变更后使用）。 */
+export function clearFastDirectVisionCache(): void {
+  fastDirectVisionCache = undefined;
+}
+
+/** 轻量探测系统当前是否存在可用的非 AiHubMix 极速直连视觉候选（30s 内存缓存）。 */
+export async function hasReadyFastDirectVisionChannel(): Promise<boolean> {
+  const now = Date.now();
+  if (fastDirectVisionCache && now < fastDirectVisionCache.expiresAt) {
+    return fastDirectVisionCache.value;
+  }
+  try {
+    const candidates = await collectAllChatCandidates({
+      needsVision: true,
+      preferCostEffective: true,
+      allowExplicitAiHubMix: false,
+    });
+    const ready = candidates.some(isFastDirectVisionCandidate);
+    fastDirectVisionCache = { value: ready, expiresAt: now + 30_000 };
+    return ready;
+  } catch {
+    fastDirectVisionCache = { value: false, expiresAt: now + 10_000 };
+    return false;
+  }
 }
 
 /** 判断系统中是否至少配置并启用了可用聊天模型通道（默认含在线个人订阅主通道，默认不含 AiHubMix）。 */
@@ -402,14 +455,6 @@ export async function collectAllChatCandidates(options: {
     (options.needsStructured && c.structured ? 2 : 0) +
     (c.verified ? 1 : 0);
 
-  const costTier = (modelId: string): number => {
-    const lower = modelId.toLowerCase();
-    if (/(?:helium|argon|hydrogen|flash|mini|nano|haiku|lite)/i.test(lower)) return 0;
-    if (/(?:sol|sonnet|neon|deepseek)/i.test(lower)) return 1;
-    if (/(?:gpt-6\.[23]-astra|opus|fable)/i.test(lower)) return 3;
-    return 2;
-  };
-
   // 未冷却渠道优先，正式验证/目录可用型号优先于未验证预置接入，已验证 AiHubMix 优先，能力匹配度高优先；开启性价比优先时规避高价旗舰抢占前排
   remaining.sort((a, b) => {
     if (a.coolingDown !== b.coolingDown) return a.coolingDown ? 1 : -1;
@@ -422,7 +467,7 @@ export async function collectAllChatCandidates(options: {
     const diff = capabilityScore(b) - capabilityScore(a);
     if (diff !== 0) return diff;
     if (options.preferCostEffective) {
-      const tierDiff = costTier(a.modelId) - costTier(b.modelId);
+      const tierDiff = modelCostTier(a.modelId) - modelCostTier(b.modelId);
       if (tierDiff !== 0) return tierDiff;
     }
     const fA = evaluateFrontierChatModel({
@@ -624,6 +669,89 @@ export async function executeChatWithQuotaFallback(
         (p: Row) => p?.type === "input_audio" || p?.type === "audio",
       ),
   );
+  // 极速直连视觉快车道：仅在调用方显式启用时，先尝试已验证、未冷却、非 AiHubMix 的低延迟视觉模型
+  const fastTriedFailedIds = new Set<string>();
+  const canTryFastDirectVision = Boolean(
+    options.preferFastDirectVision &&
+      options.needsVision &&
+      !explicitAiHubMix &&
+      !containsAudioPart &&
+      (!options.allowProviders || options.allowProviders.has("relay")),
+  );
+  if (canTryFastDirectVision) {
+    const fastPool = await collectAllChatCandidates({
+      needsVision: true,
+      needsTools: options.needsTools,
+      needsStructured: options.needsStructured,
+      preferCostEffective: true,
+      excludedModelIds: options.excludedModelIds,
+      allowProviders: new Set<ChatProviderKind>(["relay"]),
+      allowExplicitAiHubMix: false,
+    });
+    const fastCandidates = fastPool.filter(isFastDirectVisionCandidate).slice(0, 2);
+    const fastOptions: ExecuteChatFallbackOptions = {
+      ...options,
+      reasoningEffort: options.reasoningEffort ?? "low",
+    };
+    const fastTimeoutMs = Math.min(options.timeoutMs ?? 25_000, 25_000);
+    for (const candidate of fastCandidates) {
+      if (options.signal?.aborted) break;
+      try {
+        const timeoutSignal = AbortSignal.timeout(fastTimeoutMs);
+        const signal = options.signal
+          ? AbortSignal.any([options.signal, timeoutSignal])
+          : timeoutSignal;
+        const body = buildCandidateBody(candidate, fastOptions);
+        const response = await aiFetch(options.feature, candidate.endpoint, {
+          method: "POST",
+          redirect: "error",
+          signal,
+          headers: {
+            Authorization: `Bearer ${candidate.apiKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(body),
+        });
+        if (!response.ok) {
+          const errText = (await response.text().catch(() => "")).slice(0, 4096);
+          const kind = classifyQuotaChatFailure(response.status, errText);
+          if (kind === "channel_exhausted") {
+            markProviderQuotaExhausted(
+              candidate.providerKey,
+              summarizeQuotaReason(response.status, errText),
+            );
+          }
+          fastTriedFailedIds.add(candidate.id);
+          continue;
+        }
+        const rawText = await response.text();
+        if (rawText.length > MAX_RESPONSE_BYTES) {
+          fastTriedFailedIds.add(candidate.id);
+          continue;
+        }
+        const payload = JSON.parse(rawText) as Row;
+        if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+          fastTriedFailedIds.add(candidate.id);
+          continue;
+        }
+        if (payload.error || payload.choices?.[0]?.error) {
+          if (isQuotaOrAccessExhausted(200, payload)) {
+            markProviderQuotaExhausted(candidate.providerKey, "快车道返回配额不足");
+          }
+          fastTriedFailedIds.add(candidate.id);
+          continue;
+        }
+        if (options.validateResponse && !options.validateResponse(payload, candidate)) {
+          fastTriedFailedIds.add(candidate.id);
+          continue;
+        }
+        return { payload, rawText, candidate };
+      } catch (error) {
+        if (options.signal?.aborted) throw error;
+        fastTriedFailedIds.add(candidate.id);
+      }
+    }
+  }
   const canTrySubscription =
     !explicitAiHubMix &&
     !containsAudioPart &&
@@ -793,13 +921,17 @@ export async function executeChatWithQuotaFallback(
       );
     }
   }
+  const combinedExcludedIds =
+    fastTriedFailedIds.size > 0
+      ? [...(options.excludedModelIds ?? []), ...fastTriedFailedIds]
+      : options.excludedModelIds;
   const candidates = await collectAllChatCandidates({
     preferredModel: options.preferredModel,
     needsVision: options.needsVision,
     needsTools: options.needsTools,
     needsStructured: options.needsStructured,
     preferCostEffective: options.preferCostEffective,
-    excludedModelIds: options.excludedModelIds,
+    excludedModelIds: combinedExcludedIds,
     allowProviders: options.allowProviders,
     allowExplicitAiHubMix: explicitAiHubMix,
   });

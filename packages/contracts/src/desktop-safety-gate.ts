@@ -406,3 +406,37 @@ export function assessDesktopActionGuard<T extends GuardableAction>(
     projectedToGuide: false,
   };
 }
+
+const ALLOWED_SKILL_CACHE_KINDS = new Set([
+  "batch",
+  "click",
+  "click_element",
+  "type",
+  "type_element",
+  "key",
+  "scroll",
+]);
+
+/** 校验来自本机 UI 技能模板缓存的提案，严禁跳过画面核验（done）或越权切窗/启应用/文件快捷键。 */
+export function isAllowedSkillCacheAction(action: GuardableAction): boolean {
+  if (!action || typeof action !== "object" || typeof action.kind !== "string") {
+    return false;
+  }
+  if (!ALLOWED_SKILL_CACHE_KINDS.has(action.kind)) {
+    return false;
+  }
+  if (action.kind === "key" && action.key && FORBIDDEN_BATCH_KEYS.has(action.key)) {
+    return false;
+  }
+  if (action.kind === "batch") {
+    const steps = Array.isArray(action.steps) ? action.steps : [];
+    if (steps.length < 1 || steps.length > 4) return false;
+    return steps.every((step) => {
+      if (!step || typeof step !== "object" || step.kind === "batch") return false;
+      if (!ALLOWED_SKILL_CACHE_KINDS.has(step.kind)) return false;
+      if (step.kind === "key" && step.key && FORBIDDEN_BATCH_KEYS.has(step.key)) return false;
+      return true;
+    });
+  }
+  return true;
+}

@@ -14,6 +14,70 @@ export const desktopExecutionModes = [
   "drive",
 ] as const;
 
+/** L0 系统级零识屏媒体控制原生动作。 */
+export const desktopMediaNativeActions = [
+  "media_play_pause",
+  "media_next",
+  "media_prev",
+  "volume_mute",
+  "volume_up",
+  "volume_down",
+] as const;
+export type DesktopMediaNativeAction =
+  (typeof desktopMediaNativeActions)[number];
+
+export const desktopMediaActionLabels: Record<DesktopMediaNativeAction, string> = {
+  media_play_pause: "播放/暂停媒体",
+  media_next: "切换下一首",
+  media_prev: "切换上一首",
+  volume_mute: "静音/取消静音",
+  volume_up: "调大系统音量",
+  volume_down: "调小系统音量",
+};
+
+/** 严格整句识别纯系统级媒体控制短句（避免误拦截含软件名、歌名或复合指令的任务）。 */
+export function desktopMediaControlIntent(
+  instruction: string,
+): DesktopMediaNativeAction | undefined {
+  if (typeof instruction !== "string") return undefined;
+  const raw = instruction.normalize("NFKC").trim();
+  if (!raw || raw.length > 40) return undefined;
+  // 排除包含分号、换行或“然后/并/再”等复合句特征以及数字百分比（允许“小序，帮我…”开头称呼逗号）
+  if (/[;；\n\r\d%]|然后|并且|接着|再去|顺便/u.test(raw)) return undefined;
+  // 排除明确指向具体软件或应用名的指令（交给应用级流程）
+  if (/汽水|网易云|qq音乐|酷狗|酷我|spotify|bilibili|b站|抖音|剪映|微信|企业微信|浏览器|chrome|edge|记事本/iu.test(raw)) {
+    return undefined;
+  }
+  const command = raw
+    .replace(/^(?:小序[\s,，、:：]*)?(?:请(?:你)?|帮我|麻烦你?)?\s*/u, "")
+    .replace(
+      /^(?:(?:在|使用|用)\s*)?(?:我的电脑|本机|这台电脑|(?:小序)?桌面端|XUTI\s+DESKTOP)(?:上|中|里)?\s*/iu,
+      "",
+    )
+    .replace(/[。.!！?？]+$/u, "")
+    .trim();
+  if (!command || /[,，]/u.test(command)) return undefined;
+  if (/^(?:暂停播放|暂停音乐|暂停一下|继续播放|恢复播放|恢复音乐|播放暂停|播放\/暂停|暂停\/播放)$/u.test(command)) {
+    return "media_play_pause";
+  }
+  if (/^(?:下一首|切歌|切换下一首|换一首歌|播下一首|放下一首|下一曲)$/u.test(command)) {
+    return "media_next";
+  }
+  if (/^(?:上一首|切换上一首|回到上一首|播上一首|放上一首|上一曲)$/u.test(command)) {
+    return "media_prev";
+  }
+  if (/^(?:静音|取消静音|关闭声音|打开声音|静音模式|恢复声音)$/u.test(command)) {
+    return "volume_mute";
+  }
+  if (/^(?:调大音量|音量调大|声音大一点|声音调大|增大音量|加大音量|音量加|音量加大|大声一点|大声点)$/u.test(command)) {
+    return "volume_up";
+  }
+  if (/^(?:调小音量|音量调小|声音小一点|声音调小|减小音量|降低音量|调低音量|音量减|音量减小|小声一点|小声点)$/u.test(command)) {
+    return "volume_down";
+  }
+  return undefined;
+}
+
 export const desktopExecutionModeLabels: Record<DesktopExecutionMode, string> = {
   dry_run: "预演",
   guide: "画圈引导",
@@ -295,6 +359,8 @@ const visualObservationSchema = z
     frameHash: z.string().max(64).optional(),
     frameChanged: z.boolean().optional(),
     executionMode: z.enum(desktopExecutionModes).optional(),
+    /** 新版客户端请求服务端通过安全校验后一步合签 permitIssued，省去二次 /permit 往返。 */
+    fastPermit: z.literal(true).optional(),
     localBrowser: z.literal(true).optional(),
     windowId: z.string().uuid().optional(),
     foregroundWindowId: z.string().uuid().optional(),
@@ -308,8 +374,44 @@ const visualObservationSchema = z
       .optional(),
   })
   .strict();
-/** A verified app transition or file copy needs identities only, no desktop bitmap. */
+/** 本机直连推理上报的轻量用量元数据。 */
+export const localUsageSchema = z
+  .object({
+    inputTokens: z.number().int().min(0).max(2000000).optional(),
+    outputTokens: z.number().int().min(0).max(500000).optional(),
+    totalTokens: z.number().int().min(0).max(2500000).optional(),
+    cachedTokens: z.number().int().min(0).max(2000000).optional(),
+  })
+  .strict();
+
+/** 本机直连零中转或技能缓存提交的轻量化动作提案（严禁包含截图位图）。 */
+export const localProposalObservationSchema = visualObservationSchema
+  .pick({
+    requestId: true,
+    window: true,
+    application: true,
+    windowId: true,
+    foregroundWindowId: true,
+    windows: true,
+    somElements: true,
+    frameHash: true,
+    frameChanged: true,
+    executionMode: true,
+  })
+  .extend({
+    localProposal: z.literal(true),
+    proposalSource: z.enum(["local_subscription", "local_skill_cache"]),
+    proposedAction: desktopActionSchema,
+    localEngine: z.enum(["codex", "antigravity"]).optional(),
+    localModel: z.string().trim().min(1).max(120).optional(),
+    localUsage: localUsageSchema.optional(),
+    skillKey: z.string().trim().min(1).max(80).optional(),
+  })
+  .strict();
+
+/** A verified app transition, local proposal, or file copy needs identities only, no desktop bitmap. */
 export const desktopObservationSchema = z.union([
+  localProposalObservationSchema,
   visualObservationSchema,
   visualObservationSchema
     .pick({ requestId: true, window: true, application: true, windows: true, windowId: true })
@@ -402,7 +504,7 @@ export type DesktopTask = {
   confirmedSteps?: number;
   recentSteps?: {
     step: number;
-    action: "click" | "click_element" | "scroll" | "type" | "type_element" | "key" | "switch_window" | "launch_app" | "wait" | "guide_highlight" | "batch" | "file_copy" | "locate_wecom" | "create_folders" | "create_notes" | "create_folders_and_notes" | "create_desktop_entries" | "copy_attachment" | "copy_attachments";
+    action: "click" | "click_element" | "scroll" | "type" | "type_element" | "key" | "switch_window" | "launch_app" | "wait" | "guide_highlight" | "batch" | "media_control" | "file_copy" | "locate_wecom" | "create_folders" | "create_notes" | "create_folders_and_notes" | "create_desktop_entries" | "copy_attachment" | "copy_attachments";
     result: "ok" | "blocked" | "uncertain";
     fileShortcut?: "copy" | "paste";
     verifiedAfterPaste?: true;
@@ -428,7 +530,20 @@ export type DesktopTask = {
   window: string;
   scope: "window" | "device";
   nativeAction?:
-    "open_notepad" | "focus_notepad" | "type_notepad" | "copy_finder_files" | "create_desktop_entries" | "create_desktop_folders" | "create_folder_notes" | "create_folders_with_notes" | "copy_folder_attachment" | "copy_folder_attachments" | "create_folders_with_attachments";
+    | "open_notepad"
+    | "focus_notepad"
+    | "type_notepad"
+    | DesktopMediaNativeAction
+    | "copy_finder_files"
+    | "create_desktop_entries"
+    | "create_desktop_folders"
+    | "create_folder_notes"
+    | "create_folders_with_notes"
+    | "copy_folder_attachment"
+    | "copy_folder_attachments"
+    | "create_folders_with_attachments";
+  /** 该任务是否显式绑定了特定模型（显式指定时跳过本机直连零中转闭环）。 */
+  explicitModel?: boolean;
   nativeText?: string;
   previousTaskId?: string;
   boundWindowId?: string;

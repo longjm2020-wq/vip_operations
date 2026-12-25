@@ -39,7 +39,7 @@ static class Program {
         if(args.Length==1 && args[0]=="--self-test-file-plan")return FilePlanRunner.ChildMain(true);
         if(args.Length==1 && args[0]=="--mcp-stdio")return LocalMcpBridge.RunStdioMain();
         if (args.Length >= 4 && args[0] == "--apply-update") return DesktopUpdater.ApplyUpdateMain(args);
-        if (args.Length == 1 && args[0] == "--self-test") return Native.SelfTest() + ShellPolicy.SelfTest() + LocalPythonRunner.SelfTest() + AssistantForm.ConnectionSelfTest() + MachineSetup.SelfTest() + SubscriptionEngines.SelfTest() + DesktopCopilotEngine.SelfTest();
+        if (args.Length == 1 && args[0] == "--self-test") return Native.SelfTest() + ShellPolicy.SelfTest() + LocalPythonRunner.SelfTest() + AssistantForm.ConnectionSelfTest() + MachineSetup.SelfTest() + SubscriptionEngines.SelfTest() + DesktopCopilotEngine.SelfTest() + DesktopSkillCache.SelfTest() + DesktopLocalPlanner.SelfTest();
         if (args.Length == 1 && args[0] == "--runtime-check") return DesktopShell.CheckRuntime();
         if (args.Length == 1 && args[0]=="--self-test-independent-browser")return IndependentBrowser.TestWebView();
         if (args.Length == 1 && args[0]=="--self-test-chrome-devtools")return ChromeDevToolsBridge.LiveSelfTest();
@@ -229,6 +229,13 @@ sealed class AssistantForm : Form {
     string followApp="";
     bool desktopOpenSent;
     bool manualTakeoverActive;
+    bool serverFastDirectVision;
+    readonly HashSet<string> usedSkillKeysInTask = new HashSet<string>(StringComparer.Ordinal);
+    string pendingSkillKey = "", pendingSkillPrevHash = "";
+    Dictionary<string, object> lastExecutedAction;
+    string lastExecutedApp = "";
+    bool lastStepOutcomeUncertainOrBlocked;
+    bool TaskExplicitModel { get { return task != null && task.ContainsKey("explicitModel") && Object.Equals(task["explicitModel"], true); } }
     public Func<bool> ExternalAutomationActiveCheck;
     public event Action ExternalEscStopRequested;
     public event Action PlanSubmitted;
@@ -1054,6 +1061,9 @@ sealed class AssistantForm : Form {
             if(wecomTask) {
                 if(BrowserOnly || BoundTask || nativeAction.Length>0 || grant.Length==0)
                     throw new Exception("请在原 Windows 电脑上记住操作授权，再继续企业微信任务。");
+            } else if(Native.IsMediaNativeAction(nativeAction)) {
+                if(BrowserOnly || grant.Length==0)
+                    throw new Exception("请先在本机确认记住操作授权，再执行系统媒体控制。");
             } else if(BrowserOnly || grant.Length==0 || (nativeAction!="open_notepad" && nativeAction!="focus_notepad" && nativeAction!="type_notepad"))
                 throw new Exception("请先在本机确认记住操作授权，再继续记事本任务。");
             if(state!="WAITING") {
@@ -1066,6 +1076,7 @@ sealed class AssistantForm : Form {
                 ShowTaskControls();return;
             }
             if(wecomTask)await StartWeCom(id,connectionToken,version,grant);
+            else if(Native.IsMediaNativeAction(nativeAction))await RunMediaControl(id,connectionToken,version,grant,nativeAction);
             else await RunNotepad(id,connectionToken,version,grant,nativeAction);
             return;
         }
@@ -1151,6 +1162,24 @@ sealed class AssistantForm : Form {
             await ReportStartFailure(id,connectionToken,version,startFailureNote);
         }
     }
+    async Task RunMediaControl(string id,string connectionToken,long version,string grant,string nativeAction) {
+        Action check=()=>CheckStart(id,connectionToken,version,grant);
+        nativeAttemptId=Guid.NewGuid().ToString();
+        var claim=await Request("tasks/"+id+"/control",new {action="start_media",authorizationId=grant,attemptId=nativeAttemptId});
+        check();
+        if(S(claim,"status")!="RUNNING")throw new Exception("任务状态或本机授权已变化，请核对后继续。");
+        task=claim;state="RUNNING";status.Text=TaskStage(claim);
+        string key="media-control:"+id;
+        if(journal.ContainsKey(key))throw new Exception("此媒体控制任务已尝试发送，请勿重复执行。");
+        check();
+        Record(key,"requested");
+        Native.SendMediaControl(nativeAction);
+        Record(key,"ok");
+        var result=await Request("tasks/"+id+"/control",new {action="complete_media",authorizationId=grant,attemptId=nativeAttemptId});
+        check();
+        state=S(result,"status");task=result;status.Text=TaskStage(result);ShowTaskControls();
+        if(Changed!=null)Changed();
+    }
     async Task RunNotepad(string id,string connectionToken,long version,string grant,string nativeAction) {
         Action check=()=>CheckStart(id,connectionToken,version,grant);
         nativeAttemptId=Guid.NewGuid().ToString();
@@ -1235,8 +1264,9 @@ sealed class AssistantForm : Form {
         string connectionToken=token; long permissionVersion=permissionEpoch, pollVersion=epoch;
         try {
             string retainedTaskId=continuation==null?null:continuation.RetainedTaskId(authorizationId);
-            var result = await Request("poll", new { localBrowser=true, nativeActions=true, windowContinuations=true, desktopExplorer=true, fileCopyShortcuts=true, desktopFolderCopy=true, fileCopyVerification=true, backgroundFileCopy=true, folderCreation=true, folderNotes=true, folderBatchNotes=true, desktopEntries=true, folderAttachment=true, folderAttachments=true, wecomApp=true, localPythonWorker=true, localFolderPicker=true, copilotCapable=true, somCapable=true, guideOverlayCapable=true, localPythonEnv=LocalPythonRunner.CurrentEnvSnapshot(), retainedTaskId });
+            var result = await Request("poll", new { localBrowser=true, nativeActions=true, windowContinuations=true, desktopExplorer=true, fileCopyShortcuts=true, desktopFolderCopy=true, fileCopyVerification=true, backgroundFileCopy=true, folderCreation=true, folderNotes=true, folderBatchNotes=true, desktopEntries=true, folderAttachment=true, folderAttachments=true, wecomApp=true, localPythonWorker=true, localFolderPicker=true, copilotCapable=true, somCapable=true, guideOverlayCapable=true, mediaControls=true, localPythonEnv=LocalPythonRunner.CurrentEnvSnapshot(), retainedTaskId });
             if(token!=connectionToken || permissionVersion!=permissionEpoch || pollVersion!=epoch || closing) return;
+            serverFastDirectVision = result.ContainsKey("fastDirectVision") && Object.Equals(result["fastDirectVision"], true);
             if(!await ReconcileAuthorization(result)) return;
             string pickFolderReqId = S(result, "pickFolderRequestId");
             if(pickFolderReqId.Length > 0 && !remoteFolderPicking && pickFolderReqId != lastPickFolderRequestId) {
@@ -1262,7 +1292,7 @@ sealed class AssistantForm : Form {
             task = D(result.ContainsKey("task") ? result["task"] : null);
             if (task.Count == 0) { taskId = ""; state = ""; manualTakeoverActive = false; allow.Enabled = false; LocalPause(); RestoreSelfAfterTask(); SyncSkydiveHud(false); if (!working && !HasActiveLocalScripts && !localPythonSetupRunning) status.Text = "暂无进行中的电脑任务；结果可在网站查看。"; return; }
             string id = S(task,"id"); state = S(task,"status");
-            if (taskId != id) { LocalPause(); approvedId = ""; autoAttemptedId="";startFailureNote="";nativeAttemptId="";manualPauseSent=false;manualPausePending=false;manualTakeoverActive=false; if(BrowserOnly)RefreshWindows(); }
+            if (taskId != id) { LocalPause(); approvedId = ""; autoAttemptedId="";startFailureNote="";nativeAttemptId="";manualPauseSent=false;manualPausePending=false;manualTakeoverActive=false;usedSkillKeysInTask.Clear();pendingSkillKey="";pendingSkillPrevHash="";lastExecutedAction=null;lastExecutedApp="";lastStepOutcomeUncertainOrBlocked=false; if(BrowserOnly)RefreshWindows(); }
             if (state == "DONE" || state == "CANCELED" || state == "FAILED" || state == "RUNNING") { manualTakeoverActive = false; }
             taskId = id; instruction.Text = S(task,"instruction"); if(!manualPausePending || !new[]{"WAITING","RUNNING"}.Contains(state))status.Text = TaskStage(task);
             allow.Enabled = !working && new[]{"WAITING","PAUSED","NEEDS_USER"}.Contains(state);
@@ -1432,7 +1462,18 @@ sealed class AssistantForm : Form {
             shot = follow!=null ? new Shot() : await Native.ObserveWindow(selected,contentBounds,copy!=null,!desktopLaunchedForeground && !nonIntrusiveMode);
             checkObserve();
             if(copy!=null && shot.Popup!=null)throw new Native.InputNotSent("请关闭资源管理器中的菜单，核对文件列表后继续。");
+            // 若上一步命中了 L1 技能缓存且本帧画面完全没有变化，立刻淘汰失效缓存并回退 L2 视觉规划
+            if (!String.IsNullOrEmpty(pendingSkillKey) && follow == null && copy == null && !String.IsNullOrEmpty(shot.FrameHash)) {
+                if (!SomCollector.HasFrameChanged(pendingSkillPrevHash, shot.FrameHash, 2)) {
+                    DesktopSkillCache.Invalidate(pendingSkillKey);
+                }
+                pendingSkillKey = "";
+                pendingSkillPrevHash = "";
+            }
             string requestId=Guid.NewGuid().ToString();
+            string usedLocalSkillKey = "";
+            string usedProposalSource = "";
+            bool sentLocalProposal = false;
             var observation=new Dictionary<string,object>{{"requestId",requestId},{"window",selected.Title},{"application",selected.App},{"windowId",selected.Id},{"executionMode",executionMode}};
             if(follow!=null) {
                 observation.Remove("executionMode");
@@ -1440,12 +1481,6 @@ sealed class AssistantForm : Form {
             }
             else if(copy!=null)observation["fileCopy"]=true;
             else {
-                observation["image"]=shot.Image;observation["width"]=shot.Width;
-                observation["height"]=shot.Height;observation["controls"]=shot.Controls;
-                if(shot.SomElements != null && shot.SomElements.Count > 0) {
-                    observation["somElements"] = shot.SomElements.Select(el => el.ToPayload()).ToArray();
-                    observation["somAnnotated"] = true;
-                }
                 if(!String.IsNullOrEmpty(shot.FrameHash)) {
                     bool changed = lastObservedTaskId != id || SomCollector.HasFrameChanged(lastObservedFrameHash, shot.FrameHash, 2);
                     lastObservedTaskId = id;
@@ -1453,12 +1488,78 @@ sealed class AssistantForm : Form {
                     observation["frameHash"] = shot.FrameHash;
                     observation["frameChanged"] = changed;
                 }
+                bool canLocalPropose = !browserOnly && !wecom && explorerFolder == null && !observingForeground && !TaskExplicitModel && !lastStepOutcomeUncertainOrBlocked;
+                if(canLocalPropose && executionMode == "drive" && !Native.IsDesktopWindow(selected)) {
+                    Dictionary<string, object> skillAction;
+                    string hitSkillKey;
+                    if(DesktopSkillCache.TryBuildSearchProposal(selected.App, shot.InputBounds, shot.SomElements, S(task, "instruction"), usedSkillKeysInTask, out skillAction, out hitSkillKey)) {
+                        usedSkillKeysInTask.Add(hitSkillKey);
+                        usedLocalSkillKey = hitSkillKey;
+                        usedProposalSource = "local_skill_cache";
+                        observation["localProposal"] = true;
+                        observation["proposalSource"] = "local_skill_cache";
+                        observation["skillKey"] = hitSkillKey;
+                        observation["proposedAction"] = skillAction;
+                        if(shot.SomElements != null && shot.SomElements.Count > 0) {
+                            observation["somElements"] = shot.SomElements.Select(el => el.ToPayload()).ToArray();
+                        }
+                        sentLocalProposal = true;
+                        status.Text = "已命中本机技能缓存，极速核准执行…";
+                    }
+                }
+                if(!sentLocalProposal && canLocalPropose && !serverFastDirectVision && SubscriptionEngines.HasReadyLocalVisionRoute()) {
+                    status.Text = "本机直连识屏规划 · 第 " + (task != null && task.ContainsKey("step") ? Convert.ToInt32(task["step"]) + 1 : 1) + " 步";
+                    object recentHistory = task != null && task.ContainsKey("recentSteps") ? task["recentSteps"] : null;
+                    string obsFgId = observedForeground != null ? observedForeground.Id : "";
+                    using(var localPlanCts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(40))) {
+                        var localPlan = await DesktopLocalPlanner.TryPlanVisionAsync(
+                            S(task, "instruction"),
+                            executionMode,
+                            selected,
+                            shot,
+                            crossWindow,
+                            available,
+                            obsFgId,
+                            recentHistory,
+                            localPlanCts.Token);
+                        CheckTaskActive(id, version);
+                        if(localPlan != null && localPlan.Action != null) {
+                            usedProposalSource = "local_subscription";
+                            observation["localProposal"] = true;
+                            observation["proposalSource"] = "local_subscription";
+                            observation["proposedAction"] = localPlan.Action;
+                            if(!String.IsNullOrEmpty(localPlan.Engine)) observation["localEngine"] = localPlan.Engine;
+                            if(!String.IsNullOrEmpty(localPlan.Model)) observation["localModel"] = localPlan.Model;
+                            var usageDict = new Dictionary<string, object>();
+                            if(localPlan.InputTokens.HasValue) usageDict["inputTokens"] = localPlan.InputTokens.Value;
+                            if(localPlan.OutputTokens.HasValue) usageDict["outputTokens"] = localPlan.OutputTokens.Value;
+                            if(localPlan.TotalTokens.HasValue) usageDict["totalTokens"] = localPlan.TotalTokens.Value;
+                            if(localPlan.CachedTokens.HasValue) usageDict["cachedTokens"] = localPlan.CachedTokens.Value;
+                            if(usageDict.Count > 0) observation["localUsage"] = usageDict;
+                            if(shot.SomElements != null && shot.SomElements.Count > 0) {
+                                observation["somElements"] = shot.SomElements.Select(el => el.ToPayload()).ToArray();
+                            }
+                            sentLocalProposal = true;
+                        }
+                    }
+                }
+                if(!sentLocalProposal) {
+                    observation["image"]=shot.Image;observation["width"]=shot.Width;
+                    observation["height"]=shot.Height;observation["controls"]=shot.Controls;
+                    if(shot.SomElements != null && shot.SomElements.Count > 0) {
+                        observation["somElements"] = shot.SomElements.Select(el => el.ToPayload()).ToArray();
+                        observation["somAnnotated"] = true;
+                    }
+                    if(!observingForeground && !wecom && !browserOnly) {
+                        observation["fastPermit"] = true;
+                    }
+                }
             }
             if(copy!=null && crossWindow && shot.Popup==null) {
                 shot.FileShortcut=await copy.WaitForEvidence(selected,checkInput);
                 if(shot.FileShortcut!=null)observation["fileShortcut"]=shot.FileShortcut;
             }
-            if(explorerFolder!=null && shot.Popup==null && String.Equals(explorerFolder,await Native.DesktopExplorerListLocation(selected),StringComparison.OrdinalIgnoreCase)) {
+            if(!sentLocalProposal && explorerFolder!=null && shot.Popup==null && String.Equals(explorerFolder,await Native.DesktopExplorerListLocation(selected),StringComparison.OrdinalIgnoreCase)) {
                 shot.ExplorerFolder=explorerFolder;
                 observation["desktopExplorer"]=true;
             }
@@ -1468,9 +1569,11 @@ sealed class AssistantForm : Form {
                 observation["windows"]=available.Select(w=>new {id=w.Id,title=w.Title,application=w.App}).ToArray();
                 if(observedForeground!=null)observation["foregroundWindowId"]=observedForeground.Id;
             }
-            status.Text="正在分析当前窗口 · 第 "+(task!=null && task.ContainsKey("step") ? Convert.ToInt32(task["step"])+1 : 1)+" 步";
-            if(follow==null && copy==null && PlanSubmitted!=null) {
-                try { PlanSubmitted(); } catch { }
+            if(!sentLocalProposal) {
+                status.Text="正在分析当前窗口 · 第 "+(task!=null && task.ContainsKey("step") ? Convert.ToInt32(task["step"])+1 : 1)+" 步";
+                if(follow==null && copy==null && PlanSubmitted!=null) {
+                    try { PlanSubmitted(); } catch { }
+                }
             }
             var plan = await Request("tasks/" + id + "/plan", observation);
             CheckTaskActive(id,version);
@@ -1540,8 +1643,11 @@ sealed class AssistantForm : Form {
                 Native.ValidateWindow(target,false);
             }
             Check(id,version,allowBackgroundAction);
-            var permit = await Request("tasks/" + id + "/permit",permitBody);
-            if (!permit.ContainsKey("allowed") || !Convert.ToBoolean(permit["allowed"])) throw new Exception("步骤已过期或已暂停，请核对后继续");
+            bool alreadyPermitted = command.ContainsKey("permitIssued") && Object.Equals(command["permitIssued"], true) && !copyKey && !wecom && !browserOnly;
+            if (!alreadyPermitted) {
+                var permit = await Request("tasks/" + id + "/permit",permitBody);
+                if (!permit.ContainsKey("allowed") || !Convert.ToBoolean(permit["allowed"])) throw new Exception("步骤已过期或已暂停，请核对后继续");
+            }
             Check(id, version, allowBackgroundAction);
             Record(commandId,"uncertain"); // Write-ahead record must succeed before any input.
             if(target!=null) {
@@ -1590,18 +1696,31 @@ sealed class AssistantForm : Form {
                 }
             }
             Record(commandId,"ok");
+            lastStepOutcomeUncertainOrBlocked = false;
             observingForeground=CanYieldForeground && !nonIntrusiveMode;
             var receipt=await Ack(id,commandId,"ok",S(action,"description"));
             advance=ApplyStepReceipt(id,connectionToken,version,receipt);
             if(advance && actionKind!="wait")
                 desktopOpenSent=crossWindow && copy==null && executionMode=="drive" && Native.IsDesktopWindow(selected) &&
                     (((actionKind=="click" || actionKind=="click_element") && S(action,"button")=="double") || key=="ENTER");
+            if(usedProposalSource == "local_skill_cache" && !String.IsNullOrEmpty(usedLocalSkillKey)) {
+                pendingSkillKey = usedLocalSkillKey;
+                pendingSkillPrevHash = shot != null ? (shot.FrameHash ?? "") : "";
+            } else if(executionMode == "drive" && !browserOnly && !wecom && copy == null && !Native.IsDesktopWindow(selected) && actionKind != "switch_window" && actionKind != "launch_app") {
+                DesktopSkillCache.ObserveActionSuccess(selected.App, shot.InputBounds, action, shot, lastExecutedAction, lastExecutedApp);
+            }
+            if(actionKind != "switch_window" && actionKind != "launch_app") {
+                lastExecutedAction = action;
+                lastExecutedApp = selected.App;
+            }
             if(advance && followApp.Length==0 && actionKind!="switch_window") await WaitForFrameSettleAsync(selected, shot != null ? shot.FrameHash : "", executionMode, id, connectionToken, version);
         } catch(ForegroundInUse) {
             if(CurrentOperation(id,connectionToken,version))status.Text=WaitingForForeground;
             return;
         } catch(Exception e) {
             if(version!=epoch || taskId!=id || closing)return;
+            lastStepOutcomeUncertainOrBlocked = true;
+            if(!String.IsNullOrEmpty(pendingSkillKey)) { DesktopSkillCache.Invalidate(pendingSkillKey); pendingSkillKey = ""; pendingSkillPrevHash = ""; }
             string knownOutcome;
             bool wasVerified=commandId.Length>0 && journal.TryGetValue(commandId,out knownOutcome) && knownOutcome=="ok";
             LocalPause();RestoreSelfAfterTask();status.Text=FailureText(e);if(!wasVerified)failure=e;
@@ -3045,6 +3164,31 @@ static partial class Native {
         {"CTRL_SHIFT_N",new ushort[]{17,16,78}},
         {"ENTER",new ushort[]{13}}, {"TAB",new ushort[]{9}}, {"SHIFT_TAB",new ushort[]{16,9}}, {"ESC",new ushort[]{27}}, {"BACKSPACE",new ushort[]{8}}, {"LEFT",new ushort[]{37}}, {"RIGHT",new ushort[]{39}}, {"UP",new ushort[]{38}}, {"DOWN",new ushort[]{40}}, {"HOME",new ushort[]{36}}, {"END",new ushort[]{35}}, {"PAGEUP",new ushort[]{33}}, {"PAGEDOWN",new ushort[]{34}}, {"CTRL_A",new ushort[]{17,65}}, {"CTRL_S",new ushort[]{17,83}}, {"CTRL_Z",new ushort[]{17,90}}
     };
+    static readonly Dictionary<string,ushort> MediaKeys = new Dictionary<string,ushort>(StringComparer.Ordinal) {
+        {"media_play_pause", 0xB3},
+        {"media_next", 0xB0},
+        {"media_prev", 0xB1},
+        {"volume_mute", 0xAD},
+        {"volume_up", 0xAF},
+        {"volume_down", 0xAE}
+    };
+    /// <summary>判断是否为 L0 系统级零识屏媒体控制原生动作。</summary>
+    public static bool IsMediaNativeAction(string action) {
+        return !String.IsNullOrEmpty(action) && MediaKeys.ContainsKey(action);
+    }
+    /// <summary>通过标准 SendInput 虚拟媒体键执行系统级媒体或音量控制（0 截屏、不抢焦点）。</summary>
+    public static void SendMediaControl(string nativeAction) {
+        ushort vk;
+        if (nativeAction == null || !MediaKeys.TryGetValue(nativeAction, out vk))
+            throw new Exception("不支持的系统媒体控制动作");
+        int repeat = (nativeAction == "volume_up" || nativeAction == "volume_down") ? 4 : 1;
+        var inputs = new List<INPUT>();
+        for (int i = 0; i < repeat; i++) {
+            inputs.Add(K(vk, 0));
+            inputs.Add(K(vk, 2));
+        }
+        Send(inputs.ToArray());
+    }
     static readonly Dictionary<string,string[]> WhitelistAppSpecs = new Dictionary<string,string[]>(StringComparer.OrdinalIgnoreCase) {
         {"notepad", new[]{"记事本","notepad.exe","notepad"}},
         {"explorer", new[]{"文件资源管理器","explorer.exe","explorer"}},
@@ -3589,6 +3733,7 @@ static partial class Native {
             if(StopKey.SelectShortcut(m=>m==3)!="Ctrl+Alt+X")throw new Exception("Primary stop shortcut mismatch");
             bool blocked=false;try{StopKey.SelectShortcut(m=>false);}catch{blocked=true;}if(!blocked)throw new Exception("Executor started without a stop shortcut");
             if(!IsSystemNotepad(Path.Combine(Environment.SystemDirectory,"notepad.exe"))||IsSystemNotepad(Path.Combine(Path.GetTempPath(),"notepad.exe")))throw new Exception("Notepad identity check failed");
+            if(!IsMediaNativeAction("media_play_pause")||!IsMediaNativeAction("media_next")||!IsMediaNativeAction("volume_mute")||!IsMediaNativeAction("volume_up")||!IsMediaNativeAction("volume_down")||IsMediaNativeAction("powershell"))throw new Exception("Media native action whitelist check failed");
             if(UnicodeChunkLength("1234567\U0001F6009",0)!=7 || UnicodeChunkLength("abcdefghijk",0)!=8 || UnicodeChunkLength("abcdefghijk",8)!=3)throw new Exception("Unicode input batch split a surrogate pair or exceeded its safe limit");
             foreach(int message in new[]{0x0200,0x0202,0x0205,0x0208,0x020C})if(MouseInputReason(message,0)!=null)throw new Exception("Mouse movement/release incorrectly took over");
             foreach(int message in new[]{0x0201,0x0204,0x0207,0x020B,0x020A,0x020E}) {

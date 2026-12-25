@@ -5,8 +5,10 @@ import {
   desktopActionSchema,
   desktopExecutionModes,
   desktopLiveAskSchema,
+  desktopMediaControlIntent,
   desktopObservationSchema,
   desktopTaskSchema,
+  localProposalObservationSchema,
   parseLiveSteerModeHint,
 } from "../../packages/contracts/src/assistant-desktop.js";
 import {
@@ -296,5 +298,65 @@ describe("桌面副驾契约与 CLI 命令注册", () => {
 
     const artifactSrc = readFileSync("scripts/desktop-artifact.mjs", "utf8");
     expect(artifactSrc).toContain('"apps/desktop/SkydiveHud.cs"');
+    expect(artifactSrc).toContain('"apps/desktop/DesktopSkillCache.cs"');
+    expect(artifactSrc).toContain('"apps/desktop/DesktopLocalPlanner.cs"');
+  });
+
+  test("desktopMediaControlIntent 严格识别纯系统级媒体控制短句并拒绝带应用名/歌名/复合指令", () => {
+    expect(desktopMediaControlIntent("下一首")).toBe("media_next");
+    expect(desktopMediaControlIntent("小序，帮我切换下一首。")).toBe("media_next");
+    expect(desktopMediaControlIntent("暂停播放")).toBe("media_play_pause");
+    expect(desktopMediaControlIntent("在我的电脑上继续播放")).toBe("media_play_pause");
+    expect(desktopMediaControlIntent("上一首")).toBe("media_prev");
+    expect(desktopMediaControlIntent("静音")).toBe("volume_mute");
+    expect(desktopMediaControlIntent("调大音量")).toBe("volume_up");
+    expect(desktopMediaControlIntent("声音小一点")).toBe("volume_down");
+
+    expect(desktopMediaControlIntent("打开汽水音乐，播放爱你")).toBeUndefined();
+    expect(desktopMediaControlIntent("在网易云切歌")).toBeUndefined();
+    expect(desktopMediaControlIntent("把音量调到 50%")).toBeUndefined();
+    expect(desktopMediaControlIntent("暂停播放然后打开记事本")).toBeUndefined();
+  });
+
+  test("localProposalObservationSchema 允许轻量化动作提案并严禁夹带图片位图", () => {
+    const validProposal = localProposalObservationSchema.parse({
+      requestId: randomUUID(),
+      window: "汽水音乐",
+      application: "SodaMusic.exe",
+      localProposal: true,
+      proposalSource: "local_subscription",
+      proposedAction: {
+        kind: "click",
+        x: 320,
+        y: 42,
+        button: "left",
+        description: "点击搜索框",
+      },
+      localEngine: "codex",
+      localModel: "gpt-6.3-astra",
+      localUsage: { inputTokens: 1200, outputTokens: 80, totalTokens: 1280 },
+    });
+    expect(validProposal.localProposal).toBe(true);
+    expect(
+      localProposalObservationSchema.safeParse({
+        requestId: randomUUID(),
+        window: "汽水音乐",
+        application: "SodaMusic.exe",
+        localProposal: true,
+        proposalSource: "local_subscription",
+        image: "AAAA",
+        proposedAction: { kind: "wait", description: "等待" },
+      }).success,
+    ).toBe(false);
+    expect(
+      localProposalObservationSchema.safeParse({
+        requestId: randomUUID(),
+        window: "汽水音乐",
+        application: "SodaMusic.exe",
+        localProposal: true,
+        proposalSource: "local_skill_cache",
+        proposedAction: { kind: "shell", description: "越权" },
+      }).success,
+    ).toBe(false);
   });
 });
