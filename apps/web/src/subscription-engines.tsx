@@ -134,6 +134,117 @@ const readModels = (owner: string, profile: string) =>
 
 // 按 owner:profile 在当前页面会话内缓存各账号实时拉取的模型目录、官方额度与失败冷却时间，供大弹窗、后台路由器与底部浮层共享。
 export const subscriptionModelsEvent = "xuti-subscription-models-changed";
+const SUBSCRIPTION_ACCOUNTS_CHANGED_EVENT =
+  "xuti-subscription-accounts-changed";
+
+type SubscriptionAccountsChangedDetail = {
+  owner: string;
+  snapshot: Snapshot;
+};
+
+/**
+ * 创建优先由独立 Blob Web Worker 驱动的后台定时器：
+ * Dedicated Worker 不受 Chromium 主线程后台 60s 强节流影响，
+ * 若 CSP/环境禁用 Blob Worker 则自动回退到 window.setTimeout。
+ */
+function createBackgroundScheduler() {
+  let disposed = false;
+  let worker: Worker | undefined;
+  let workerUrl = "";
+  let fallbackTimer = 0;
+  let seq = 0;
+  let pendingId = 0;
+  let pendingCb: (() => void) | undefined;
+
+  const clear = () => {
+    pendingCb = undefined;
+    if (fallbackTimer) {
+      window.clearTimeout(fallbackTimer);
+      fallbackTimer = 0;
+    }
+    if (worker && pendingId) {
+      worker.postMessage({ op: "clear", id: pendingId });
+      pendingId = 0;
+    }
+  };
+
+  try {
+    if (typeof Worker !== "undefined" && typeof Blob !== "undefined") {
+      const source =
+        "const t=new Map();self.onmessage=e=>{const d=e.data||{};if(d.op==='clear'){const h=t.get(d.id);if(h){clearTimeout(h);t.delete(d.id);}return;}if(d.op==='set'){const h=setTimeout(()=>{t.delete(d.id);self.postMessage(d.id);},d.ms);t.set(d.id,h);}};";
+      workerUrl = URL.createObjectURL(
+        new Blob([source], { type: "application/javascript" }),
+      );
+      worker = new Worker(workerUrl);
+      worker.onmessage = (event: MessageEvent<number>) => {
+        if (disposed || event.data !== pendingId) return;
+        const cb = pendingCb;
+        pendingId = 0;
+        pendingCb = undefined;
+        cb?.();
+      };
+      worker.onerror = () => {
+        if (worker) {
+          worker.terminate();
+          worker = undefined;
+        }
+        if (workerUrl) {
+          URL.revokeObjectURL(workerUrl);
+          workerUrl = "";
+        }
+        if (!disposed && pendingCb && !fallbackTimer) {
+          const cb = pendingCb;
+          pendingId = 0;
+          fallbackTimer = window.setTimeout(() => {
+            fallbackTimer = 0;
+            const current = pendingCb;
+            pendingCb = undefined;
+            (current ?? cb)();
+          }, 1300);
+        }
+      };
+    }
+  } catch {
+    worker = undefined;
+    if (workerUrl) {
+      URL.revokeObjectURL(workerUrl);
+      workerUrl = "";
+    }
+  }
+
+  return {
+    schedule(delayMs: number, cb: () => void) {
+      if (disposed) return;
+      clear();
+      pendingCb = cb;
+      if (worker) {
+        const id = ++seq;
+        pendingId = id;
+        worker.postMessage({ op: "set", id, ms: delayMs });
+      } else {
+        fallbackTimer = window.setTimeout(() => {
+          fallbackTimer = 0;
+          const current = pendingCb;
+          pendingCb = undefined;
+          current?.();
+        }, delayMs);
+      }
+    },
+    clear,
+    dispose() {
+      disposed = true;
+      clear();
+      if (worker) {
+        worker.terminate();
+        worker = undefined;
+      }
+      if (workerUrl) {
+        URL.revokeObjectURL(workerUrl);
+        workerUrl = "";
+      }
+    },
+  };
+}
 const modelsCache = new Map<string, SubscriptionModelOption[]>();
 const modelsErrorMap = new Map<string, string>();
 const modelsInFlight = new Map<string, Promise<void>>();
@@ -259,6 +370,8 @@ export function useSubscriptionPriority(owner: string) {
   );
   const snapshotRef = useRef<Snapshot | undefined>(snapshot);
   snapshotRef.current = snapshot;
+  const modeRef = useRef<SubscriptionRoutingMode>(mode);
+  modeRef.current = mode;
   const modelsSupported = !!window.xutiDesktop?.subscriptionModels;
   const revision = useRef(0);
   useEffect(() => {
@@ -352,60 +465,122 @@ export function useSubscriptionPriority(owner: string) {
     });
   }
 
-  // 初始化读取本机账号列表并确定默认路由模式（首次或未显式关闭且有就绪账号时自动启用智能自由路由）
+  // 初始化读取本机账号列表并确定默认路由模式（冷启动校验中自动重试，弹窗新登录后自动上线）
   useEffect(() => {
     select(undefined);
     setSnapshot(undefined);
     if (!owner || !window.xutiDesktop?.subscriptionOptions) return;
-    let stored: string | null = null;
-    try {
-      stored = localStorage.getItem(key);
-    } catch {
-      stored = null;
-    }
-    if (stored === "off") return;
-    const current = ++revision.current;
-    void call<Snapshot>(owner, "list")
-      .then((snap) => {
-        if (current !== revision.current) return;
-        setSnapshot(snap);
-        const readySet = new Set<Engine>(
-          snap.runtimes.filter((r) => r.state === "就绪").map((r) => r.engine),
-        );
-        const loggedReady = snap.accounts.filter(
-          (a) => a.status && a.status !== "已退出" && readySet.has(a.engine),
-        );
-        if (!loggedReady.length) return;
-        if (stored && stored.startsWith("pinned:")) {
-          const pinnedProfile = stored.slice("pinned:".length).split("|")[0];
-          const found = loggedReady.find((a) => a.profile === pinnedProfile);
-          if (found) {
-            select({
-              owner,
-              mode: "pinned",
-              account: found,
-              generation: current,
-            });
-            return;
-          }
-        } else if (stored && stored !== "auto") {
-          // 历史版本未带 pinned: 前缀的纯 profile 存储自动升级为智能自由路由，避免老用户被暗中锁死单号
-          try {
-            localStorage.setItem(key, "auto");
-          } catch {
-            /* session only */
-          }
+    const readStoredMode = () => {
+      try {
+        return localStorage.getItem(key);
+      } catch {
+        return null;
+      }
+    };
+    const applySnapshot = (
+      snap: Snapshot,
+      generation: number,
+      allowAutoStart: boolean,
+    ) => {
+      setSnapshot(snap);
+      const readySet = new Set<Engine>(
+        snap.runtimes.filter((r) => r.state === "就绪").map((r) => r.engine),
+      );
+      const loggedReady = snap.accounts.filter(
+        (a) => a.status && a.status !== "已退出" && readySet.has(a.engine),
+      );
+      if (!loggedReady.length) return false;
+      if (!allowAutoStart) return true;
+      const stored = readStoredMode();
+      if (stored === "off") return true;
+      if (stored && stored.startsWith("pinned:")) {
+        const pinnedProfile = stored.slice("pinned:".length).split("|")[0];
+        const found = loggedReady.find((a) => a.profile === pinnedProfile);
+        if (found) {
+          select({
+            owner,
+            mode: "pinned",
+            account: found,
+            generation,
+          });
+          return true;
         }
-        // 默认开启智能自由路由，跨本机全部已登录且就绪的 Codex / Antigravity 账号按难度与额度切换
-        select({
-          owner,
-          mode: "auto",
-          generation: current,
+      } else if (stored && stored !== "auto") {
+        // 历史版本未带 pinned: 前缀的纯 profile 存储自动升级为智能自由路由，避免老用户被暗中锁死单号
+        try {
+          localStorage.setItem(key, "auto");
+        } catch {
+          /* session only */
+        }
+      }
+      // 默认开启智能自由路由，跨本机全部已登录且就绪的 Codex / Antigravity 账号按难度与额度切换
+      select({
+        owner,
+        mode: "auto",
+        generation,
+      });
+      return true;
+    };
+
+    const onAccountsChanged = (event: Event) => {
+      const detail = (event as CustomEvent<SubscriptionAccountsChangedDetail>)
+        .detail;
+      if (!detail || detail.owner !== owner) return;
+      const shouldStart =
+        modeRef.current === "off" && readStoredMode() !== "off";
+      if (shouldStart) {
+        const gen = ++revision.current;
+        applySnapshot(detail.snapshot, gen, true);
+      } else {
+        setSnapshot(detail.snapshot);
+      }
+    };
+    window.addEventListener(
+      SUBSCRIPTION_ACCOUNTS_CHANGED_EVENT,
+      onAccountsChanged,
+    );
+
+    let cancelled = false;
+    let retryTimer = 0;
+    let pendingRetries = 0;
+    let errorRetries = 0;
+    const bootstrap = () => {
+      if (cancelled || readStoredMode() === "off") return;
+      const current = ++revision.current;
+      void call<Snapshot>(owner, "list")
+        .then((snap) => {
+          if (cancelled || current !== revision.current) return;
+          errorRetries = 0;
+          const activated = applySnapshot(snap, current, true);
+          if (
+            !activated &&
+            snap.runtimes.some((r) => pending(r.state)) &&
+            pendingRetries < 90
+          ) {
+            // 桌面端启动时仍在校验/下载 CLI，持续轮询等待就绪后自动拉起在线租约
+            pendingRetries += 1;
+            retryTimer = window.setTimeout(bootstrap, 2000);
+          }
+        })
+        .catch(() => {
+          if (cancelled || current !== revision.current) return;
+          if (errorRetries < 3) {
+            errorRetries += 1;
+            retryTimer = window.setTimeout(bootstrap, errorRetries * 2000);
+          }
         });
-      })
-      .catch(() => {});
+    };
+    if (readStoredMode() !== "off") {
+      bootstrap();
+    }
     return () => {
+      cancelled = true;
       revision.current++;
+      if (retryTimer) window.clearTimeout(retryTimer);
+      window.removeEventListener(
+        SUBSCRIPTION_ACCOUNTS_CHANGED_EVENT,
+        onAccountsChanged,
+      );
     };
   }, [owner, key]);
 
@@ -514,9 +689,10 @@ export function useSubscriptionPriority(owner: string) {
       }
     };
     let closed = false,
-      timer = 0,
       expiry = 0,
-      started = false;
+      started = false,
+      consecutiveFailures = 0;
+    const scheduler = createBackgroundScheduler();
     const post = async (op: string, extra: Record<string, unknown> = {}) =>
       (
         await api(
@@ -974,60 +1150,89 @@ export function useSubscriptionPriority(owner: string) {
           return;
         }
         window.clearTimeout(expiry);
+        consecutiveFailures = 0;
         if (!data.active) {
+          if (data.reason === "replaced") {
+            cancelAll();
+            setState("已在其他窗口切换");
+            return;
+          }
+          // 休眠/断网超过清理窗口导致旧租约被移除，降回 start 状态并自动重连
+          started = false;
           cancelAll();
-          setState("已在其他窗口切换");
-          return;
+          setState("正在重新连接");
+        } else {
+          expiry = window.setTimeout(() => {
+            cancelAll();
+            setState("连接中断，自动重连中");
+          }, 80_000);
+          const newlyOnline = !started;
+          started = true;
+          if (newlyOnline) emitSubscriptionOnline(owner);
+          for (const [id, entry] of running) {
+            if (
+              entry.task.delegated || entry.task.agent || entry.task.parallel
+                ? data.agents && !data.agents.current.includes(id)
+                : data.current !== id
+            )
+              cancel(id);
+          }
+          if (data.agents) waiting = data.agents.waiting;
+          for (const task of [data.task, data.agents?.task]) {
+            if (task && !running.has(task.id)) running.set(task.id, { task });
+          }
+          for (const { task, route } of running.values())
+            if (!route) void run(task);
+          publish();
+          if (!running.size)
+            setState((s) => (s === "本轮未返回" ? s : "已连接"));
         }
-        expiry = window.setTimeout(() => {
-          cancelAll();
-          setState("连接中断");
-        }, 12000);
-        const newlyOnline = !started;
-        started = true;
-        if (newlyOnline) emitSubscriptionOnline(owner);
-        for (const [id, entry] of running) {
-          if (
-            entry.task.delegated || entry.task.agent || entry.task.parallel
-              ? data.agents && !data.agents.current.includes(id)
-              : data.current !== id
-          )
-            cancel(id);
-        }
-        if (data.agents) waiting = data.agents.waiting;
-        for (const task of [data.task, data.agents?.task]) {
-          if (task && !running.has(task.id)) running.set(task.id, { task });
-        }
-        for (const { task, route } of running.values())
-          if (!route) void run(task);
-        publish();
-        if (!running.size) setState((s) => (s === "本轮未返回" ? s : "已连接"));
       } catch {
-        if (!closed) setState("连接中断");
+        if (!closed) {
+          consecutiveFailures += 1;
+          setState("连接中断，自动重连中");
+        }
       } finally {
         polling = false;
       }
       if (!closed) {
-        window.clearTimeout(timer);
-        timer = window.setTimeout(
-          tick,
-          waiting && running.size < agentSlots ? 200 : 1300,
-        );
+        const nextDelay =
+          consecutiveFailures > 0
+            ? Math.min(
+                10_000,
+                1500 * Math.pow(2, Math.min(consecutiveFailures - 1, 3)),
+              )
+            : !started
+              ? 1000
+              : waiting && running.size < agentSlots
+                ? 200
+                : 1300;
+        scheduler.schedule(nextDelay, () => void tick());
       }
     };
     const handleWake = (event: Event) => {
       const targetOwner = (event as CustomEvent<string | undefined>).detail;
       if (targetOwner && targetOwner !== owner) return;
       if (closed || !started || polling) return;
-      window.clearTimeout(timer);
+      scheduler.clear();
+      void tick();
+    };
+    const handleResume = () => {
+      if (document.hidden || closed || polling) return;
+      consecutiveFailures = 0;
+      scheduler.clear();
       void tick();
     };
     window.addEventListener(SUBSCRIPTION_WAKE_EVENT, handleWake);
+    window.addEventListener("online", handleResume);
+    document.addEventListener("visibilitychange", handleResume);
     void tick();
     return () => {
       closed = true;
       window.removeEventListener(SUBSCRIPTION_WAKE_EVENT, handleWake);
-      window.clearTimeout(timer);
+      window.removeEventListener("online", handleResume);
+      document.removeEventListener("visibilitychange", handleResume);
+      scheduler.dispose();
       window.clearTimeout(expiry);
       cancelAll();
       void post("stop").catch(() => {});
@@ -1275,6 +1480,12 @@ export function SubscriptionEngines({
       const next = await call<Snapshot>(owner, "list");
       if (rev !== revision.current) return;
       setSnapshot(next);
+      window.dispatchEvent(
+        new CustomEvent<SubscriptionAccountsChangedDetail>(
+          SUBSCRIPTION_ACCOUNTS_CHANGED_EVENT,
+          { detail: { owner, snapshot: next } },
+        ),
+      );
       select((id) =>
         next.accounts.some((a) => a.profile === id)
           ? id

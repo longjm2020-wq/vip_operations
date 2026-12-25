@@ -65,6 +65,8 @@ export const exchangeSchema = z.discriminatedUnion("op", [
     .strict(),
 ]);
 const table = "public.subscription_inference";
+/** 订阅在线租约有效期（秒）：高于 Chromium 后台 60s 节流上限与单次网络超时，避免最小化/切后台误掉线。 */
+export const SUBSCRIPTION_LEASE_SECONDS = 75;
 const reset =
   "job_id=NULL, deadline=NULL, request_cipher=NULL, answer_cipher=NULL";
 
@@ -83,7 +85,7 @@ export async function exchange(
     );
     await db.$executeRawUnsafe(
       `INSERT INTO ${table}(owner_id,client_id,engine,online_until,agent_slots,ready_profiles,capabilities)
-      VALUES($1::bigint,$2::uuid,$3,now()+interval '12 seconds',$4::int,$5::uuid[],$6::jsonb)
+      VALUES($1::bigint,$2::uuid,$3,now()+interval '${SUBSCRIPTION_LEASE_SECONDS} seconds',$4::int,$5::uuid[],$6::jsonb)
       ON CONFLICT(owner_id) DO UPDATE SET client_id=excluded.client_id,engine=excluded.engine,
         agent_slots=excluded.agent_slots,online_until=excluded.online_until,
         ready_profiles=excluded.ready_profiles,capabilities=excluded.capabilities,${reset}`,
@@ -131,7 +133,7 @@ export async function exchange(
       tx,
       `WITH claimed AS (
     SELECT owner_id,job_id,request_cipher,deadline FROM ${table} WHERE owner_id=$1::bigint AND client_id=$2::uuid FOR UPDATE
-  ) UPDATE ${table} t SET online_until=now()+interval '12 seconds',request_cipher=NULL,
+  ) UPDATE ${table} t SET online_until=now()+interval '${SUBSCRIPTION_LEASE_SECONDS} seconds',request_cipher=NULL,
       ready_profiles=CASE WHEN $3::boolean THEN $4::uuid[] ELSE t.ready_profiles END,
       capabilities=CASE WHEN $5::boolean THEN $6::jsonb ELSE t.capabilities END
     FROM claimed c WHERE t.owner_id=c.owner_id AND t.client_id=$2::uuid
@@ -149,7 +151,19 @@ export async function exchange(
         : undefined;
     return { row, claim };
   });
-  if (!row) return { active: false };
+  if (!row) {
+    // 区分“被其他在线窗口接管”与“休眠/断网后租约已被清理”，以便前端决定退让还是自动重新 start
+    const activeOther = await one(
+      db,
+      `SELECT 1 FROM ${table}
+       WHERE owner_id=$1::bigint AND client_id<>$2::uuid AND online_until>now()`,
+      ...key,
+    );
+    return {
+      active: false,
+      reason: activeOther ? ("replaced" as const) : ("expired" as const),
+    };
+  }
   if (row.valid && row.request_cipher) {
     try {
       await assertUserAiQuota(owner);

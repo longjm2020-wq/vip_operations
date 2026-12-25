@@ -388,8 +388,8 @@ export function PersonalAssistantProvider({
   const inWorkspace = location.pathname === "/my-workspace";
   const [enginesOpen,setEnginesOpen] = useState(false);
   useEffect(()=>{
-    setEnginesOpen(inWorkspace && new URLSearchParams(location.search).get("engines")==="1");
-  },[inWorkspace,location.search,user.id]);
+    if(!inWorkspace) setEnginesOpen(false);
+  },[inWorkspace,user.id]);
   const available = assistantNavigationTools({
     permissions: user.permissions,
     roleCodes: user.roleCodes,
@@ -3957,21 +3957,25 @@ export function PersonalAssistantProvider({
     if (!allowed || location.pathname !== "/my-workspace") return;
     const params = new URLSearchParams(location.search);
     const target = params.get("assistant");
+    const wantsEngines =
+      target === "engines" || params.get("engines") === "1";
+    const assistantTargets = [
+      "chat",
+      "team",
+      "desktop",
+      "browser",
+      "voice",
+      "tasks",
+      "employees",
+      "goals",
+      "knowledge",
+      "assets",
+      "plugins",
+      "cli",
+    ];
+    const isAssistantTarget = assistantTargets.includes(target || "");
     if (
-      ![
-        "chat",
-        "team",
-        "desktop",
-        "browser",
-        "voice",
-        "tasks",
-        "employees",
-        "goals",
-        "knowledge",
-        "assets",
-        "plugins",
-        "cli",
-      ].includes(target || "") ||
+      (!isAssistantTarget && !wantsEngines) ||
       consumedAssistantLink.current === location.key
     )
       return;
@@ -4002,7 +4006,8 @@ export function PersonalAssistantProvider({
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
         groupParam,
       );
-    params.delete("assistant");
+    if (wantsEngines) params.delete("engines");
+    if (target === "engines" || isAssistantTarget) params.delete("assistant");
     params.delete("connect");
     params.delete("group");
     navigate(
@@ -4013,7 +4018,9 @@ export function PersonalAssistantProvider({
       },
       { replace: true },
     );
+    if (wantsEngines) setEnginesOpen(true);
     // A settings deep link never starts recording or opens a voice session.
+    if (!isAssistantTarget) return;
     if (target === "voice") openVoiceSettings();
     else if (target === "desktop") {
       if (connect && nativeDesktop) {

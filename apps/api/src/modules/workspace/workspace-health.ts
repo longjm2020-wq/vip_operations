@@ -91,6 +91,7 @@ export async function readWorkspaceHealth(
         Boolean(d.engine_ready),
       );
 
+      const isSuperAdmin = Boolean(c.actor.roleCodes?.includes("SUPER_ADMIN"));
       const items: WorkspaceHealthItem[] = [
         {
           key: "subscription",
@@ -113,7 +114,7 @@ export async function readWorkspaceHealth(
           summary: dictation.ready
             ? dictation.message
             : "云端听写暂未就绪，已自动启用浏览器本地实时听写兜底",
-          ...(!dictation.ready
+          ...(!dictation.ready && isSuperAdmin
             ? {
                 actionLabel: "配置云端听写",
                 actionHref: "/settings/ai",
@@ -159,7 +160,7 @@ export async function readWorkspaceHealth(
                 : totalRelays > 0
                   ? `已启用 ${totalRelays} 个手动专用中转站（仅显式绑定生效）`
                   : "未启用额外中转站；常规对话仍可由个人订阅主通道承载",
-          ...(nonAiHubMixRelays === 0 && !subOnline
+          ...(nonAiHubMixRelays === 0 && !subOnline && isSuperAdmin
             ? {
                 actionLabel: "模型管理",
                 actionHref: "/settings/ai",

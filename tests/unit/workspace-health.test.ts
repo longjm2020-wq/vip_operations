@@ -94,4 +94,32 @@ describe("工作台全链路健康自检", () => {
     expect(voice?.status).toBe("degraded");
     expect(voice?.summary).toContain("浏览器本地实时听写兜底");
   });
+
+  it("普通用户在离线状态下仅保留「去连接订阅」入口，不返回无权限的 /settings/ai 跳转", async () => {
+    const normalUser: Context = {
+      actor: {
+        id: "2",
+        username: "operator",
+        displayName: "运营",
+        permissions: ["product.read", "product.update"],
+        roleCodes: ["OPERATOR"],
+      },
+      requestId: "00000000-0000-4000-8000-000000000002",
+    };
+    mocks.subscriptionOnline.mockResolvedValue(false);
+    mocks.readDictationStatus.mockResolvedValue({
+      ready: false,
+      maxSeconds: 25,
+      message: "未配置",
+    });
+    mocks.rows.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+    const report = await readWorkspaceHealth(normalUser);
+    const sub = report.items.find((i) => i.key === "subscription");
+    const voice = report.items.find((i) => i.key === "voice");
+    const relay = report.items.find((i) => i.key === "relay");
+    expect(sub?.actionLabel).toBe("去连接订阅");
+    expect(sub?.actionHref).toBe("/my-workspace?assistant=engines");
+    expect(voice?.actionHref).toBeUndefined();
+    expect(relay?.actionHref).toBeUndefined();
+  });
 });

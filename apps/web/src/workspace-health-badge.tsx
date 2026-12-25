@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Button, Popover, Tag } from "antd";
 import {
@@ -14,6 +14,7 @@ import type {
   WorkspaceHealthStatus,
 } from "../../../packages/contracts/src/personal-assistant";
 import { api } from "./api";
+import { SUBSCRIPTION_ONLINE_EVENT } from "./subscription-stream";
 
 const STATUS_META: Record<
   WorkspaceHealthStatus,
@@ -51,6 +52,19 @@ export function WorkspaceHealthBadge() {
     staleTime: 60 * 1000,
     retry: 1,
   });
+
+  useEffect(() => {
+    const onSubscriptionOnline = () => {
+      void health.refetch();
+    };
+    window.addEventListener(SUBSCRIPTION_ONLINE_EVENT, onSubscriptionOnline);
+    return () => {
+      window.removeEventListener(
+        SUBSCRIPTION_ONLINE_EVENT,
+        onSubscriptionOnline,
+      );
+    };
+  }, [health.refetch]);
 
   if (health.isError && !health.data) return null;
   const report = health.data;
