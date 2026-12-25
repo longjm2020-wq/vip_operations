@@ -213,8 +213,13 @@ export class AssistantEmployeeController {
   }
   @Get("goals")
   @Header("Cache-Control", "private, no-store")
-  goals(@Req() request: AuthRequest) {
-    return listGoals(context(request));
+  goals(
+    @Req() request: AuthRequest,
+    @Query("trashed") trashed?: string,
+  ) {
+    return listGoals(context(request), {
+      trashed: trashed === "1" || trashed === "true",
+    });
   }
   @Get("goals/:id/deliveries")
   @Header("Cache-Control", "private, no-store")

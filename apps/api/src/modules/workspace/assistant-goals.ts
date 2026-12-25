@@ -64,7 +64,7 @@ export async function operatingNotices(c:Context){
     r.status AS task_status
     FROM public.personal_assistant_goals g
     LEFT JOIN public.personal_assistant_team_runs r ON r.id=g.active_run_id AND r.user_id=g.user_id
-    WHERE g.user_id=$1::bigint AND g.config->>'operations' IN ('materials','compass')
+    WHERE g.user_id=$1::bigint AND g.deleted_at IS NULL AND g.config->>'operations' IN ('materials','compass')
       AND (g.status IN ('BLOCKED','REVIEW','DONE') OR
         (g.status='ACTIVE' AND (r.status IN ('FAILED','NEEDS_USER') OR (g.active_run_id IS NULL AND g.completed>0))))
     ORDER BY (g.status IN ('REVIEW','BLOCKED') OR COALESCE(r.status IN ('FAILED','NEEDS_USER'),false)) DESC,
@@ -82,8 +82,12 @@ export async function operatingNotices(c:Context){
   }));
 }
 
-export async function listGoals(c: Context): Promise<AssistantGoal[]> {
+export async function listGoals(
+  c: Context,
+  options: { trashed?: boolean } = {},
+): Promise<AssistantGoal[]> {
   requireAssistant(c);
+  const trashed = Boolean(options.trashed);
   const goals = await rows(
     db,
     `SELECT g.*, COALESCE(history.rounds,'[]'::jsonb) AS history
@@ -105,7 +109,13 @@ export async function listGoals(c: Context): Promise<AssistantGoal[]> {
    FROM public.personal_assistant_team_artifacts f WHERE f.run_id=a.run_id AND f.user_id=a.user_id
  ) delivery ON true
  WHERE a.goal_id=g.id AND a.user_id=g.user_id) history ON true
- WHERE g.user_id=$1::bigint ORDER BY (g.status IN ('DONE','STOPPED')),g.created_at DESC`,
+ WHERE g.user_id=$1::bigint AND ${
+   trashed ? "g.deleted_at IS NOT NULL" : "g.deleted_at IS NULL"
+ } ORDER BY ${
+   trashed
+     ? "g.deleted_at DESC,g.created_at DESC"
+     : "(g.status IN ('DONE','STOPPED')),g.created_at DESC"
+ }`,
     c.actor.id,
   );
   return goals.map((g) => ({
@@ -115,6 +125,7 @@ export async function listGoals(c: Context): Promise<AssistantGoal[]> {
     status: g.status,
     nextDueAt: iso(g.next_due_at),
     deadlineAt: g.deadline_at ? iso(g.deadline_at) : undefined,
+    ...(g.deleted_at ? { deletedAt: iso(g.deleted_at) } : {}),
     note: g.note,
     activeId: g.active_run_id || undefined,
     history: g.history,
@@ -185,7 +196,7 @@ export async function controlGoal(c: Context, id: string, input: unknown) {
       c.actor.id,
     );
     if (!g) fail("NOT_FOUND", "目标不存在", 404);
-    if (g.version !== version || ["DONE", "STOPPED"].includes(g.status))
+    if (g.version !== version)
       fail("GOAL_CHANGED", "目标状态已变化，请刷新后再操作");
     const run = g.active_run_id
       ? await one(
@@ -195,6 +206,50 @@ export async function controlGoal(c: Context, id: string, input: unknown) {
           c.actor.id,
         )
       : null;
+    if (action === "trash") {
+      if (g.deleted_at) fail("GOAL_CHANGED", "目标已在回收站中");
+      if (run && isLive(run.status)) {
+        await cancelLockedTeamRun(tx, c, g.active_run_id);
+      }
+      await tx.$executeRawUnsafe(
+        `UPDATE public.personal_assistant_goals
+         SET deleted_at=now(),
+             status=CASE WHEN status='ACTIVE' THEN 'PAUSED' ELSE status END,
+             version=version+1,
+             updated_at=now()
+         WHERE id=$1::uuid AND user_id=$2::bigint`,
+        g.id,
+        c.actor.id,
+      );
+      return;
+    }
+    if (action === "restore") {
+      if (!g.deleted_at) fail("GOAL_CHANGED", "目标不在回收站中");
+      await tx.$executeRawUnsafe(
+        `UPDATE public.personal_assistant_goals
+         SET deleted_at=NULL,
+             version=version+1,
+             updated_at=now()
+         WHERE id=$1::uuid AND user_id=$2::bigint`,
+        g.id,
+        c.actor.id,
+      );
+      return;
+    }
+    if (action === "purge") {
+      if (!g.deleted_at)
+        fail("GOAL_STATE", "请先将目标移入回收站后再彻底删除");
+      await tx.$executeRawUnsafe(
+        "DELETE FROM public.personal_assistant_goals WHERE id=$1::uuid AND user_id=$2::bigint",
+        g.id,
+        c.actor.id,
+      );
+      return;
+    }
+    if (g.deleted_at)
+      fail("GOAL_STATE", "回收站中的目标请先恢复后再操作");
+    if (["DONE", "STOPPED"].includes(g.status))
+      fail("GOAL_CHANGED", "目标状态已变化，请刷新后再操作");
     if (
       action === "increase" &&
       extra &&
@@ -267,7 +322,7 @@ async function reconcile() {
       `SELECT g.*,r.status AS result,r.state->'steps' AS steps,
  (SELECT array_agg(DISTINCT a.step_id) FROM public.personal_assistant_team_artifacts a WHERE a.run_id=r.id AND a.user_id=r.user_id AND a.status='ACCEPTED') AS accepted
  FROM public.personal_assistant_goals g JOIN public.personal_assistant_team_runs r ON r.id=g.active_run_id AND r.user_id=g.user_id
- WHERE g.status IN ('ACTIVE','PAUSED') AND r.status IN ('DONE','CANCELED') ORDER BY g.updated_at LIMIT 30 FOR UPDATE OF g,r SKIP LOCKED`,
+ WHERE g.deleted_at IS NULL AND g.status IN ('ACTIVE','PAUSED') AND r.status IN ('DONE','CANCELED') ORDER BY g.updated_at LIMIT 30 FOR UPDATE OF g,r SKIP LOCKED`,
     );
     for (const g of finished) {
       if (g.result === "CANCELED") {
@@ -369,7 +424,7 @@ export async function pollGoals(
     db,
     `SELECT g.*,g.user_id::text AS owner,
  (SELECT COALESCE(sum(a.used+a.held)*10000,0)::text FROM public.personal_assistant_goal_rounds a WHERE a.goal_id=g.id) AS consumed
- FROM public.personal_assistant_goals g WHERE g.status='ACTIVE' AND g.active_run_id IS NULL AND g.next_due_at<=now()
+ FROM public.personal_assistant_goals g WHERE g.deleted_at IS NULL AND g.status='ACTIVE' AND g.active_run_id IS NULL AND g.next_due_at<=now()
  ORDER BY g.deadline_at ASC NULLS LAST,g.next_due_at LIMIT 10`,
   );
   for (const g of due) {

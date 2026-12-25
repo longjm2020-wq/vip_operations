@@ -29,7 +29,17 @@ export const goalCreateSchema = z
 export type GoalConfig = z.infer<typeof goalCreateSchema>;
 export const goalControlSchema = z
   .object({
-    action: z.enum(["pause", "resume", "stop", "approve", "retry", "increase"]),
+    action: z.enum([
+      "pause",
+      "resume",
+      "stop",
+      "approve",
+      "retry",
+      "increase",
+      "trash",
+      "restore",
+      "purge",
+    ]),
     extra: z.number().int().min(1).max(10000).optional(),
     version: z.number().int().positive(),
   })
@@ -59,6 +69,7 @@ export type AssistantGoal = GoalConfig & {
   completed: number;
   version: number;
   activeId?: string;
+  deletedAt?: string;
   note: string;
   history: GoalRound[];
 };

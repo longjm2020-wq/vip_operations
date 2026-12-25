@@ -92,6 +92,7 @@ beforeAll(async () => {
     "090_assistant_team",
     "101_assistant_employees",
     "153_assistant_goals",
+    "170_assistant_goals_trash",
   ])
     await pg.exec(
       await readFile("packages/database/migrations/" + name + ".sql", "utf8"),
@@ -411,5 +412,64 @@ describe("工作台目标", () => {
     await finish((await read()).activeId!, false);
     await tick();
     expect(await read()).toMatchObject({ status: "BLOCKED", completed: 0 });
+  });
+  it("支持删除到回收站、回收站恢复与彻底删除，且回收站目标停止调度", async () => {
+    const g1 = sample();
+    await createGoal(owner, g1);
+    await tick();
+    const activeRunId = (await read()).activeId!;
+    const [run] = await claimAssistantRuns([randomUUID()]);
+    expect(run.id).toBe(activeRunId);
+
+    // 未进入回收站禁止直接彻底删除
+    await expect(
+      controlGoal(owner, g1.id, { action: "purge", version: 2 }),
+    ).rejects.toMatchObject({
+      response: {
+        error: {
+          code: "GOAL_STATE",
+          message: expect.stringContaining("回收站"),
+        },
+      },
+    });
+
+    // 移入回收站：自动取消运行中的执行群并置 PAUSED，默认列表隐藏、回收站可见
+    await controlGoal(owner, g1.id, { action: "trash", version: 2 });
+    expect(await listGoals(owner)).toHaveLength(0);
+    const trashed = await listGoals(owner, { trashed: true });
+    expect(trashed).toHaveLength(1);
+    expect(trashed[0].id).toBe(g1.id);
+    expect(trashed[0].status).toBe("PAUSED");
+    expect(trashed[0].deletedAt).toBeTruthy();
+    expect(trashed[0].history[0].status).toBe("CANCELED");
+
+    // 回收站目标禁止常规控制与后台派单
+    await expect(
+      controlGoal(owner, g1.id, { action: "resume", version: 3 }),
+    ).rejects.toMatchObject({
+      response: {
+        error: {
+          code: "GOAL_STATE",
+          message: expect.stringContaining("回收站"),
+        },
+      },
+    });
+    await tick();
+    expect((await listGoals(owner, { trashed: true }))[0].history).toHaveLength(1);
+
+    // 从回收站恢复后回到默认列表并保留历史
+    await controlGoal(owner, g1.id, { action: "restore", version: 3 });
+    expect(await listGoals(owner, { trashed: true })).toHaveLength(0);
+    const restored = await listGoals(owner);
+    expect(restored).toHaveLength(1);
+    expect(restored[0].id).toBe(g1.id);
+    expect(restored[0].deletedAt).toBeUndefined();
+    expect(restored[0].history).toHaveLength(1);
+
+    // 再次移入回收站并彻底删除
+    await controlGoal(owner, g1.id, { action: "trash", version: 4 });
+    await controlGoal(owner, g1.id, { action: "purge", version: 5 });
+    expect(await listGoals(owner)).toHaveLength(0);
+    expect(await listGoals(owner, { trashed: true })).toHaveLength(0);
   });
 });

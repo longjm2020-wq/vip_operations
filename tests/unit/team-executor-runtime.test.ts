@@ -159,6 +159,7 @@ beforeAll(async () => {
     ),
   );
   await f.db.exec(await readFile("packages/database/migrations/153_assistant_goals.sql", "utf8"));
+  await f.db.exec(await readFile("packages/database/migrations/170_assistant_goals_trash.sql", "utf8"));
 });
 afterAll(async () => {
   await f.db?.close();

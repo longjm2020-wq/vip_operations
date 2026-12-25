@@ -27,7 +27,7 @@ export async function attachGoalRound(
   const locked = await one(
     tx,
     `UPDATE public.personal_assistant_goals SET active_run_id=$1::uuid,version=version+1,updated_at=now()
- WHERE id=$2::uuid AND user_id=$3::bigint AND version=$4 AND completed=$5 AND status='ACTIVE' AND active_run_id IS NULL AND next_due_at<=now() RETURNING id`,
+ WHERE id=$2::uuid AND user_id=$3::bigint AND version=$4 AND completed=$5 AND deleted_at IS NULL AND status='ACTIVE' AND active_run_id IS NULL AND next_due_at<=now() RETURNING id`,
     runId,
     goal.id,
     owner,
@@ -56,7 +56,7 @@ export async function assertGoalResumable(
   const live = await one(
     tx,
     `SELECT g.id FROM public.personal_assistant_goals g JOIN public.personal_assistant_goal_rounds a ON a.run_id=g.active_run_id
- WHERE g.id=$1::uuid AND g.user_id=$2::bigint AND g.status='ACTIVE' AND g.active_run_id=$3::uuid AND a.used+a.held<a.allowance`,
+ WHERE g.id=$1::uuid AND g.user_id=$2::bigint AND g.deleted_at IS NULL AND g.status='ACTIVE' AND g.active_run_id=$3::uuid AND a.used+a.held<a.allowance`,
     goalId,
     owner,
     runId,

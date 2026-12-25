@@ -1,15 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import type { GoalDraft } from "./assistant-goal-draft";
 import { useQuery } from "@tanstack/react-query";
-import { Alert, Button, Popconfirm, Spin } from "antd";
+import { Alert, App, Button, Empty, Popconfirm, Spin, Tag } from "antd";
 import {
   FullscreenOutlined,
   FullscreenExitOutlined,
   AimOutlined,
+  ArrowLeftOutlined,
   ArrowRightOutlined,
   CheckCircleFilled,
+  DeleteOutlined,
   PlusOutlined,
   ReloadOutlined,
+  RollbackOutlined,
   ThunderboltOutlined,
 } from "@ant-design/icons";
 import { api } from "./api";
@@ -712,10 +715,18 @@ function GoalDetail({
   goal: g,
   refresh,
   subscriptionActive = false,
+  inTrash = false,
+  onTrashed,
+  onRestore,
+  onPurge,
 }: {
   goal: AssistantGoal;
   refresh: () => void;
   subscriptionActive?: boolean;
+  inTrash?: boolean;
+  onTrashed?: () => void;
+  onRestore?: () => Promise<void>;
+  onPurge?: () => Promise<void>;
 }) {
   const [view, setView] = useState(""),
     [busy, setBusy] = useState(false),
@@ -762,6 +773,7 @@ function GoalDetail({
         ...(action === "increase" ? { extra: Number(extra) } : {}),
       });
       setView("");
+      if (action === "trash") onTrashed?.();
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -807,7 +819,7 @@ function GoalDetail({
               {full ? "退出全屏" : "全屏展示"}
             </Button>
           )}
-          {live && (
+          {!inTrash && live && (
             <Button
               size="small"
               disabled={busy}
@@ -816,12 +828,12 @@ function GoalDetail({
               {paused ? "恢复" : "暂停"}
             </Button>
           )}
-          {g.status === "BLOCKED" && !g.activeId && (
+          {!inTrash && g.status === "BLOCKED" && !g.activeId && (
             <Button size="small" disabled={busy} onClick={() => void act("retry")}>
               重新派单
             </Button>
           )}
-          {ongoing && (
+          {!inTrash && ongoing && (
             <Popconfirm
               getPopupContainer={(node) => screen.current ?? node.parentElement!}
               title="停止这个目标？"
@@ -832,6 +844,74 @@ function GoalDetail({
             >
               <Button danger size="small" disabled={busy}>
                 停止
+              </Button>
+            </Popconfirm>
+          )}
+          {!inTrash && (
+            <Popconfirm
+              getPopupContainer={(node) => screen.current ?? node.parentElement!}
+              title="将该目标移入回收站？"
+              description={
+                ongoing
+                  ? "移入回收站后将停止当前推进并隐藏显示，后续可在回收站随时恢复。"
+                  : "移入回收站后将从列表隐藏，历史交付与轮次仍保留，可随时恢复。"
+              }
+              okText="移入回收站"
+              cancelText="取消"
+              onConfirm={() => act("trash")}
+            >
+              <Button
+                size="small"
+                icon={<DeleteOutlined />}
+                disabled={busy}
+              >
+                删除
+              </Button>
+            </Popconfirm>
+          )}
+          {inTrash && onRestore && (
+            <Button
+              type="primary"
+              size="small"
+              icon={<RollbackOutlined />}
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                setError("");
+                try {
+                  await onRestore();
+                } catch (e) {
+                  setError((e as Error).message);
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              恢复目标
+            </Button>
+          )}
+          {inTrash && onPurge && (
+            <Popconfirm
+              getPopupContainer={(node) => screen.current ?? node.parentElement!}
+              title="彻底删除这个目标？"
+              description="删除后无法恢复，历史轮次关联记录也会一并清除。"
+              okText="彻底删除"
+              okButtonProps={{ danger: true }}
+              cancelText="取消"
+              onConfirm={async () => {
+                setBusy(true);
+                setError("");
+                try {
+                  await onPurge();
+                } catch (e) {
+                  setError((e as Error).message);
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              <Button danger size="small" icon={<DeleteOutlined />} disabled={busy}>
+                彻底删除
               </Button>
             </Popconfirm>
           )}
@@ -903,7 +983,7 @@ function GoalDetail({
               : "等待小序分配员工，稍后在这里查看分工和成果。"}
         </p>
       )}
-      {((g.status === "BLOCKED" && !g.activeId) ||
+      {!inTrash && g.deletedAt === undefined && ((g.status === "BLOCKED" && !g.activeId) ||
         (g.status === "ACTIVE" &&
           g.activeId &&
           latest &&
@@ -947,7 +1027,7 @@ function GoalDetail({
           subscriptionActive={subscriptionActive}
         />
       )}
-      {g.status === "REVIEW" && round?.id === g.activeId && (
+      {!inTrash && g.status === "REVIEW" && round?.id === g.activeId && (
         <Button
           type="primary"
           disabled={busy}
@@ -974,8 +1054,12 @@ export function AssistantGoals({
   subscriptionSummary?: string;
 } = {}) {
   const user = useUser();
+  const { message } = App.useApp();
   const [selected, setSelected] = useState(initialId ?? ""),
-    [creating, setCreating] = useState(false);
+    [creating, setCreating] = useState(false),
+    [trashOpen, setTrashOpen] = useState(false),
+    [trashSelected, setTrashSelected] = useState(""),
+    [trashBusyId, setTrashBusyId] = useState("");
   const query = useQuery({
     queryKey: ["assistant-goals", user.id],
     queryFn: async () => (await api(root + "/goals")).data as AssistantGoal[],
@@ -988,9 +1072,54 @@ export function AssistantGoals({
         ? 6000
         : 30000,
   });
+  const trashQuery = useQuery({
+    queryKey: ["assistant-goals-trash", user.id],
+    queryFn: async () =>
+      (await api(root + "/goals?trashed=1")).data as AssistantGoal[],
+    staleTime: 15000,
+  });
   const goals = query.data || [];
+  const trashGoals = trashQuery.data || [];
   const current = goals.find((g) => g.id === selected) || goals[0];
-  const refresh = () => void query.refetch();
+  const currentTrashed = trashGoals.find((g) => g.id === trashSelected);
+  const refresh = () => {
+    void query.refetch();
+    void trashQuery.refetch();
+  };
+  const restoreGoal = async (g: AssistantGoal) => {
+    setTrashBusyId(g.id);
+    try {
+      await api(root + "/goals/" + g.id + "/control", "POST", {
+        action: "restore",
+        version: g.version,
+      });
+      message.success("已从回收站恢复目标");
+      setTrashSelected("");
+      setTrashOpen(false);
+      setSelected(g.id);
+      refresh();
+    } catch (e) {
+      message.error((e as Error).message || "恢复目标失败");
+    } finally {
+      setTrashBusyId("");
+    }
+  };
+  const purgeGoal = async (g: AssistantGoal) => {
+    setTrashBusyId(g.id);
+    try {
+      await api(root + "/goals/" + g.id + "/control", "POST", {
+        action: "purge",
+        version: g.version,
+      });
+      message.success("已彻底删除该目标");
+      if (trashSelected === g.id) setTrashSelected("");
+      refresh();
+    } catch (e) {
+      message.error((e as Error).message || "彻底删除失败");
+    } finally {
+      setTrashBusyId("");
+    }
+  };
   return (
     <section className="goal-workspace" aria-label="目标工作台">
       {query.error && (
@@ -1002,7 +1131,141 @@ export function AssistantGoals({
       )}
       {query.isLoading ? (
         <Spin />
-      ) : query.data && (draft || creating || !current) ? (
+      ) : trashOpen ? (
+        <div className="goal-columns">
+          <nav className="gw-toolbar" aria-label="目标回收站">
+            <strong>目标回收站（{trashGoals.length}）</strong>
+            <Button
+              size="small"
+              icon={<ArrowLeftOutlined />}
+              onClick={() => {
+                setTrashOpen(false);
+                setTrashSelected("");
+              }}
+            >
+              返回我的目标
+            </Button>
+            <Button
+              type="text"
+              aria-label="刷新回收站"
+              icon={<ReloadOutlined />}
+              onClick={refresh}
+            />
+          </nav>
+          {trashQuery.isLoading ? (
+            <Spin />
+          ) : trashGoals.length === 0 ? (
+            <div style={{ padding: "48px 16px" }}>
+              <Empty description="回收站暂无已删除的目标" />
+            </div>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {trashGoals.map((g) => (
+                  <div
+                    key={g.id}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      flexWrap: "wrap",
+                      gap: 10,
+                      padding: "12px 14px",
+                      borderRadius: 10,
+                      background:
+                        currentTrashed?.id === g.id
+                          ? "rgba(56, 189, 248, 0.12)"
+                          : "rgba(15, 23, 42, 0.65)",
+                      border:
+                        currentTrashed?.id === g.id
+                          ? "1px solid rgba(56, 189, 248, 0.45)"
+                          : "1px solid rgba(148, 163, 184, 0.18)",
+                    }}
+                  >
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 8,
+                          flexWrap: "wrap",
+                        }}
+                      >
+                        <strong style={{ color: "#f1f5f9", fontSize: 13.5 }}>
+                          {g.goal.length > 80 ? g.goal.slice(0, 80) + "…" : g.goal}
+                        </strong>
+                        <Tag style={{ margin: 0 }}>{stateLabel(g)}</Tag>
+                        <Tag color="blue" style={{ margin: 0 }}>
+                          {modes[g.mode]}
+                        </Tag>
+                      </div>
+                      <div
+                        style={{
+                          marginTop: 4,
+                          fontSize: 12,
+                          color: "#94a3b8",
+                        }}
+                      >
+                        已完成 {g.completed} / {g.rounds} 轮
+                        {g.deletedAt ? ` · 删除于 ${stamp(g.deletedAt)}` : ""}
+                      </div>
+                    </div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      <Button
+                        size="small"
+                        onClick={() =>
+                          setTrashSelected(
+                            currentTrashed?.id === g.id ? "" : g.id,
+                          )
+                        }
+                      >
+                        {currentTrashed?.id === g.id ? "收起详情" : "查看历史"}
+                      </Button>
+                      <Button
+                        type="primary"
+                        size="small"
+                        icon={<RollbackOutlined />}
+                        loading={trashBusyId === g.id}
+                        onClick={() => void restoreGoal(g)}
+                      >
+                        恢复
+                      </Button>
+                      <Popconfirm
+                        title="彻底删除这个目标？"
+                        description="删除后无法恢复，历史轮次关联记录也会一并清除。"
+                        okText="彻底删除"
+                        okButtonProps={{ danger: true }}
+                        cancelText="取消"
+                        onConfirm={() => purgeGoal(g)}
+                      >
+                        <Button
+                          danger
+                          size="small"
+                          icon={<DeleteOutlined />}
+                          loading={trashBusyId === g.id}
+                        >
+                          彻底删除
+                        </Button>
+                      </Popconfirm>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              {currentTrashed && (
+                <GoalDetail
+                  key={currentTrashed.id}
+                  goal={currentTrashed}
+                  refresh={refresh}
+                  subscriptionActive={subscriptionActive}
+                  inTrash
+                  onRestore={() => restoreGoal(currentTrashed)}
+                  onPurge={() => purgeGoal(currentTrashed)}
+                />
+              )}
+            </div>
+          )}
+        </div>
+      ) : query.data && (draft || creating || (!current && trashGoals.length === 0)) ? (
         <Editor
           key={draft?.requestId ?? "new"}
           draft={draft}
@@ -1027,6 +1290,15 @@ export function AssistantGoals({
               </option>)}
             </select>
             <Button type="text" aria-label="刷新目标" icon={<ReloadOutlined />} onClick={refresh} />
+            <Button
+              icon={<DeleteOutlined />}
+              onClick={() => {
+                setTrashOpen(true);
+                void trashQuery.refetch();
+              }}
+            >
+              {trashGoals.length > 0 ? `回收站 (${trashGoals.length})` : "回收站"}
+            </Button>
             <Button icon={<PlusOutlined />} type="primary" onClick={() => setCreating(true)}>新建目标</Button>
           </nav>
           <GoalDetail
@@ -1034,7 +1306,36 @@ export function AssistantGoals({
             goal={current}
             refresh={refresh}
             subscriptionActive={subscriptionActive}
+            onTrashed={() => {
+              message.success("已移入回收站，可随时点击「回收站」恢复");
+              if (selected === current.id) setSelected("");
+            }}
           />
+        </div>
+      ) : query.data && trashGoals.length > 0 ? (
+        <div style={{ padding: "48px 16px", textAlign: "center" }}>
+          <Empty
+            description="暂无进行中的目标"
+            style={{ marginBottom: 16 }}
+          />
+          <div style={{ display: "inline-flex", gap: 8 }}>
+            <Button
+              icon={<DeleteOutlined />}
+              onClick={() => {
+                setTrashOpen(true);
+                void trashQuery.refetch();
+              }}
+            >
+              打开回收站（{trashGoals.length}）
+            </Button>
+            <Button
+              type="primary"
+              icon={<PlusOutlined />}
+              onClick={() => setCreating(true)}
+            >
+              新建目标
+            </Button>
+          </div>
         </div>
       ) : null}
     </section>
