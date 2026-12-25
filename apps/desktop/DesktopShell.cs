@@ -276,6 +276,22 @@ static partial class ShellPolicy {
                 using(var bmpWithBadge=probe.RenderSurface(1200,34)) {
                     if(bmpWithBadge.Width!=1200 || bmpWithBadge.Height!=34)throw new Exception("Invalid title bar surface with update badge");
                 }
+                if(!TitleBarStrip.ShouldDismissMenuOnMouseMessage(0x0201) ||
+                   !TitleBarStrip.ShouldDismissMenuOnMouseMessage(0x0204) ||
+                   !TitleBarStrip.ShouldDismissMenuOnMouseMessage(0x0207) ||
+                   !TitleBarStrip.ShouldDismissMenuOnMouseMessage(0x020B))throw new Exception("Mouse button down messages should dismiss quick menu");
+                if(TitleBarStrip.ShouldDismissMenuOnMouseMessage(0x0200) ||
+                   TitleBarStrip.ShouldDismissMenuOnMouseMessage(0x0202) ||
+                   TitleBarStrip.ShouldDismissMenuOnMouseMessage(0x020A))throw new Exception("Non-button-down mouse messages must not dismiss quick menu");
+                var menuBounds=new[]{ new Rectangle(10,40,216,240), new Rectangle(226,46,160,80) };
+                if(!TitleBarStrip.IsPointInsideMenuBounds(new Point(80,100),menuBounds))throw new Exception("Point inside root menu must keep menu open");
+                if(!TitleBarStrip.IsPointInsideMenuBounds(new Point(280,80),menuBounds))throw new Exception("Point inside open submenu must keep menu open");
+                if(TitleBarStrip.IsPointInsideMenuBounds(new Point(500,300),menuBounds))throw new Exception("Point inside workspace outside menu must dismiss menu");
+                if(TitleBarStrip.IsPointInsideMenuBounds(new Point(600,17),menuBounds))throw new Exception("Point inside title bar outside menu must dismiss menu");
+                if(TitleBarStrip.IsPointInsideMenuBounds(new Point(10,40),new Rectangle[0]) ||
+                   TitleBarStrip.IsPointInsideMenuBounds(new Point(10,40),null))throw new Exception("Empty menu bounds must not match");
+                probe.CloseMenu();
+                if(probe.IsMenuOpen)throw new Exception("Menu should remain closed after CloseMenu");
             }
             Console.WriteLine("Desktop origin, navigation, bridge and release validation: passed");return 0;
         } catch(Exception e){Console.WriteLine(e.Message);return 1;}
@@ -420,16 +436,40 @@ sealed class TitleBarStrip : Panel {
     const int DwmwaBorderColor=34;
     const int DwmwcpRound=2;
     const int WmNcHitTest=0x0084;
+    const int WhMouseLl=14;
+    const int WmLButtonDown=0x0201;
+    const int WmRButtonDown=0x0204;
+    const int WmMButtonDown=0x0207;
+    const int WmXButtonDown=0x020B;
+    delegate IntPtr MouseHookProc(int nCode,IntPtr wParam,IntPtr lParam);
+    [StructLayout(LayoutKind.Sequential)]
+    struct MenuPoint { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct MenuRect { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct MenuMouseHook { public MenuPoint Pt; public uint MouseData, Flags, Time; public IntPtr Extra; }
     static readonly IntPtr HtTransparent=new IntPtr(-1);
     static readonly IntPtr HtClient=new IntPtr(1);
     [DllImport("dwmapi.dll",ExactSpelling=true)]
     static extern int DwmSetWindowAttribute(IntPtr hwnd,int attribute,ref int value,int size);
+    [DllImport("user32.dll",ExactSpelling=true)]
+    static extern IntPtr SetWindowsHookEx(int idHook,MouseHookProc lpfn,IntPtr hMod,uint dwThreadId);
+    [DllImport("user32.dll",ExactSpelling=true)]
+    static extern bool UnhookWindowsHookEx(IntPtr hhk);
+    [DllImport("user32.dll",ExactSpelling=true)]
+    static extern IntPtr CallNextHookEx(IntPtr hhk,int nCode,IntPtr wParam,IntPtr lParam);
+    [DllImport("user32.dll",ExactSpelling=true)]
+    static extern bool GetWindowRect(IntPtr hWnd,out MenuRect rect);
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode)]
+    static extern IntPtr GetModuleHandle(string lpModuleName);
 
     readonly Form owner;
     readonly QuickMenuRenderer menuRenderer;
     readonly ContextMenuStrip quickMenu;
     readonly ToolStripMenuItem checkUpdateItem;
     readonly ToolStripMenuItem versionItem;
+    readonly MouseHookProc outsideClickHookProc;
+    IntPtr outsideClickHook=IntPtr.Zero;
     bool dark=true;
     bool maximized;
     int hoverZone=-1; // 0=menu, 1=min, 2=max, 3=close, 4=updateBadge
@@ -454,10 +494,17 @@ sealed class TitleBarStrip : Panel {
         DoubleBuffered=true;
         SetStyle(ControlStyles.AllPaintingInWmPaint|ControlStyles.UserPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.ResizeRedraw,true);
 
+        outsideClickHookProc=OnOutsideClickMouseHook;
         menuRenderer=new QuickMenuRenderer(true);
         quickMenu=CreateStyledMenu();
         quickMenu.Opening+=(s,e)=>{menuOpen=true;Invalidate();};
-        quickMenu.Closed+=(s,e)=>{menuOpen=false;lastMenuClosedTicks=DateTime.UtcNow.Ticks;Invalidate();};
+        quickMenu.Opened+=(s,e)=>{InstallOutsideClickHook();};
+        quickMenu.Closed+=(s,e)=>{UninstallOutsideClickHook();menuOpen=false;lastMenuClosedTicks=DateTime.UtcNow.Ticks;Invalidate();};
+        if(owner!=null) {
+            owner.Deactivate+=OnOwnerDismissMenu;
+            owner.Move+=OnOwnerDismissMenu;
+            owner.ResizeBegin+=OnOwnerDismissMenu;
+        }
 
         var fileItem=CreateItem("文件",null,188);
         var fileSub=CreateDropDown();
@@ -717,7 +764,7 @@ sealed class TitleBarStrip : Panel {
         if(e.Button!=MouseButtons.Left)return;
         int z=HitZoneForInstance(e.Location,ClientSize.Width,ClientSize.Height);
         if(z==0) {
-            if(menuOpen) { quickMenu.Close(); return; }
+            if(menuOpen) { CloseMenu(); return; }
             if(DateTime.UtcNow.Ticks-lastMenuClosedTicks<TimeSpan.TicksPerMillisecond*220)return;
             var r=MenuButtonRect(ClientSize.Height);
             quickMenu.Show(this,new Point(r.Left,Height+2));
@@ -882,8 +929,105 @@ sealed class TitleBarStrip : Panel {
         PaintSurface(e.Graphics,w,h);
     }
 
+    public bool IsMenuOpen { get { return menuOpen; } }
+
+    /// <summary>主动收起左上角快捷菜单并卸载外部点击监听钩子。</summary>
+    public void CloseMenu() {
+        UninstallOutsideClickHook();
+        if(quickMenu!=null && !quickMenu.IsDisposed && (menuOpen || quickMenu.Visible)) {
+            lastMenuClosedTicks=DateTime.UtcNow.Ticks;
+            quickMenu.Close(ToolStripDropDownCloseReason.AppClicked);
+        }
+    }
+
+    /// <summary>当点击位置位于主菜单及其已展开子菜单之外时收起快捷菜单。</summary>
+    public void DismissMenuIfOutside(Point screenPt) {
+        if(!menuOpen)return;
+        if(!IsPointInsideMenuBounds(screenPt,CollectOpenMenuBounds())) {
+            CloseMenu();
+        }
+    }
+
+    /// <summary>判断鼠标消息是否属于应触发快捷菜单收起的按下事件。</summary>
+    internal static bool ShouldDismissMenuOnMouseMessage(int msg) {
+        return msg==WmLButtonDown || msg==WmRButtonDown || msg==WmMButtonDown || msg==WmXButtonDown;
+    }
+
+    /// <summary>判断屏幕坐标是否落在任意当前可见菜单面板范围内。</summary>
+    internal static bool IsPointInsideMenuBounds(Point screenPt,IEnumerable<Rectangle> openMenuBounds) {
+        if(openMenuBounds==null)return false;
+        foreach(var rect in openMenuBounds) {
+            if(!rect.IsEmpty && rect.Contains(screenPt))return true;
+        }
+        return false;
+    }
+
+    List<Rectangle> CollectOpenMenuBounds() {
+        var bounds=new List<Rectangle>();
+        CollectVisibleDropDownBounds(quickMenu,bounds);
+        return bounds;
+    }
+
+    static void CollectVisibleDropDownBounds(ToolStripDropDown dropDown,List<Rectangle> bounds) {
+        if(dropDown==null || dropDown.IsDisposed || !dropDown.Visible)return;
+        MenuRect mr;
+        if(dropDown.IsHandleCreated && GetWindowRect(dropDown.Handle,out mr) && mr.Right>mr.Left && mr.Bottom>mr.Top) {
+            bounds.Add(Rectangle.FromLTRB(mr.Left,mr.Top,mr.Right,mr.Bottom));
+        } else if(!dropDown.Bounds.IsEmpty) {
+            bounds.Add(dropDown.Bounds);
+        }
+        for(int i=0;i<dropDown.Items.Count;i++) {
+            var ddItem=dropDown.Items[i] as ToolStripDropDownItem;
+            if(ddItem!=null && ddItem.HasDropDownItems && ddItem.DropDown!=null && ddItem.DropDown.Visible) {
+                CollectVisibleDropDownBounds(ddItem.DropDown,bounds);
+            }
+        }
+    }
+
+    void InstallOutsideClickHook() {
+        if(outsideClickHook!=IntPtr.Zero)return;
+        try {
+            outsideClickHook=SetWindowsHookEx(WhMouseLl,outsideClickHookProc,GetModuleHandle(null),0);
+        } catch {
+            outsideClickHook=IntPtr.Zero;
+        }
+    }
+
+    void UninstallOutsideClickHook() {
+        if(outsideClickHook==IntPtr.Zero)return;
+        var handle=outsideClickHook;
+        outsideClickHook=IntPtr.Zero;
+        try { UnhookWindowsHookEx(handle); } catch {}
+    }
+
+    IntPtr OnOutsideClickMouseHook(int nCode,IntPtr wParam,IntPtr lParam) {
+        if(nCode>=0 && menuOpen && ShouldDismissMenuOnMouseMessage(wParam.ToInt32())) {
+            try {
+                var info=(MenuMouseHook)Marshal.PtrToStructure(lParam,typeof(MenuMouseHook));
+                // 仅检测跨进程 WebView2 或菜单外点击并异步收起，绝不拦截或吞掉原始鼠标事件
+                if(!IsPointInsideMenuBounds(new Point(info.Pt.X,info.Pt.Y),CollectOpenMenuBounds())) {
+                    lastMenuClosedTicks=DateTime.UtcNow.Ticks;
+                    if(IsHandleCreated && !IsDisposed) {
+                        BeginInvoke(new Action(CloseMenu));
+                    }
+                }
+            } catch {}
+        }
+        return CallNextHookEx(outsideClickHook,nCode,wParam,lParam);
+    }
+
+    void OnOwnerDismissMenu(object sender,EventArgs e) {
+        if(menuOpen) CloseMenu();
+    }
+
     protected override void Dispose(bool disposing) {
         if(disposing) {
+            UninstallOutsideClickHook();
+            if(owner!=null) {
+                owner.Deactivate-=OnOwnerDismissMenu;
+                owner.Move-=OnOwnerDismissMenu;
+                owner.ResizeBegin-=OnOwnerDismissMenu;
+            }
             quickMenu.Dispose();
         }
         base.Dispose(disposing);
@@ -1046,6 +1190,8 @@ sealed class DesktopShell : Form {
             Action action=Shortcut(e.KeyData);if(action==null)return;
             e.Handled=true;e.SuppressKeyPress=true;BeginInvoke(action);
         };
+        workspace.Enter+=(s,e)=>{if(titleBar!=null && titleBar.IsMenuOpen)titleBar.CloseMenu();};
+        embeddedBrowser.Enter+=(s,e)=>{if(titleBar!=null && titleBar.IsMenuOpen)titleBar.CloseMenu();};
         try{Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);}catch{}
         if(TrayEnabled) {
             InitializeTray();
@@ -1527,8 +1673,14 @@ sealed class DesktopShell : Form {
         return 0;
     }
     protected override void WndProc(ref Message message) {
-        const int WmNcCalcSize=0x0083, WmNcHitTest=0x0084;
+        const int WmNcCalcSize=0x0083, WmNcHitTest=0x0084, WmParentNotify=0x0210;
         const int SmCxFrame=32, SmCyFrame=33, SmCxPaddedBorder=92;
+        if(message.Msg==WmParentNotify && titleBar!=null && titleBar.IsMenuOpen) {
+            int childMsg=(int)(message.WParam.ToInt64()&0xFFFF);
+            if(TitleBarStrip.ShouldDismissMenuOnMouseMessage(childMsg)) {
+                titleBar.DismissMenuIfOutside(Cursor.Position);
+            }
+        }
         if(message.Msg==WmNcCalcSize && message.WParam!=IntPtr.Zero) {
             var nc=(NcCalcSizeParams)Marshal.PtrToStructure(message.LParam,typeof(NcCalcSizeParams));
             NativeRect original=nc.R0;
