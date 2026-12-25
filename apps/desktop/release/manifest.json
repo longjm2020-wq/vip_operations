@@ -1,14 +1,14 @@
 {
-  "version": "1.22.7",
+  "version": "1.22.8",
   "platform": "win-x64",
-  "sha256": "735226241f1c8c33a767731f802bd9fa613b7590ec04b967f65d4bc16509c450",
-  "setupSha256": "d5ba274a271e7d1a34c60f6093e8f719bbaa0db12e9f9425ea78d7ab86458794",
+  "sha256": "f38f78c30773ff603e368b1ea88efdcb2c8b879ab9ab2ca71ddac6e18415698f",
+  "setupSha256": "db3b461b59838f930732e2b6d389442ce021d3ec8b06525431e1f4813267e060",
   "sources": {
     "apps/desktop/XutiDesktop.cs": "9cb8de076624598b4405adaafb96fc3684928fcaaa34520cba3fbbdaf07062c8",
-    "apps/desktop/DesktopCopilotEngine.cs": "b7e832728d6eb6d678a3f3b835a53cc5468a58f69aa5c47de5ac5018b0efcd88",
+    "apps/desktop/DesktopCopilotEngine.cs": "979bfa7d391c3cc6d3359eaa7145b69a91313a5163d4a107a1c6851cf13480f0",
     "apps/desktop/SkydiveHud.cs": "50368c094a8b69975e7e8cc4681793926895584f781ca7e3827976d2c845ecfa",
-    "apps/desktop/SubscriptionEngines.cs": "e9010ea67b7c7b5da4f757f700252924cfc4c46f6cae315fbd3b5a02f4da46f4",
-    "apps/desktop/SubscriptionSessions.cs": "c2448ef087f0b08f12a1f9c08c4f37c4919a96ecdb253abc660d0195f2e37a12",
+    "apps/desktop/SubscriptionEngines.cs": "dafe36a44340832d33300d48f1dde417d79cb0990528ade05ce90189a7033af1",
+    "apps/desktop/SubscriptionSessions.cs": "5a338228a9a127844b2bed91d3c1c9ffb4d54f66e35061e9a69a0d7fcc6096b7",
     "apps/desktop/IndependentBrowser.cs": "418bd4e5310ab0492571b21f8fdbf2974f89fe6dd97d6b7b764e07a60cda9391",
     "apps/desktop/MachineSetup.cs": "b8f722d82780f4146a086da8ccacdae1054f99499da93da7ccee3d27bc68465f",
     "apps/desktop/XutiSetup.cs": "bfe6f5f1f6c0d60e625e63d6c91026e8e2efced068237fa7df68019cefde59eb",
@@ -50,8 +50,8 @@
     "apps/desktop/xuti-icon.png": "a625b3aafc51428ff8af23a3352ecb859b3ea9ab164915eaf40757a704884fc5",
     "apps/desktop/app.manifest": "c58b06b9ed978a75dddc988e2e2fcde120675c3ac0554cc1e45b20076f3ee68d",
     "apps/desktop/启动小序.cmd": "4ea0d09b231966f86284ea78560ef38fa6ad7eb56d3312ba7f391fe3795e75ef",
-    "apps/desktop/README.txt": "0d221eaa7afccac07d5e3922e0421f50ccffc5d589846cba1540e5be23e9f16d",
-    "apps/desktop/version.json": "e4acea90ce59092c3b62f3d11bc1784dc0846435bfb545ce78be13b9ddba6149",
+    "apps/desktop/README.txt": "e53aa28b0addb3ca763949a95afdd5464b9ea5568eb3b8625b70c564e7e9c49d",
+    "apps/desktop/version.json": "636d3a591c69fdf3d36ecde37beb5b996bc893b181cf8fb6cae8ed3a790308a1",
     "scripts/build-desktop.mjs": "c0b815deb95ac3d2c1eb44461293e5762bc775fe55579c21c9cab18b433717b6",
     "scripts/desktop-artifact.mjs": "c7e481f826d8b4ccab68617763c51bd05e68395da259ef77007799794bcea9d8"
   }

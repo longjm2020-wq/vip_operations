@@ -734,6 +734,37 @@ static partial class SubscriptionEngines {
             }
         }
     }
+    const long SignedInCacheTtlMs = 90000;
+    static readonly Dictionary<string,long> signedInCache=new Dictionary<string,long>(StringComparer.Ordinal);
+    static string SignedInCacheKey(string engine,string home){return engine+"\0"+home;}
+    /// <summary>判断指定账号是否命中短期内存登录态缓存。</summary>
+    internal static bool HasValidSignedInCache(string engine,string home,long nowMs){
+        if(String.IsNullOrEmpty(engine)||String.IsNullOrEmpty(home))return false;
+        lock(Sync){
+            long deadline;
+            string key=SignedInCacheKey(engine,home);
+            if(signedInCache.TryGetValue(key,out deadline)){
+                if(nowMs<deadline)return true;
+                signedInCache.Remove(key);
+            }
+        }
+        return false;
+    }
+    /// <summary>写入短期内存登录态缓存以跳过连续识屏中的重复登录检查子进程。</summary>
+    internal static void MarkSignedInCache(string engine,string home,long nowMs){
+        if(String.IsNullOrEmpty(engine)||String.IsNullOrEmpty(home))return;
+        lock(Sync){
+            if(signedInCache.Count>=32)signedInCache.Clear();
+            signedInCache[SignedInCacheKey(engine,home)]=nowMs+SignedInCacheTtlMs;
+        }
+    }
+    /// <summary>清理指定账号目录下的全部登录态缓存。</summary>
+    internal static void ClearSignedInCache(string home){
+        if(String.IsNullOrEmpty(home))return;
+        lock(Sync){
+            foreach(string engine in Engines)signedInCache.Remove(SignedInCacheKey(engine,home));
+        }
+    }
     static bool SignedIn(string engine,string home,CancellationToken token){
         string status;
         int code=Invoke(StartInfo(engine,home,"status"),token,out status);
@@ -756,27 +787,54 @@ static partial class SubscriptionEngines {
                 }
                 string status=Path.Combine(home,"status"), unused;
                 bool isGoogleVision=engine==Google&&S(request,"images")!="";
-                if(action=="engine-chat"&&agent==""&&!isGoogleVision&&File.Exists(Path.Combine(home,"bound"))){
+                bool boundExists=File.Exists(Path.Combine(home,"bound"));
+                if(action=="engine-chat"&&agent==""&&!isGoogleVision&&boundExists){
                     var warm=Take(home,S(request,"previous"));
                     if(warm!=null&&!warm.Matches(request)){warm.Dispose();warm=null;}
                     if(warm!=null){
                         r.reused=true;
                         Exchange(warm,r,home,request,progress,ct);
+                        if(r.ok)MarkSignedInCache(engine,home,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                        else ClearSignedInCache(home);
                         WriteShared(status,r.ok?"对话已验证":"上次对话失败");
                         return r;
                     }
+                    // 无上下文连续识屏复用热 Codex 进程（重置 thread 与计数，跳过子进程冷启动与握手）
+                    if(engine==Codex&&S(request,"previous")==""){
+                        var stateless=TakeStatelessCodex(home,request);
+                        if(stateless!=null){
+                            r.reused=false;
+                            Exchange(stateless,r,home,request,progress,ct);
+                            if(r.ok)MarkSignedInCache(engine,home,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                            else ClearSignedInCache(home);
+                            WriteShared(status,r.ok?"对话已验证":"上次对话失败");
+                            return r;
+                        }
+                    }
                 }
-                bool signed=SignedIn(engine,home,ct);
+                long authNow=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                bool signed;
+                if(action=="engine-chat"&&boundExists&&HasValidSignedInCache(engine,home,authNow)){
+                    signed=true;
+                }else{
+                    signed=SignedIn(engine,home,ct);
+                    if(signed)MarkSignedInCache(engine,home,authNow);
+                    else ClearSignedInCache(home);
+                }
                 if(!signed)Release(home);
                 if(signed&&!File.Exists(Path.Combine(home,"bound")))throw Error("检测到未绑定的已有登录，已阻止使用。请重新添加独立账号。");
                 if(action=="engine-login"&&!signed){
                     File.WriteAllText(Path.Combine(home,"bound"),"1");
                     Invoke(StartInfo(engine,home,"login"),ct,out unused);
                     signed=SignedIn(engine,home,ct);
+                    if(signed)MarkSignedInCache(engine,home,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                    else ClearSignedInCache(home);
                 }
                 if(action=="engine-logout"&&signed){
+                    ClearSignedInCache(home);
                     Invoke(StartInfo(engine,home,"logout"),ct,out unused);
                     signed=SignedIn(engine,home,ct);
+                    if(signed)MarkSignedInCache(engine,home,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
                 }
                 if(!signed)WriteShared(status,"已退出");
                 else if(Read(home,"status")!="对话已验证")WriteShared(status,"已登录");
@@ -809,6 +867,7 @@ static partial class SubscriptionEngines {
             catch{r.ok=false;r.text="引擎未能完成操作，请检查网络并重新检测。";}
             if(timer.IsCancellationRequested){r.ok=false;r.text=token.IsCancellationRequested?"操作已停止":"等待超时，请重试。";}
             if(action=="engine-chat"&&!r.ok){
+                ClearSignedInCache(home);
                 if(agent=="")Release(home);
                 try{if(Read(home,"status")!="已退出")WriteShared(Path.Combine(home,"status"),"上次对话失败");}catch{}
             }
@@ -936,6 +995,11 @@ static partial class SubscriptionEngines {
             File.WriteAllText(exe+".partial","partial");
             try{Install(Google,exe,f=>File.WriteAllText(f,"tamper"));return 1;}catch(InvalidDataException){}
             if(File.Exists(exe)||File.Exists(exe+".partial"))return 1;
+            if(HasValidSignedInCache(Codex,a,1000))return 1;
+            MarkSignedInCache(Codex,a,1000);
+            if(!HasValidSignedInCache(Codex,a,2000)||HasValidSignedInCache(Codex,a,91001))return 1;
+            ClearSignedInCache(a);
+            if(HasValidSignedInCache(Codex,a,2000))return 1;
             Console.WriteLine("Subscription profiles, input validation, receipts and interrupted install passed.");
             return 0;
         }finally{if(Directory.Exists(root))Directory.Delete(root,true);}

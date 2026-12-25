@@ -17,11 +17,28 @@ static partial class SubscriptionEngines {
         lock(Sync)foreach(var key in idle.Where(pair=>!pair.Value.Available).Select(pair=>pair.Key).ToArray())Release(key);
     }
     static void Release(string home){
+        ClearSignedInCache(home);
         lock(Sync){
             LiveSession old;
             if(!idle.TryGetValue(home,out old))return;
             idle.Remove(home);
             old.Dispose();
+        }
+    }
+    /// <summary>取出可复用的 Codex 热进程并重置 thread 与计数器，用于无状态连续识屏。</summary>
+    static LiveSession TakeStatelessCodex(string home,Dictionary<string,object> request){
+        lock(Sync){
+            LiveSession session;
+            if(!idle.TryGetValue(home,out session))return null;
+            if(!session.Available){
+                idle.Remove(home);
+                session.Dispose();
+                return null;
+            }
+            if(!session.IsCodex||!session.Matches(request))return null;
+            idle.Remove(home);
+            session.ResetForStatelessTurn();
+            return session;
         }
     }
     static LiveSession Take(string home,string previous){
@@ -50,8 +67,9 @@ static partial class SubscriptionEngines {
                 reply.text=S(request,"format")=="image"?"本轮没有收到可显示的图片。请确认账号支持 Codex 生图，或切回文本输出。":S(request,"format")=="json"?"本轮未收到符合结构的 JSON，请检查模型支持或切回文本。":"本次回答未完成。请检查网络、登录和官方额度后重试，未自动重发或切换账号。";
                 return;
             }
-            if(!request.ContainsKey("previous")||request.ContainsKey("agentJob"))return;
-            if(!session.IsCodex&&S(request,"images")!="")return;
+            if(request.ContainsKey("agentJob"))return;
+            if(!session.IsCodex&&(!request.ContainsKey("previous")||S(request,"images")!=""))return;
+            if(session.IsCodex&&!request.ContainsKey("previous"))return;
             lock(Sync){
                 ct.ThrowIfCancellationRequested();
                 session.LastRequest=S(request,"id");
@@ -156,11 +174,19 @@ static partial class SubscriptionEngines {
         readonly Stopwatch clock=Stopwatch.StartNew();
         readonly JavaScriptSerializer serializer=Json();
         string thread="";
-        int rpcId=2,completed;
+        bool handshaked;
+        int rpcId=1,completed;
         public string LastRequest="";
         public long IdleMs {get{return clock.ElapsedMilliseconds;}}
         public bool Available {get{return IdleMs<600000&&(process==null||!process.HasExited);}}
         public void RestartIdleClock(){clock.Restart();}
+        /// <summary>清空当前对话 thread 与增量计数，保持进程与 initialize 握手常驻以加速下一轮无状态请求。</summary>
+        public void ResetForStatelessTurn(){
+            thread="";
+            completed=0;
+            counters=new Counters();
+            LastRequest="";
+        }
 
         public LiveSession(string engine,ProcessStartInfo info):this(engine,info,D(null),null){}
         public LiveSession(string engine,ProcessStartInfo info,Dictionary<string,object> settings,string[] images=null){
@@ -215,6 +241,7 @@ static partial class SubscriptionEngines {
                 clientInfo=new{name="xuti_desktop",title="XUTI",version=ShellPolicy.Version}}});
             Response(1,token);
             Write(new{method="initialized"});
+            handshaked=true;
         }
         public Dictionary<string,object> ReadLimits(CancellationToken token){
             Handshake(token);
@@ -241,7 +268,7 @@ static partial class SubscriptionEngines {
             return rows;
         }
         void Initialize(CancellationToken token){
-            Handshake(token);
+            if(!handshaked)Handshake(token);
             var threadParams=new Dictionary<string,object>{
                 {"ephemeral",true},
                 {"approvalPolicy","never"},
@@ -252,8 +279,9 @@ static partial class SubscriptionEngines {
                     (format=="image"?"Use the image generation tool for this request.":"Answer in text.")}
             };
             if(model!="")threadParams["model"]=model;
-            Write(new{method="thread/start",id=2,@params=threadParams});
-            thread=S(Sub(Response(2,token),"thread"),"id");
+            int reqId=++rpcId;
+            Write(new{method="thread/start",id=reqId,@params=threadParams});
+            thread=S(Sub(Response(reqId,token),"thread"),"id");
             if(String.IsNullOrEmpty(thread))throw new InvalidDataException();
         }
         public void Ask(string prompt,string images,Result r,Action<string,string> progress,CancellationToken ct){
@@ -340,7 +368,7 @@ static partial class SubscriptionEngines {
             }
             r.ok=r.ok&&!String.IsNullOrWhiteSpace(r.text)&&r.text.Length<=128000;
         }
-        readonly Counters counters=new Counters();
+        Counters counters=new Counters();
     }
 
     static bool SessionTests(string home,string other){
@@ -411,6 +439,36 @@ static partial class SubscriptionEngines {
             if(!reply.ok||!sent.Contains("\"model\":\"gpt-6.3-astra\"")||!sent.Contains("\"effort\":\"xhigh\""))return false;
             if(!session.Matches(new Dictionary<string,object>{{"format","text"},{"model","gpt-6.3-astra"},{"effort","xhigh"},{"search",""}}))return false;
             if(session.Matches(new Dictionary<string,object>{{"format","text"},{"model","gpt-6.2-sol"},{"effort","xhigh"},{"search",""}}))return false;
+        }
+        // 验证 Codex 无状态热进程复用：只握手 1 次、开启 2 个独立 thread 且 token 独立计数
+        var statelessScript=new StringBuilder();
+        statelessScript.AppendLine(Json().Serialize(new{id=1,result=new{ok=true}}));
+        statelessScript.AppendLine(Json().Serialize(new{id=2,result=new{thread=new{id="T1"}}}));
+        statelessScript.AppendLine(Json().Serialize(new{id=3,result=new{turn=new{id="1"}}}));
+        statelessScript.AppendLine(Json().Serialize(new{method="item/completed",@params=new{turnId="1",threadId="T1",item=new{id="A1",type="agentMessage",text="step1"}}}));
+        statelessScript.AppendLine(Json().Serialize(new{method="thread/tokenUsage/updated",@params=new{turnId="1",threadId="T1",tokenUsage=new{total=new{inputTokens=10,outputTokens=5,totalTokens=15}}}}));
+        statelessScript.AppendLine(Json().Serialize(new{method="turn/completed",@params=new{threadId="T1",turn=new{id="1",status="completed"}}}));
+        statelessScript.AppendLine(Json().Serialize(new{id=4,result=new{thread=new{id="T2"}}}));
+        statelessScript.AppendLine(Json().Serialize(new{id=5,result=new{turn=new{id="2"}}}));
+        statelessScript.AppendLine(Json().Serialize(new{method="item/completed",@params=new{turnId="2",threadId="T2",item=new{id="A2",type="agentMessage",text="step2"}}}));
+        statelessScript.AppendLine(Json().Serialize(new{method="thread/tokenUsage/updated",@params=new{turnId="2",threadId="T2",tokenUsage=new{total=new{inputTokens=20,outputTokens=8,totalTokens=28}}}}));
+        statelessScript.AppendLine(Json().Serialize(new{method="turn/completed",@params=new{threadId="T2",turn=new{id="2",status="completed"}}}));
+        using(var slStream=new MemoryStream()){
+            var slSession=new LiveSession(true,new StringReader(statelessScript.ToString()),slStream,"text","","");
+            var req1=new Dictionary<string,object>{{"id","s1"},{"previous",""},{"prompt","frame1"},{"question","frame1"},{"format","text"},{"effort",""},{"search",""},{"model",""}};
+            var res1=new Result();
+            Exchange(slSession,res1,home,req1,(p,t)=>{},CancellationToken.None);
+            if(!res1.ok||res1.text!="step1"||res1.total!=15)return false;
+            var reused=TakeStatelessCodex(home,req1);
+            if(reused!=slSession)return false;
+            var req2=new Dictionary<string,object>{{"id","s2"},{"previous",""},{"prompt","frame2"},{"question","frame2"},{"format","text"},{"effort",""},{"search",""},{"model",""}};
+            var res2=new Result();
+            Exchange(reused,res2,home,req2,(p,t)=>{},CancellationToken.None);
+            if(!res2.ok||res2.text!="step2"||res2.total!=28||res2.input!=20||res2.output!=8)return false;
+            string slSent=Utf8.GetString(slStream.ToArray());
+            if(slSent.Split(new[]{"\"method\":\"initialize\""},StringSplitOptions.None).Length-1!=1)return false;
+            if(slSent.Split(new[]{"\"method\":\"thread/start\""},StringSplitOptions.None).Length-1!=2)return false;
+            Release(home);
         }
         Console.WriteLine("Structured output, attachment and capability option validation passed.");
         Console.WriteLine("Streaming, native follow-ups, per-turn counters, stale events and isolation passed.");

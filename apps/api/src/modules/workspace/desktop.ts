@@ -3364,7 +3364,7 @@ async function planDesktopWithUserContext(
     lease = randomUUID();
     const claimed = await one(
       db,
-      "UPDATE assistant_desktop_tasks SET planning_id=$2::uuid,planning_at=now(),stage='正在观察当前窗口',window_name=$3,updated_at=now() WHERE id=$1::uuid AND status='RUNNING' AND pending IS NULL AND authorization_id IS NOT DISTINCT FROM $4::uuid AND window_id IS NOT DISTINCT FROM $5::uuid AND step=$6 AND file_copy_phase IS NOT DISTINCT FROM $7::text AND (planning_id IS NULL OR planning_at<now()-interval '3 minutes') RETURNING *",
+      "UPDATE assistant_desktop_tasks SET planning_id=$2::uuid,planning_at=now(),stage='正在分析画面并规划下一步',window_name=$3,updated_at=now() WHERE id=$1::uuid AND status='RUNNING' AND pending IS NULL AND authorization_id IS NOT DISTINCT FROM $4::uuid AND window_id IS NOT DISTINCT FROM $5::uuid AND step=$6 AND file_copy_phase IS NOT DISTINCT FROM $7::text AND (planning_id IS NULL OR planning_at<now()-interval '3 minutes') RETURNING *",
       id,
       lease,
       b.window,
@@ -3555,7 +3555,7 @@ async function planDesktopWithUserContext(
           ? `当前运行模式：预演（dry_run）。客户端仅会在屏幕高亮你的目标位置而不发送任何键鼠输入。请精确指出目标控件编号（click_element/type_element）或坐标（click）及步骤说明。`
           : executionMode === "background"
             ? `当前运行模式：后台无鼠标（background）。优先使用带有 invoke/toggle/select/expand 能力的控件返回 {"kind":"click_element","elementId":编号,"button":"left","description":"步骤"}，或带有 value 能力的控件返回 {"kind":"type_element","elementId":编号,"text":"文本","clearFirst":true,"description":"步骤"}；不要猜测坐标或移动鼠标。若目标无对应 UIA Pattern，请返回 handoff 提示用户切换「画圈引导」或「全自动驾驶」。`
-            : `当前运行模式：全自动驾驶（drive）。若截图中存在 [1][2] 编号且 somElements 有对应控件，优先输出 click_element 或 type_element（比猜像素更精准）；对连续确定性微动作（如点击输入框→输入文本→回车），可使用 {"kind":"batch","steps":[最多4个非嵌套基础动作],"description":"连续动作摘要"} 提速。`;
+            : `当前运行模式：全自动驾驶（drive）。若截图中存在 [1][2] 编号且 somElements 有对应控件，优先输出 click_element 或 type_element（比猜像素更精准）；当当前画面已清晰可见后续 2~4 个确定性微动作（例如点击搜索框→清空→输入关键词→按回车，或点击明显可见的目标按钮/曲目并操作）时，请优先合并进单次 {"kind":"batch","steps":[最多4个非嵌套基础动作],"description":"连续动作摘要"}，严禁超过 4 步，以显著减少重复截屏与模型往返轮次。`;
     const liveSteerNotes = (
       Array.isArray(old.copilot_summary?.steerNotes)
         ? (old.copilot_summary.steerNotes as DesktopCopilotSteerNote[])

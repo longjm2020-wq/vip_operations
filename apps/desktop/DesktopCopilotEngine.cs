@@ -128,7 +128,7 @@ static class SomCollector {
     }
 
     internal const int DefaultCollectBudgetMs = 1000;
-    internal const int FastSlowTreeBudgetMs = 260;
+    internal const int FastSlowTreeBudgetMs = 140;
     const int SlowWindowTtlMs = 60000;
     const string BudgetTruncatedHint = "[部分控件读取已达限时，已保留当前画面与已识别控件，请直接结合画面坐标操作]";
     static readonly object slowCacheLock = new object();
