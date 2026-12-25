@@ -156,6 +156,7 @@ const args = [
   ].map((n) => `/reference:${n}`),
   path.join(root, "apps/desktop/XutiDesktop.cs"),
   path.join(root, "apps/desktop/DesktopCopilotEngine.cs"),
+  path.join(root, "apps/desktop/DesktopLivePerception.cs"),
   path.join(root, "apps/desktop/DesktopSkillCache.cs"),
   path.join(root, "apps/desktop/DesktopLocalPlanner.cs"),
   path.join(root, "apps/desktop/SkydiveHud.cs"),

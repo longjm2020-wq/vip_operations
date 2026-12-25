@@ -145,6 +145,7 @@ static class DesktopLocalPlanner {
                 safeSom.Add(item);
             }
         }
+        var safeOcr = BuildSafeOcrPayload(shot, out anyFlagged, anyFlagged);
 
         bool isDesktopSurface = Native.IsDesktopWindow(selected);
         var contextDict = new Dictionary<string, object> {
@@ -162,6 +163,7 @@ static class DesktopLocalPlanner {
             }
         }
         if (safeSom.Count > 0) contextDict["somElements"] = safeSom.ToArray();
+        if (safeOcr.Count > 0) contextDict["ocrElements"] = safeOcr.ToArray();
         if (recentSteps != null) contextDict["recentSteps"] = recentSteps;
 
         var serializer = new JavaScriptSerializer { MaxJsonLength = 65536 };
@@ -193,6 +195,124 @@ static class DesktopLocalPlanner {
             OutputTokens = vision.OutputTokens,
             TotalTokens = vision.TotalTokens,
             CachedTokens = vision.CachedTokens
+        };
+    }
+
+    static List<object> BuildSafeOcrPayload(Shot shot, out bool anyFlagged, bool initialFlagged) {
+        anyFlagged = initialFlagged;
+        var list = new List<object>();
+        if (shot == null || shot.OcrTokens == null) return list;
+        for (int i = 0; i < shot.OcrTokens.Count && i < 80; i++) {
+            var tok = shot.OcrTokens[i];
+            if (tok == null) continue;
+            bool tokFlagged;
+            string safeText = SanitizeUntrustedScreenText(tok.Text, 120, out tokFlagged);
+            if (tokFlagged) anyFlagged = true;
+            if (String.IsNullOrEmpty(safeText)) continue;
+            list.Add(new Dictionary<string, object> {
+                { "id", tok.Id },
+                { "text", safeText },
+                { "x", tok.X },
+                { "y", tok.Y },
+                { "w", tok.W },
+                { "h", tok.H }
+            });
+        }
+        return list;
+    }
+
+    /// <summary>尝试通过本机订阅热引擎仅依据实时 UIA + OCR 纯文本规划动作（免截图极速通道）。</summary>
+    public static async Task<LocalPlanResult> TryPlanTextAsync(
+        string instruction,
+        string executionMode,
+        WindowChoice selected,
+        Shot shot,
+        bool canSwitchWindow,
+        List<WindowChoice> availableWindows,
+        string foregroundWindowId,
+        object recentSteps,
+        CancellationToken ct) {
+        if (shot == null || selected == null) return null;
+        if (!SubscriptionEngines.HasReadyLocalVisionRoute()) return null;
+
+        bool winFlagged, ctlFlagged;
+        string safeWindow = SanitizeUntrustedScreenText(selected.Title, 200, out winFlagged);
+        string safeControls = SanitizeUntrustedScreenText(shot.Controls, 4000, out ctlFlagged);
+        bool anyFlagged = winFlagged || ctlFlagged;
+        var safeSom = new List<object>();
+        if (shot.SomElements != null) {
+            for (int i = 0; i < shot.SomElements.Count && i < 96; i++) {
+                var el = shot.SomElements[i];
+                bool elFlagged;
+                string safeName = SanitizeUntrustedScreenText(el.Name, 160, out elFlagged);
+                if (elFlagged) anyFlagged = true;
+                safeSom.Add(new Dictionary<string, object> {
+                    { "id", el.Id },
+                    { "role", el.Role ?? "Control" },
+                    { "name", safeName },
+                    { "x", el.X },
+                    { "y", el.Y },
+                    { "w", el.W },
+                    { "h", el.H },
+                    { "patterns", el.Patterns ?? new List<string>() },
+                    { "enabled", el.Enabled }
+                });
+            }
+        }
+        var safeOcr = BuildSafeOcrPayload(shot, out anyFlagged, anyFlagged);
+        if (safeSom.Count == 0 && safeOcr.Count == 0) return null;
+
+        bool isDesktopSurface = Native.IsDesktopWindow(selected);
+        var contextDict = new Dictionary<string, object> {
+            { "instruction", instruction ?? "" },
+            { "executionMode", executionMode ?? "drive" },
+            { "window", safeWindow },
+            { "application", selected.App ?? "" },
+            { "controls", safeControls }
+        };
+        if (canSwitchWindow && availableWindows != null && availableWindows.Count > 0) {
+            contextDict["windowId"] = selected.Id;
+            contextDict["windows"] = availableWindows.Select(w => new { id = w.Id, title = w.Title, application = w.App }).ToArray();
+            if (!String.IsNullOrEmpty(foregroundWindowId)) {
+                contextDict["foregroundWindowId"] = foregroundWindowId;
+            }
+        }
+        if (safeSom.Count > 0) contextDict["somElements"] = safeSom.ToArray();
+        if (safeOcr.Count > 0) contextDict["ocrElements"] = safeOcr.ToArray();
+        if (recentSteps != null) contextDict["recentSteps"] = recentSteps;
+
+        var serializer = new JavaScriptSerializer { MaxJsonLength = 65536 };
+        string systemPrompt = BuildSystemPrompt(executionMode, canSwitchWindow, isDesktopSurface, anyFlagged)
+            + "【免截图纯文本极速模式】本轮未上传截图，请依据 somElements（UIA 控件）与 ocrElements（实时 OCR 文字及 0..1000 归一化位置）规划动作。若缺乏关键视觉信息（例如纯图标无文字、需判断颜色/播放态/图片内容），请直接返回 {\"kind\":\"need_vision\",\"description\":\"需要查看画面\"}，系统会自动补发截图。";
+        string userJson = serializer.Serialize(contextDict);
+        string fullPrompt = systemPrompt + "\n\n" + userJson;
+
+        var textRes = await SubscriptionEngines.TryRunLocalDesktopTextAsync(fullPrompt, userJson, ct).ConfigureAwait(false);
+        if (textRes == null || !textRes.Ok || String.IsNullOrWhiteSpace(textRes.Text)) return null;
+
+        var decoded = ExtractJsonAction(textRes.Text);
+        if (decoded == null) return null;
+        string kind = AssistantForm.S(decoded, "kind");
+        // 若纯文本模型主动要求看图，返回 null 由调用方平滑回退视觉通道
+        if (kind == "need_vision") return null;
+        if (kind != "done" && kind != "handoff") {
+            try {
+                Native.ValidateAction(decoded);
+            } catch {
+                return null;
+            }
+        }
+        if (!decoded.ContainsKey("description") || String.IsNullOrWhiteSpace(AssistantForm.S(decoded, "description"))) {
+            decoded["description"] = kind == "done" ? "任务已完成" : kind == "handoff" ? "需要人工接手" : "执行下一步操作";
+        }
+        return new LocalPlanResult {
+            Action = decoded,
+            Engine = textRes.Engine,
+            Model = textRes.Model,
+            InputTokens = textRes.InputTokens,
+            OutputTokens = textRes.OutputTokens,
+            TotalTokens = textRes.TotalTokens,
+            CachedTokens = textRes.CachedTokens
         };
     }
 

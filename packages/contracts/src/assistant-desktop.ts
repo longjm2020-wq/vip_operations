@@ -108,6 +108,19 @@ export const desktopSomElementSchema = z
   .strict();
 export type DesktopSomElement = z.infer<typeof desktopSomElementSchema>;
 
+/** 本机 Windows 原生 OCR 识别出的可见文字与归一化边界框。 */
+export const desktopOcrElementSchema = z
+  .object({
+    id: z.number().int().min(1).max(120),
+    text: z.string().max(160),
+    x: z.number().int().min(0).max(1000),
+    y: z.number().int().min(0).max(1000),
+    w: z.number().int().min(0).max(1000),
+    h: z.number().int().min(0).max(1000),
+  })
+  .strict();
+export type DesktopOcrElement = z.infer<typeof desktopOcrElementSchema>;
+
 export const desktopDevicePurposes = ["personal", "dedicated"] as const;
 export type DesktopDevicePurpose = (typeof desktopDevicePurposes)[number];
 export const desktopDevicePurposeSchema = z
@@ -356,6 +369,7 @@ const visualObservationSchema = z
     controls: z.string().max(12000),
     somElements: z.array(desktopSomElementSchema).max(120).optional(),
     somAnnotated: z.literal(true).optional(),
+    ocrElements: z.array(desktopOcrElementSchema).max(100).optional(),
     frameHash: z.string().max(64).optional(),
     frameChanged: z.boolean().optional(),
     executionMode: z.enum(desktopExecutionModes).optional(),
@@ -384,7 +398,7 @@ export const localUsageSchema = z
   })
   .strict();
 
-/** 本机直连零中转或技能缓存提交的轻量化动作提案（严禁包含截图位图）。 */
+/** 本机直连零中转、技能缓存或实时 OCR+UIA 直达提交的轻量化动作提案（严禁包含截图位图）。 */
 export const localProposalObservationSchema = visualObservationSchema
   .pick({
     requestId: true,
@@ -394,24 +408,53 @@ export const localProposalObservationSchema = visualObservationSchema
     foregroundWindowId: true,
     windows: true,
     somElements: true,
+    ocrElements: true,
     frameHash: true,
     frameChanged: true,
     executionMode: true,
   })
   .extend({
     localProposal: z.literal(true),
-    proposalSource: z.enum(["local_subscription", "local_skill_cache"]),
+    proposalSource: z.enum([
+      "local_subscription",
+      "local_skill_cache",
+      "local_live_perception",
+    ]),
     proposedAction: desktopActionSchema,
     localEngine: z.enum(["codex", "antigravity"]).optional(),
     localModel: z.string().trim().min(1).max(120).optional(),
     localUsage: localUsageSchema.optional(),
     skillKey: z.string().trim().min(1).max(80).optional(),
+    liveKey: z.string().trim().min(1).max(120).optional(),
   })
   .strict();
 
-/** A verified app transition, local proposal, or file copy needs identities only, no desktop bitmap. */
+/** 免截图纯文本快车道观察报文（仅传结构化 UIA + OCR 文本与坐标，大幅降低延迟与视觉 Token 消耗）。 */
+export const textObservationSchema = visualObservationSchema
+  .pick({
+    requestId: true,
+    window: true,
+    application: true,
+    controls: true,
+    somElements: true,
+    ocrElements: true,
+    frameHash: true,
+    frameChanged: true,
+    executionMode: true,
+    fastPermit: true,
+    windowId: true,
+    foregroundWindowId: true,
+    windows: true,
+  })
+  .extend({
+    textOnly: z.literal(true),
+  })
+  .strict();
+
+/** A verified app transition, local proposal, text-only frame, or file copy needs identities only, no desktop bitmap. */
 export const desktopObservationSchema = z.union([
   localProposalObservationSchema,
+  textObservationSchema,
   visualObservationSchema,
   visualObservationSchema
     .pick({ requestId: true, window: true, application: true, windows: true, windowId: true })
@@ -583,6 +626,53 @@ export type DesktopLiveAskResult = {
   answer: string;
   highlight?: DesktopLiveAskHighlight;
   model?: string;
+};
+
+export const desktopLiveStreamModels = [
+  "gemini-live-1",
+  "gemini-live-duplex-1",
+] as const;
+export type DesktopLiveStreamModel = (typeof desktopLiveStreamModels)[number];
+
+export const desktopLiveStreamSessionRequestSchema = z
+  .object({
+    model: z.enum(desktopLiveStreamModels).optional(),
+    voice: z.string().trim().min(1).max(64).optional(),
+    language: z.string().trim().min(2).max(16).optional(),
+    systemInstruction: z.string().trim().max(1200).optional(),
+  })
+  .strict();
+
+export const desktopLiveStreamSdpSchema = z
+  .object({
+    interactionId: z.string().regex(/^[A-Za-z0-9_.:-]{4,160}$/),
+    authToken: z.string().min(8).max(2048),
+    offerSdp: z.string().min(16).max(200000),
+  })
+  .strict();
+
+export const desktopLiveStreamRevokeSchema = z
+  .object({
+    interactionId: z.string().regex(/^[A-Za-z0-9_.:-]{4,160}$/),
+    authToken: z.string().min(8).max(2048),
+  })
+  .strict();
+
+export type DesktopLiveStreamStatus = {
+  configured: boolean;
+  source?: "env" | "relay";
+  defaultModel: DesktopLiveStreamModel;
+  supportedModels: readonly DesktopLiveStreamModel[];
+  apiVersion: "v1beta";
+  hint: string;
+};
+
+export type DesktopLiveStreamSession = {
+  interactionId: string;
+  authToken: string;
+  model: DesktopLiveStreamModel;
+  apiVersion: "v1beta";
+  wsUrl: string;
 };
 
 export type DesktopState = {

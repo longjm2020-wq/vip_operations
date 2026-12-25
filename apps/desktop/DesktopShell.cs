@@ -93,7 +93,7 @@ static partial class ShellPolicy {
         bool localMedia=new[]{"media-index-open","media-index-page","media-index-preview","media-index-file","media-index-excerpt"}.Contains(action);
         bool embedded=new[]{"embedded-browser-sync","embedded-browser-navigate","embedded-browser-hide"}.Contains(action);
         bool competitorCollect=action.StartsWith("competitor-collect-",StringComparison.Ordinal);
-        if(channel!="xuti-desktop"||(!localSession&&!localMedia&&!embedded&&!competitorCollect&&!new[]{"status","pair","authorize","show-tasks","open-local-browser","pick-local-folder","theme","copilot-guide-preview","copilot-guide-clear","copilot-capture-context","copilot-hud-show","copilot-hud-hide"}.Contains(action))) throw new Exception("不支持的客户端请求");
+        if(channel!="xuti-desktop"||(!localSession&&!localMedia&&!embedded&&!competitorCollect&&!new[]{"status","pair","authorize","show-tasks","open-local-browser","pick-local-folder","theme","copilot-guide-preview","copilot-guide-clear","copilot-capture-context","copilot-hud-show","copilot-hud-hide","live-perception-status","live-stream-frame","live-guide-highlight"}.Contains(action))) throw new Exception("不支持的客户端请求");
         if(localSession) {
             LocalSessionPolicy.ValidateMessage(d,action,source,current);
             return d;
@@ -140,6 +140,21 @@ static partial class ShellPolicy {
         }
         if(action=="theme") {
             if(d.Keys.Any(k=>!new[]{"channel","action","value"}.Contains(k))||!new[]{"light","dark"}.Contains(AssistantForm.S(d,"value"))) throw new Exception("主题无效");
+        } else if(action=="live-stream-frame") {
+            Guid id;
+            if(!Guid.TryParse(AssistantForm.S(d,"id"),out id)||d.Keys.Any(k=>!new[]{"channel","action","id","maxWidth","maxBytes"}.Contains(k))) throw new Exception("请求无效");
+            if(d.ContainsKey("maxWidth") && (!IsFiniteNumber(d["maxWidth"]) || Convert.ToDouble(d["maxWidth"])<320 || Convert.ToDouble(d["maxWidth"])>1280)) throw new Exception("帧宽度参数无效");
+            if(d.ContainsKey("maxBytes") && (!IsFiniteNumber(d["maxBytes"]) || Convert.ToDouble(d["maxBytes"])<12000 || Convert.ToDouble(d["maxBytes"])>120000)) throw new Exception("帧体积参数无效");
+        } else if(action=="live-guide-highlight") {
+            Guid id;
+            if(!Guid.TryParse(AssistantForm.S(d,"id"),out id)||d.Keys.Any(k=>!new[]{"channel","action","id","x","y","w","h","label","stepHint"}.Contains(k))) throw new Exception("请求无效");
+            foreach(string coord in new[]{"x","y"}) {
+                if(!d.ContainsKey(coord)||!IsFiniteNumber(d[coord])||Convert.ToDouble(d[coord])<0||Convert.ToDouble(d[coord])>1000) throw new Exception("引导坐标无效");
+            }
+            if(d.ContainsKey("w") && (!IsFiniteNumber(d["w"]) || Convert.ToDouble(d["w"])<10 || Convert.ToDouble(d["w"])>1000)) throw new Exception("引导宽度无效");
+            if(d.ContainsKey("h") && (!IsFiniteNumber(d["h"]) || Convert.ToDouble(d["h"])<10 || Convert.ToDouble(d["h"])>1000)) throw new Exception("引导高度无效");
+            if(!d.ContainsKey("label") || !(d["label"] is string) || ((string)d["label"]).Trim().Length<1 || ((string)d["label"]).Length>160) throw new Exception("引导标题无效");
+            if(d.ContainsKey("stepHint") && (!(d["stepHint"] is string) || ((string)d["stepHint"]).Length>240)) throw new Exception("引导提示无效");
         } else {
             Guid id;
             if(!Guid.TryParse(AssistantForm.S(d,"id"),out id)||d.Keys.Any(k=>!new[]{"channel","action","id","code","deviceId","url"}.Contains(k))) throw new Exception("请求无效");
@@ -148,7 +163,7 @@ static partial class ShellPolicy {
             if(action=="authorize"&&!Guid.TryParse(AssistantForm.S(d,"deviceId"),out id)) throw new Exception("设备无效");
             if(action!="authorize"&&d.ContainsKey("deviceId")) throw new Exception("请求无效");
             if(action=="pick-local-folder"&&d.Keys.Any(k=>!new[]{"channel","action","id"}.Contains(k))) throw new Exception("请求无效");
-            if((action=="copilot-guide-preview"||action=="copilot-guide-clear"||action=="copilot-capture-context"||action=="copilot-hud-show"||action=="copilot-hud-hide")&&d.Keys.Any(k=>!new[]{"channel","action","id"}.Contains(k))) throw new Exception("请求无效");
+            if((action=="copilot-guide-preview"||action=="copilot-guide-clear"||action=="copilot-capture-context"||action=="copilot-hud-show"||action=="copilot-hud-hide"||action=="live-perception-status")&&d.Keys.Any(k=>!new[]{"channel","action","id"}.Contains(k))) throw new Exception("请求无效");
             if(d.ContainsKey("url")&&(action!="open-local-browser"||!(d["url"] is string)||!WebAddress((string)d["url"]))) throw new Exception("仅支持 HTTPS 网页地址。");
         }
         return d;
@@ -175,6 +190,12 @@ static partial class ShellPolicy {
             Message(Origin,Origin,j.Serialize(new{channel="xuti-desktop",action="copilot-capture-context",id=Guid.NewGuid().ToString()}));
             Message(Origin,Origin,j.Serialize(new{channel="xuti-desktop",action="copilot-hud-show",id=Guid.NewGuid().ToString()}));
             Message(Origin,Origin,j.Serialize(new{channel="xuti-desktop",action="copilot-hud-hide",id=Guid.NewGuid().ToString()}));
+            Message(Origin,Origin,j.Serialize(new{channel="xuti-desktop",action="live-perception-status",id=Guid.NewGuid().ToString()}));
+            Message(Origin,Origin,j.Serialize(new{channel="xuti-desktop",action="live-stream-frame",id=Guid.NewGuid().ToString(),maxWidth=960,maxBytes=44000}));
+            Message(Origin,Origin,j.Serialize(new{channel="xuti-desktop",action="live-guide-highlight",id=Guid.NewGuid().ToString(),x=200,y=300,w=120,h=48,label="搜索框",stepHint="点击这里输入歌名"}));
+            foreach(string bad in new[]{j.Serialize(new{channel="xuti-desktop",action="live-stream-frame",id=Guid.NewGuid().ToString(),maxBytes=999999}),j.Serialize(new{channel="xuti-desktop",action="live-guide-highlight",id=Guid.NewGuid().ToString(),x=1200,y=300,label="越界"})}) {
+                bool rejected=false;try{Message(Origin,Origin,bad);}catch{rejected=true;}if(!rejected)throw new Exception("Invalid live stream bridge request accepted");
+            }
             foreach(string bad in new[]{j.Serialize(new{channel="xuti-desktop",action="pick-local-folder",id=Guid.NewGuid().ToString(),url="https://example.com/"}),j.Serialize(new{channel="xuti-desktop",action="copilot-guide-preview",id=Guid.NewGuid().ToString(),url="https://example.com/"}),j.Serialize(new{channel="xuti-desktop",action="copilot-hud-show",id=Guid.NewGuid().ToString(),url="https://example.com/"})}) {
                 bool rejected=false;try{Message(Origin,Origin,bad);}catch{rejected=true;}if(!rejected)throw new Exception("Invalid folder picker request accepted");
             }
@@ -2000,7 +2021,7 @@ sealed class DesktopShell : Form {
             // No native object, token, filesystem or execution API is injected into any page.
             await core.AddScriptToExecuteOnDocumentCreatedAsync(@"(() => {
                 if (window !== window.top || location.origin !== 'https://vip-web-production.up.railway.app') return;
-                Object.defineProperty(window, 'xutiDesktop', {value: Object.freeze({version:'" + ShellPolicy.Version + @"',localBrowser:true,embeddedBrowser:true,embeddedBrowserChromeless:true,nativeUpdates:true,smoothUpdates:true,independentWork:true,smartApps:true,autoChild:" + (IsolatedWindows.Child||IsolatedWindows.Guest?"false":"true") + @",subscriptionEngines:true,subscriptionStreaming:true,subscriptionOptions:true,subscriptionQuota:true,subscriptionModels:true,subscriptionGlobal:true,antigravityVision:true,antigravitySearch:true,localDesktopVision:true,mediaControls:true,skillCache:true,employeeAgents:true,localSessionHub:true,localMediaIndex:true,localDetailStudio:true,localFaceLock:true,localFolderPicker:true,competitorCollector:true,desktopCopilot:true,skydiveHud:true,guideOverlay:true,voiceHotkey:true,mcpBridge:true,chromeDevTools:true,titleBarUpdate:true,fileSystemPermission:true,trayResident:true}), writable:false});
+                Object.defineProperty(window, 'xutiDesktop', {value: Object.freeze({version:'" + ShellPolicy.Version + @"',localBrowser:true,embeddedBrowser:true,embeddedBrowserChromeless:true,nativeUpdates:true,smoothUpdates:true,independentWork:true,smartApps:true,autoChild:" + (IsolatedWindows.Child||IsolatedWindows.Guest?"false":"true") + @",subscriptionEngines:true,subscriptionStreaming:true,subscriptionOptions:true,subscriptionQuota:true,subscriptionModels:true,subscriptionGlobal:true,antigravityVision:true,antigravitySearch:true,localDesktopVision:true,mediaControls:true,skillCache:true,liveOcr:true,liveStreamBridge:true,dynamicWindowTracking:true,employeeAgents:true,localSessionHub:true,localMediaIndex:true,localDetailStudio:true,localFaceLock:true,localFolderPicker:true,competitorCollector:true,desktopCopilot:true,skydiveHud:true,guideOverlay:true,voiceHotkey:true,mcpBridge:true,chromeDevTools:true,titleBarUpdate:true,fileSystemPermission:true,trayResident:true}), writable:false});
                 let lastTheme;
                 const theme = () => {
                     const value=document.documentElement.dataset.theme;
@@ -2136,6 +2157,70 @@ sealed class DesktopShell : Form {
                 Reply(version,new{channel="xuti-desktop",id,ok=true,data=new{hidden=true}});
                 return;
             }
+            if(action=="live-perception-status") {
+                bool ocrReady;
+                string langTag;
+                DesktopLivePerception.GetStatus(out ocrReady, out langTag);
+                Reply(version,new{channel="xuti-desktop",id,ok=true,data=new{ocrReady,languageTag=langTag??"",dynamicWindowTracking=true,liveStreamBridge=true}});
+                return;
+            }
+            if(action=="live-stream-frame") {
+                if(liveStreamFrameBusy) {
+                    Reply(version,new{channel="xuti-desktop",id,ok=true,data=new{busy=true,hasWindow=false}});
+                    return;
+                }
+                int maxW = data.ContainsKey("maxWidth") ? Convert.ToInt32(Math.Round(Convert.ToDouble(data["maxWidth"]))) : 960;
+                int maxB = data.ContainsKey("maxBytes") ? Convert.ToInt32(Math.Round(Convert.ToDouble(data["maxBytes"]))) : 44000;
+                WindowChoice targetWin = Native.ForegroundCandidate(Handle);
+                liveStreamFrameBusy = true;
+                try {
+                    var frameData = await Task.Run(()=> {
+                        if(targetWin==null) return (object)new{hasWindow=false,busy=false};
+                        int fw, fh, somCount;
+                        Rectangle fbounds;
+                        List<OcrToken> tokens;
+                        string jpegB64 = Native.CaptureLiveFrameJpeg(targetWin, maxW, maxB, out fw, out fh, out fbounds, out tokens, out somCount);
+                        if(String.IsNullOrEmpty(jpegB64)) return (object)new{hasWindow=false,busy=false};
+                        return (object)new {
+                            hasWindow = true,
+                            busy = false,
+                            app = targetWin.App ?? "",
+                            title = targetWin.Title ?? "",
+                            width = fw,
+                            height = fh,
+                            jpegBase64 = jpegB64,
+                            byteLength = (jpegB64.Length * 3) / 4,
+                            somCount = somCount,
+                            ocrTokens = tokens != null ? tokens.Select(t => t.ToPayload()).ToArray() : new object[0]
+                        };
+                    });
+                    if(version!=navigation||exiting) return;
+                    Reply(version,new{channel="xuti-desktop",id,ok=true,data=frameData});
+                } finally {
+                    liveStreamFrameBusy = false;
+                }
+                return;
+            }
+            if(action=="live-guide-highlight") {
+                WindowChoice targetWin = Native.ForegroundCandidate(Handle);
+                Rectangle baseBounds = Screen.PrimaryScreen != null ? Screen.PrimaryScreen.WorkingArea : new Rectangle(0, 0, 1280, 720);
+                if(targetWin!=null) {
+                    Native.RECT liveR;
+                    if(Native.GetWindowRect(targetWin.Handle, out liveR) && liveR.Right - liveR.Left >= 100 && liveR.Bottom - liveR.Top >= 100) {
+                        baseBounds = Rectangle.FromLTRB(liveR.Left, liveR.Top, liveR.Right, liveR.Bottom);
+                    }
+                }
+                int hx = Convert.ToInt32(Math.Round(Convert.ToDouble(data["x"])));
+                int hy = Convert.ToInt32(Math.Round(Convert.ToDouble(data["y"])));
+                int hw = data.ContainsKey("w") ? Convert.ToInt32(Math.Round(Convert.ToDouble(data["w"]))) : 96;
+                int hh = data.ContainsKey("h") ? Convert.ToInt32(Math.Round(Convert.ToDouble(data["h"]))) : 48;
+                Rectangle box = Native.ResolveNormalizedRect(baseBounds, hx, hy, hw, hh);
+                string label = AssistantForm.S(data, "label");
+                string stepHint = AssistantForm.S(data, "stepHint");
+                DesktopGuideOverlay.ShowHighlight(box, "实况指点", label, stepHint, "guide", 8000);
+                Reply(version,new{channel="xuti-desktop",id,ok=true,data=new{shown=true}});
+                return;
+            }
             if(action=="embedded-browser-hide") {
                 embeddedBrowser.HidePanel();
             }
@@ -2169,6 +2254,7 @@ sealed class DesktopShell : Form {
         }
     }
     Task<object> pendingCopilotContext;
+    bool liveStreamFrameBusy;
     bool voiceCopilotPending;
     static object EmptyCopilotContext(WindowChoice win) {
         return new { hasWindow = win!=null, app = win==null?"":win.App??"", title = win==null?"":win.Title??"", elementCount = 0, summary = "" };

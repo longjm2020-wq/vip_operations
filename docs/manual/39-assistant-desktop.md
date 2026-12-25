@@ -1,5 +1,13 @@
 # 小序桌面客户端与电脑操作
 
+## 动态窗口追踪、本机实时 OCR 感知与 Gemini Live 视频流看屏（2026-12-25，Windows 1.24.0）
+
+Windows 1.24.0 一次性落地三大核心能力：
+
+- **解除窗口移动或大小变化中断限制**：操作执行前（含 `batch` 连续微动作的每一步）实时读取目标窗口最新矩形，通过 `ResolveLiveInputBounds` 与 `ResolveLiveElementBounds` 动态重映射控件和归一化坐标；截屏采集期间遇拖动/缩放动画自动重试 3 次并在最终一轮容忍几何偏移。同时完整保留进程/PID 身份校验、`WindowFromPoint` 防遮挡校验、`GuardElement` 密码与敏感控件物理拦截以及单次物理 `Esc` 急停。
+- **本机实时多模态感知（Windows OCR + UIA 免截图快车道）**：运行期通过反射直调 Windows 内置 `Windows.Media.Ocr`（优先 `zh-Hans-CN`，纯 CPU 离线、零编译期 WinMD 依赖），按字距智能拆词并与 UIA 控件树去重融合；优先命中本机 `local_live_perception` 直达提案（桌面秒切已运行应用、搜索框直达 4 步 `batch`、唯一精确安全按钮直达）；其余充足结构化信息的步骤自动走免传截图纯文本快车道（`textOnly: true`），缺乏视觉依据时自动无感补发高清截图兜底。
+- **Gemini Live API（`v1beta`）实时视频流看屏**：新增服务端代理（`/api/v1/my-workspace/assistant/desktop/live-stream/*`），签发 interaction-scoped 临时 `auth_token`（主 `GEMINI_API_KEY` 永不离开服务端，强制 `store: false`、lowercase `thinking_level` 与数组形式 `speech_config`）。前端提供折叠式「实时看屏引擎」面板，内置 **0 费用本机实时 OCR + UIA 实况监视**（点击词块直接弹出透明穿透激光指点框）以及 **Gemini Live 1 FPS 窗口帧流 / WebRTC 音视频双向看屏**（支持 `highlight_screen_area` 激光指点、`propose_desktop_action` 安全入队与停止即释放轨道和吊销令牌）。
+
 ## 超快丝滑三大架构升级（2026-12-25，Windows 1.23.0）
 
 Windows 1.23.0 联合落地极速直连视觉快车道、本机直连零中转闭环与分层混合架构（L0/L1/L2）：

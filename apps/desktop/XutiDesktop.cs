@@ -39,7 +39,7 @@ static class Program {
         if(args.Length==1 && args[0]=="--self-test-file-plan")return FilePlanRunner.ChildMain(true);
         if(args.Length==1 && args[0]=="--mcp-stdio")return LocalMcpBridge.RunStdioMain();
         if (args.Length >= 4 && args[0] == "--apply-update") return DesktopUpdater.ApplyUpdateMain(args);
-        if (args.Length == 1 && args[0] == "--self-test") return Native.SelfTest() + ShellPolicy.SelfTest() + LocalPythonRunner.SelfTest() + AssistantForm.ConnectionSelfTest() + MachineSetup.SelfTest() + SubscriptionEngines.SelfTest() + DesktopCopilotEngine.SelfTest() + DesktopSkillCache.SelfTest() + DesktopLocalPlanner.SelfTest();
+        if (args.Length == 1 && args[0] == "--self-test") return Native.SelfTest() + ShellPolicy.SelfTest() + LocalPythonRunner.SelfTest() + AssistantForm.ConnectionSelfTest() + MachineSetup.SelfTest() + SubscriptionEngines.SelfTest() + DesktopCopilotEngine.SelfTest() + DesktopSkillCache.SelfTest() + DesktopLocalPlanner.SelfTest() + DesktopLivePerception.SelfTest();
         if (args.Length == 1 && args[0] == "--runtime-check") return DesktopShell.CheckRuntime();
         if (args.Length == 1 && args[0]=="--self-test-independent-browser")return IndependentBrowser.TestWebView();
         if (args.Length == 1 && args[0]=="--self-test-chrome-devtools")return ChromeDevToolsBridge.LiveSelfTest();
@@ -146,6 +146,8 @@ sealed class Shot {
     public Native.RECT Rect;
     public Rectangle InputBounds;
     public List<SomElementSnapshot> SomElements;
+    public List<OcrToken> OcrTokens;
+    public string OcrSummary;
     public string FrameHash;
 }
 sealed class AssistantForm : Form {
@@ -232,6 +234,10 @@ sealed class AssistantForm : Form {
     bool serverFastDirectVision;
     readonly HashSet<string> usedSkillKeysInTask = new HashSet<string>(StringComparer.Ordinal);
     string pendingSkillKey = "", pendingSkillPrevHash = "";
+    readonly HashSet<string> usedLiveKeysInTask = new HashSet<string>(StringComparer.Ordinal);
+    string pendingLiveKey = "", pendingLivePrevHash = "";
+    int consecutiveTextOnlySteps = 0;
+    bool forceVisionNextStep = false;
     Dictionary<string, object> lastExecutedAction;
     string lastExecutedApp = "";
     bool lastStepOutcomeUncertainOrBlocked;
@@ -1292,7 +1298,7 @@ sealed class AssistantForm : Form {
             task = D(result.ContainsKey("task") ? result["task"] : null);
             if (task.Count == 0) { taskId = ""; state = ""; manualTakeoverActive = false; allow.Enabled = false; LocalPause(); RestoreSelfAfterTask(); SyncSkydiveHud(false); if (!working && !HasActiveLocalScripts && !localPythonSetupRunning) status.Text = "暂无进行中的电脑任务；结果可在网站查看。"; return; }
             string id = S(task,"id"); state = S(task,"status");
-            if (taskId != id) { LocalPause(); approvedId = ""; autoAttemptedId="";startFailureNote="";nativeAttemptId="";manualPauseSent=false;manualPausePending=false;manualTakeoverActive=false;usedSkillKeysInTask.Clear();pendingSkillKey="";pendingSkillPrevHash="";lastExecutedAction=null;lastExecutedApp="";lastStepOutcomeUncertainOrBlocked=false; if(BrowserOnly)RefreshWindows(); }
+            if (taskId != id) { LocalPause(); approvedId = ""; autoAttemptedId="";startFailureNote="";nativeAttemptId="";manualPauseSent=false;manualPausePending=false;manualTakeoverActive=false;usedSkillKeysInTask.Clear();pendingSkillKey="";pendingSkillPrevHash="";usedLiveKeysInTask.Clear();pendingLiveKey="";pendingLivePrevHash="";consecutiveTextOnlySteps=0;forceVisionNextStep=false;lastExecutedAction=null;lastExecutedApp="";lastStepOutcomeUncertainOrBlocked=false; if(BrowserOnly)RefreshWindows(); }
             if (state == "DONE" || state == "CANCELED" || state == "FAILED" || state == "RUNNING") { manualTakeoverActive = false; }
             taskId = id; instruction.Text = S(task,"instruction"); if(!manualPausePending || !new[]{"WAITING","RUNNING"}.Contains(state))status.Text = TaskStage(task);
             allow.Enabled = !working && new[]{"WAITING","PAUSED","NEEDS_USER"}.Contains(state);
@@ -1466,14 +1472,25 @@ sealed class AssistantForm : Form {
             if (!String.IsNullOrEmpty(pendingSkillKey) && follow == null && copy == null && !String.IsNullOrEmpty(shot.FrameHash)) {
                 if (!SomCollector.HasFrameChanged(pendingSkillPrevHash, shot.FrameHash, 2)) {
                     DesktopSkillCache.Invalidate(pendingSkillKey);
+                    forceVisionNextStep = true;
                 }
                 pendingSkillKey = "";
                 pendingSkillPrevHash = "";
             }
+            // 若上一步命中了实时 OCR+UIA 直达提案且画面完全没有变化，本轮强制走视觉兜底避免循环
+            if (!String.IsNullOrEmpty(pendingLiveKey) && follow == null && copy == null && !String.IsNullOrEmpty(shot.FrameHash)) {
+                if (!SomCollector.HasFrameChanged(pendingLivePrevHash, shot.FrameHash, 2)) {
+                    forceVisionNextStep = true;
+                }
+                pendingLiveKey = "";
+                pendingLivePrevHash = "";
+            }
             string requestId=Guid.NewGuid().ToString();
             string usedLocalSkillKey = "";
+            string usedLiveKey = "";
             string usedProposalSource = "";
             bool sentLocalProposal = false;
+            bool sentCloudTextOnly = false;
             var observation=new Dictionary<string,object>{{"requestId",requestId},{"window",selected.Title},{"application",selected.App},{"windowId",selected.Id},{"executionMode",executionMode}};
             if(follow!=null) {
                 observation.Remove("executionMode");
@@ -1503,55 +1520,123 @@ sealed class AssistantForm : Form {
                         if(shot.SomElements != null && shot.SomElements.Count > 0) {
                             observation["somElements"] = shot.SomElements.Select(el => el.ToPayload()).ToArray();
                         }
+                        if(shot.OcrTokens != null && shot.OcrTokens.Count > 0) {
+                            observation["ocrElements"] = shot.OcrTokens.Select(tok => tok.ToPayload()).ToArray();
+                        }
                         sentLocalProposal = true;
                         status.Text = "已命中本机技能缓存，极速核准执行…";
                     }
                 }
+                if(!sentLocalProposal && canLocalPropose && executionMode == "drive") {
+                    Dictionary<string, object> liveAction;
+                    string hitLiveKey;
+                    string obsFgId = observedForeground != null ? observedForeground.Id : "";
+                    if(DesktopLivePerception.TryBuildDirectActionProposal(S(task, "instruction"), selected, shot, available, obsFgId, crossWindow, usedLiveKeysInTask, out liveAction, out hitLiveKey)) {
+                        usedLiveKeysInTask.Add(hitLiveKey);
+                        usedLiveKey = hitLiveKey;
+                        usedProposalSource = "local_live_perception";
+                        observation["localProposal"] = true;
+                        observation["proposalSource"] = "local_live_perception";
+                        observation["liveKey"] = hitLiveKey;
+                        observation["proposedAction"] = liveAction;
+                        if(shot.SomElements != null && shot.SomElements.Count > 0) {
+                            observation["somElements"] = shot.SomElements.Select(el => el.ToPayload()).ToArray();
+                        }
+                        if(shot.OcrTokens != null && shot.OcrTokens.Count > 0) {
+                            observation["ocrElements"] = shot.OcrTokens.Select(tok => tok.ToPayload()).ToArray();
+                        }
+                        sentLocalProposal = true;
+                        status.Text = "本机实时识别直达 · 极速执行…";
+                    }
+                }
                 if(!sentLocalProposal && canLocalPropose && !serverFastDirectVision && SubscriptionEngines.HasReadyLocalVisionRoute()) {
-                    status.Text = "本机直连识屏规划 · 第 " + (task != null && task.ContainsKey("step") ? Convert.ToInt32(task["step"]) + 1 : 1) + " 步";
                     object recentHistory = task != null && task.ContainsKey("recentSteps") ? task["recentSteps"] : null;
                     string obsFgId = observedForeground != null ? observedForeground.Id : "";
-                    using(var localPlanCts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(40))) {
-                        var localPlan = await DesktopLocalPlanner.TryPlanVisionAsync(
-                            S(task, "instruction"),
-                            executionMode,
-                            selected,
-                            shot,
-                            crossWindow,
-                            available,
-                            obsFgId,
-                            recentHistory,
-                            localPlanCts.Token);
-                        CheckTaskActive(id, version);
-                        if(localPlan != null && localPlan.Action != null) {
-                            usedProposalSource = "local_subscription";
-                            observation["localProposal"] = true;
-                            observation["proposalSource"] = "local_subscription";
-                            observation["proposedAction"] = localPlan.Action;
-                            if(!String.IsNullOrEmpty(localPlan.Engine)) observation["localEngine"] = localPlan.Engine;
-                            if(!String.IsNullOrEmpty(localPlan.Model)) observation["localModel"] = localPlan.Model;
-                            var usageDict = new Dictionary<string, object>();
-                            if(localPlan.InputTokens.HasValue) usageDict["inputTokens"] = localPlan.InputTokens.Value;
-                            if(localPlan.OutputTokens.HasValue) usageDict["outputTokens"] = localPlan.OutputTokens.Value;
-                            if(localPlan.TotalTokens.HasValue) usageDict["totalTokens"] = localPlan.TotalTokens.Value;
-                            if(localPlan.CachedTokens.HasValue) usageDict["cachedTokens"] = localPlan.CachedTokens.Value;
-                            if(usageDict.Count > 0) observation["localUsage"] = usageDict;
-                            if(shot.SomElements != null && shot.SomElements.Count > 0) {
-                                observation["somElements"] = shot.SomElements.Select(el => el.ToPayload()).ToArray();
-                            }
-                            sentLocalProposal = true;
+                    DesktopLocalPlanner.LocalPlanResult localPlan = null;
+                    bool tryLocalText = !forceVisionNextStep && DesktopLivePerception.ShouldUseTextOnlyFastLane(shot, Native.IsDesktopWindow(selected), lastStepOutcomeUncertainOrBlocked, consecutiveTextOnlySteps);
+                    if (tryLocalText) {
+                        status.Text = "本机实时 OCR+UIA 纯文本规划 · 第 " + (task != null && task.ContainsKey("step") ? Convert.ToInt32(task["step"]) + 1 : 1) + " 步";
+                        using(var localTextCts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(24))) {
+                            localPlan = await DesktopLocalPlanner.TryPlanTextAsync(
+                                S(task, "instruction"),
+                                executionMode,
+                                selected,
+                                shot,
+                                crossWindow,
+                                available,
+                                obsFgId,
+                                recentHistory,
+                                localTextCts.Token);
+                            CheckTaskActive(id, version);
                         }
+                    }
+                    if (localPlan == null || localPlan.Action == null) {
+                        status.Text = "本机直连识屏规划 · 第 " + (task != null && task.ContainsKey("step") ? Convert.ToInt32(task["step"]) + 1 : 1) + " 步";
+                        using(var localPlanCts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(40))) {
+                            localPlan = await DesktopLocalPlanner.TryPlanVisionAsync(
+                                S(task, "instruction"),
+                                executionMode,
+                                selected,
+                                shot,
+                                crossWindow,
+                                available,
+                                obsFgId,
+                                recentHistory,
+                                localPlanCts.Token);
+                            CheckTaskActive(id, version);
+                        }
+                    }
+                    if(localPlan != null && localPlan.Action != null) {
+                        usedProposalSource = "local_subscription";
+                        observation["localProposal"] = true;
+                        observation["proposalSource"] = "local_subscription";
+                        observation["proposedAction"] = localPlan.Action;
+                        if(!String.IsNullOrEmpty(localPlan.Engine)) observation["localEngine"] = localPlan.Engine;
+                        if(!String.IsNullOrEmpty(localPlan.Model)) observation["localModel"] = localPlan.Model;
+                        var usageDict = new Dictionary<string, object>();
+                        if(localPlan.InputTokens.HasValue) usageDict["inputTokens"] = localPlan.InputTokens.Value;
+                        if(localPlan.OutputTokens.HasValue) usageDict["outputTokens"] = localPlan.OutputTokens.Value;
+                        if(localPlan.TotalTokens.HasValue) usageDict["totalTokens"] = localPlan.TotalTokens.Value;
+                        if(localPlan.CachedTokens.HasValue) usageDict["cachedTokens"] = localPlan.CachedTokens.Value;
+                        if(usageDict.Count > 0) observation["localUsage"] = usageDict;
+                        if(shot.SomElements != null && shot.SomElements.Count > 0) {
+                            observation["somElements"] = shot.SomElements.Select(el => el.ToPayload()).ToArray();
+                        }
+                        if(shot.OcrTokens != null && shot.OcrTokens.Count > 0) {
+                            observation["ocrElements"] = shot.OcrTokens.Select(tok => tok.ToPayload()).ToArray();
+                        }
+                        sentLocalProposal = true;
                     }
                 }
                 if(!sentLocalProposal) {
-                    observation["image"]=shot.Image;observation["width"]=shot.Width;
-                    observation["height"]=shot.Height;observation["controls"]=shot.Controls;
-                    if(shot.SomElements != null && shot.SomElements.Count > 0) {
-                        observation["somElements"] = shot.SomElements.Select(el => el.ToPayload()).ToArray();
-                        observation["somAnnotated"] = true;
-                    }
-                    if(!observingForeground && !wecom && !browserOnly) {
-                        observation["fastPermit"] = true;
+                    bool useCloudTextOnly = canLocalPropose && !forceVisionNextStep &&
+                        DesktopLivePerception.ShouldUseTextOnlyFastLane(shot, Native.IsDesktopWindow(selected), lastStepOutcomeUncertainOrBlocked, consecutiveTextOnlySteps);
+                    if (useCloudTextOnly) {
+                        observation["textOnly"] = true;
+                        observation["controls"] = shot.Controls;
+                        if(shot.SomElements != null && shot.SomElements.Count > 0) {
+                            observation["somElements"] = shot.SomElements.Select(el => el.ToPayload()).ToArray();
+                        }
+                        if(shot.OcrTokens != null && shot.OcrTokens.Count > 0) {
+                            observation["ocrElements"] = shot.OcrTokens.Select(tok => tok.ToPayload()).ToArray();
+                        }
+                        if(!observingForeground && !wecom && !browserOnly) {
+                            observation["fastPermit"] = true;
+                        }
+                        sentCloudTextOnly = true;
+                    } else {
+                        observation["image"]=shot.Image;observation["width"]=shot.Width;
+                        observation["height"]=shot.Height;observation["controls"]=shot.Controls;
+                        if(shot.SomElements != null && shot.SomElements.Count > 0) {
+                            observation["somElements"] = shot.SomElements.Select(el => el.ToPayload()).ToArray();
+                            observation["somAnnotated"] = true;
+                        }
+                        if(shot.OcrTokens != null && shot.OcrTokens.Count > 0) {
+                            observation["ocrElements"] = shot.OcrTokens.Select(tok => tok.ToPayload()).ToArray();
+                        }
+                        if(!observingForeground && !wecom && !browserOnly) {
+                            observation["fastPermit"] = true;
+                        }
                     }
                 }
             }
@@ -1570,13 +1655,40 @@ sealed class AssistantForm : Form {
                 if(observedForeground!=null)observation["foregroundWindowId"]=observedForeground.Id;
             }
             if(!sentLocalProposal) {
-                status.Text="正在分析当前窗口 · 第 "+(task!=null && task.ContainsKey("step") ? Convert.ToInt32(task["step"])+1 : 1)+" 步";
+                if (sentCloudTextOnly) {
+                    status.Text="实时识别纯文本快车道 · 第 "+(task!=null && task.ContainsKey("step") ? Convert.ToInt32(task["step"])+1 : 1)+" 步";
+                } else {
+                    status.Text="正在分析当前窗口 · 第 "+(task!=null && task.ContainsKey("step") ? Convert.ToInt32(task["step"])+1 : 1)+" 步";
+                }
                 if(follow==null && copy==null && PlanSubmitted!=null) {
                     try { PlanSubmitted(); } catch { }
                 }
             }
             var plan = await Request("tasks/" + id + "/plan", observation);
             CheckTaskActive(id,version);
+            if(sentCloudTextOnly && plan.ContainsKey("needVision") && Object.Equals(plan["needVision"], true)) {
+                // 纯文本快车道主动请求视觉确认：立即补发完整截图，对用户零感知无缝衔接
+                forceVisionNextStep = true;
+                sentCloudTextOnly = false;
+                requestId = Guid.NewGuid().ToString();
+                var visionObs = new Dictionary<string, object>(observation);
+                visionObs.Remove("textOnly");
+                visionObs["requestId"] = requestId;
+                visionObs["image"] = shot.Image;
+                visionObs["width"] = shot.Width;
+                visionObs["height"] = shot.Height;
+                visionObs["controls"] = shot.Controls;
+                if(shot.SomElements != null && shot.SomElements.Count > 0) {
+                    visionObs["somAnnotated"] = true;
+                }
+                if(explorerFolder!=null && shot.Popup==null && String.Equals(explorerFolder,await Native.DesktopExplorerListLocation(selected),StringComparison.OrdinalIgnoreCase)) {
+                    shot.ExplorerFolder=explorerFolder;
+                    visionObs["desktopExplorer"]=true;
+                }
+                status.Text="补充高清视觉核对 · 第 "+(task!=null && task.ContainsKey("step") ? Convert.ToInt32(task["step"])+1 : 1)+" 步";
+                plan = await Request("tasks/" + id + "/plan", visionObs);
+                CheckTaskActive(id,version);
+            }
             var command = D(plan.ContainsKey("command") ? plan["command"] : null);
             if (command.Count == 0) {
                 if(foregroundInputAt==DateTime.MinValue && Native.IsForeground(selected) && S(D(plan.ContainsKey("task")?plan["task"]:null),"status")=="DONE")RememberWindow(id,selected);
@@ -1706,8 +1818,17 @@ sealed class AssistantForm : Form {
             if(usedProposalSource == "local_skill_cache" && !String.IsNullOrEmpty(usedLocalSkillKey)) {
                 pendingSkillKey = usedLocalSkillKey;
                 pendingSkillPrevHash = shot != null ? (shot.FrameHash ?? "") : "";
+            } else if(usedProposalSource == "local_live_perception" && !String.IsNullOrEmpty(usedLiveKey)) {
+                pendingLiveKey = usedLiveKey;
+                pendingLivePrevHash = shot != null ? (shot.FrameHash ?? "") : "";
             } else if(executionMode == "drive" && !browserOnly && !wecom && copy == null && !Native.IsDesktopWindow(selected) && actionKind != "switch_window" && actionKind != "launch_app") {
                 DesktopSkillCache.ObserveActionSuccess(selected.App, shot.InputBounds, action, shot, lastExecutedAction, lastExecutedApp);
+            }
+            if(sentCloudTextOnly) {
+                consecutiveTextOnlySteps++;
+            } else {
+                consecutiveTextOnlySteps = 0;
+                forceVisionNextStep = false;
             }
             if(actionKind != "switch_window" && actionKind != "launch_app") {
                 lastExecutedAction = action;
@@ -2431,7 +2552,7 @@ static partial class Native {
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     public static IntPtr ForegroundWindowHandle() { return GetForegroundWindow(); }
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
-    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h,out RECT r);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h,out RECT r);
     [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr h,IntPtr dc,uint flags);
     [DllImport("user32.dll")] static extern uint SendInput(uint n,INPUT[] inputs,int size);
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT point);
@@ -3073,14 +3194,17 @@ static partial class Native {
     }
     public static Task<Shot> ObserveWindow(WindowChoice window, Rectangle? bounds,bool fileCopy,bool foreground) {
         return ReadWindowWithDeadline(window.Handle,()=>{
-            try { return Capture(window,bounds,fileCopy,foreground); }
-            catch(ObservationChanged) {
-                System.Threading.Thread.Sleep(120);
-                return Capture(window,bounds,fileCopy,foreground);
+            for (int attempt = 0; attempt < 3; attempt++) {
+                try { return Capture(window,bounds,fileCopy,foreground,attempt == 2); }
+                catch(ObservationChanged) {
+                    if (attempt >= 2) throw;
+                    System.Threading.Thread.Sleep(110);
+                }
             }
-        },8000);
+            return Capture(window,bounds,fileCopy,foreground,true);
+        },8500);
     }
-    public static Shot Capture(WindowChoice w, Rectangle? contentBounds=null,bool fileCopy=false,bool requireForeground=true) {
+    public static Shot Capture(WindowChoice w, Rectangle? contentBounds=null,bool fileCopy=false,bool requireForeground=true,bool allowGeometryDrift=false) {
         ValidateWindow(w,requireForeground);
         uint thread;
         if(requireForeground && MenuOpen(ThreadInfo(w,out thread))) {
@@ -3089,7 +3213,7 @@ static partial class Native {
             using(new PhysicalCoordinates()) {
                 var popup=PopupMenu.Observe(w);
                 try {
-                    var shot=CaptureSurface(popup.Window,null,popup.ControlsText(),popup);
+                    var shot=CaptureSurface(popup.Window,null,popup.ControlsText(),popup,false,"",allowGeometryDrift);
                     ValidateWindow(w,true);popup.Validate(w);return shot;
                 } catch {popup.Release();throw;}
             }
@@ -3105,10 +3229,10 @@ static partial class Native {
         IntPtr surfaceHandle = IsDesktopWindow(w) && IsDesktopHostWindow(w.Handle) ? DesktopListHost(w.Handle, w.Pid) : w.Handle;
         string windowKey = w.Handle.ToInt64() + ":" + w.Pid + ":" + w.Started;
         Shot captured;
-        try { captured=CaptureSurface(surfaceHandle,contentBounds,"",null,true,windowKey); }
+        try { captured=CaptureSurface(surfaceHandle,contentBounds,"",null,true,windowKey,allowGeometryDrift); }
         catch(WindowCaptureUnavailable) {
             if(surfaceHandle==w.Handle)throw;
-            captured=CaptureSurface(w.Handle,contentBounds,"",null,true,windowKey);
+            captured=CaptureSurface(w.Handle,contentBounds,"",null,true,windowKey,allowGeometryDrift);
         }
         if(surfaceHandle != w.Handle) {
             RECT baseRect;
@@ -3120,42 +3244,211 @@ static partial class Native {
     sealed class WindowCaptureUnavailable : Exception {
         public WindowCaptureUnavailable(string message):base(message) {}
     }
-    static Shot CaptureSurface(IntPtr surface,Rectangle? contentBounds,string controls,PopupMenu popup,bool collectSom=false,string windowKey="") {
+    static Shot CaptureSurface(IntPtr surface,Rectangle? contentBounds,string controls,PopupMenu popup,bool collectSom=false,string windowKey="",bool allowGeometryDrift=false) {
         RECT r;
         int minimum=popup==null?100:1;
         if(!GetWindowRect(surface,out r)||r.Right-r.Left<minimum||r.Bottom-r.Top<minimum)throw new Exception("窗口太小，请调整后继续");
         if((long)(r.Right-r.Left)*(r.Bottom-r.Top)>24000000)throw new Exception("窗口尺寸过大，请缩小后继续");
         var windowBounds=Rectangle.FromLTRB(r.Left,r.Top,r.Right,r.Bottom);
         var inputBounds=contentBounds??windowBounds;
-        if(!windowBounds.Contains(inputBounds))throw new Exception("网页区域已变化，请核对后继续。");
+        if(!windowBounds.Contains(inputBounds)) {
+            if (!allowGeometryDrift) throw new Exception("网页区域已变化，请核对后继续。");
+            inputBounds = ResolveLiveInputBounds(r, inputBounds, r, null);
+        }
         List<SomElementSnapshot> som=null;
         if(collectSom) {
             string plain;
             som=SomCollector.Collect(surface,inputBounds,96,windowKey,out plain);
-            controls=Cut(SomCollector.FormatSummary(som,5000)+"\n"+plain,12000);
+            controls=Cut(SomCollector.FormatSummary(som,4200)+"\n"+plain,10000);
             RECT latest;
-            if(!GetWindowRect(surface,out latest)||latest.Left!=r.Left||latest.Top!=r.Top||latest.Right!=r.Right||latest.Bottom!=r.Bottom)
-                throw new ObservationChanged("窗口位置已改变，请重新观察。");
+            if(!GetWindowRect(surface,out latest)||latest.Left!=r.Left||latest.Top!=r.Top||latest.Right!=r.Right||latest.Bottom!=r.Bottom) {
+                if(!allowGeometryDrift) throw new ObservationChanged("窗口位置已改变，请重新观察。");
+                if(latest.Right-latest.Left>=minimum && latest.Bottom-latest.Top>=minimum && (long)(latest.Right-latest.Left)*(latest.Bottom-latest.Top)<=24000000) {
+                    inputBounds = contentBounds.HasValue ? ResolveLiveInputBounds(r, inputBounds, latest, null) : Rectangle.FromLTRB(latest.Left, latest.Top, latest.Right, latest.Bottom);
+                    r = latest;
+                }
+            }
         }
         using(var original=new Bitmap(r.Right-r.Left,r.Bottom-r.Top)) {
             using(var g=Graphics.FromImage(original)){IntPtr dc=g.GetHdc();try{if(!PrintWindow(surface,dc,2))throw new WindowCaptureUnavailable("此应用不支持窗口截取，请使用其他窗口");}finally{g.ReleaseHdc(dc);}}
             RECT capturedRect;
-            if(!GetWindowRect(surface,out capturedRect)||capturedRect.Left!=r.Left||capturedRect.Top!=r.Top||capturedRect.Right!=r.Right||capturedRect.Bottom!=r.Bottom)
-                throw new ObservationChanged("截取期间窗口位置已改变，请重新观察。");
+            if(!GetWindowRect(surface,out capturedRect)||capturedRect.Left!=r.Left||capturedRect.Top!=r.Top||capturedRect.Right!=r.Right||capturedRect.Bottom!=r.Bottom) {
+                if(!allowGeometryDrift) throw new ObservationChanged("截取期间窗口位置已改变，请重新观察。");
+                if(capturedRect.Right-capturedRect.Left>=minimum && capturedRect.Bottom-capturedRect.Top>=minimum && (long)(capturedRect.Right-capturedRect.Left)*(capturedRect.Bottom-capturedRect.Top)<=24000000) {
+                    inputBounds = contentBounds.HasValue ? ResolveLiveInputBounds(r, inputBounds, capturedRect, null) : Rectangle.FromLTRB(capturedRect.Left, capturedRect.Top, capturedRect.Right, capturedRect.Bottom);
+                    r = capturedRect;
+                }
+            }
             double maxDim = popup==null ? 1152.0 : 1400.0;
             double scale=Math.Min(popup==null?1:Math.Max(1,100.0/Math.Min(inputBounds.Width,inputBounds.Height)),maxDim/Math.Max(inputBounds.Width,inputBounds.Height));
             int width=(int)Math.Round(inputBounds.Width*scale),height=(int)Math.Round(inputBounds.Height*scale);
             if(width<100||height<100)throw new Exception("窗口比例过窄，请调整后继续");
+            int cropLeft = Math.Max(0, Math.Min(original.Width - 1, inputBounds.Left - r.Left));
+            int cropTop = Math.Max(0, Math.Min(original.Height - 1, inputBounds.Top - r.Top));
+            int cropW = Math.Max(1, Math.Min(original.Width - cropLeft, inputBounds.Width));
+            int cropH = Math.Max(1, Math.Min(original.Height - cropTop, inputBounds.Height));
             using(var resized=new Bitmap(width,height)) using(var stream=new MemoryStream()) {
-                using(var g=Graphics.FromImage(resized))g.DrawImage(original,new Rectangle(0,0,width,height),new Rectangle(inputBounds.Left-r.Left,inputBounds.Top-r.Top,inputBounds.Width,inputBounds.Height),GraphicsUnit.Pixel);
+                using(var g=Graphics.FromImage(resized))g.DrawImage(original,new Rectangle(0,0,width,height),new Rectangle(cropLeft,cropTop,cropW,cropH),GraphicsUnit.Pixel);
                 string frameHash = SomCollector.ComputeFrameHash(resized);
+                List<OcrToken> ocrTokens = null;
+                string ocrSummary = "";
+                if(collectSom && popup==null) {
+                    // 在绘制 SoM 数字蓝框之前运行本机实时 OCR，避免编号干扰文字识别
+                    DesktopLivePerception.EnrichFromBitmap(resized, inputBounds, som, out ocrTokens, out ocrSummary);
+                    if(!String.IsNullOrEmpty(ocrSummary)) {
+                        controls = Cut(controls + "\n" + ocrSummary, 12000);
+                    }
+                }
                 if(som!=null && som.Count>0) SomCollector.DrawSomAnnotations(resized,som);
                 var codec=ImageCodecInfo.GetImageEncoders().First(i=>i.MimeType=="image/jpeg");
                 using(var quality=new EncoderParameters(1)){quality.Param[0]=new EncoderParameter(System.Drawing.Imaging.Encoder.Quality,74L);resized.Save(stream,codec,quality);}
                 if(stream.Length>2000000)throw new Exception("窗口画面过大，请缩小窗口后继续");
-                return new Shot{Image=Convert.ToBase64String(stream.ToArray()),Width=width,Height=height,Controls=controls,Rect=r,InputBounds=inputBounds,Popup=popup,FrameHash=frameHash,SomElements=som};
+                return new Shot{Image=Convert.ToBase64String(stream.ToArray()),Width=width,Height=height,Controls=controls,Rect=r,InputBounds=inputBounds,Popup=popup,FrameHash=frameHash,SomElements=som,OcrTokens=ocrTokens,OcrSummary=ocrSummary};
             }
         }
+    }
+    /// <summary>按当前窗口实时矩形动态重映射输入区域，解除窗口平移或缩放导致的硬中断。</summary>
+    public static Rectangle ResolveLiveInputBounds(RECT capturedRect, Rectangle capturedInputBounds, RECT liveRect, Rectangle? liveBrowserBounds) {
+        if (liveBrowserBounds.HasValue) {
+            Rectangle lb = liveBrowserBounds.Value;
+            if (lb.Width < 100 || lb.Height < 100) throw new InputNotSent("网页区域过小或不可操作，请调整后继续。");
+            return lb;
+        }
+        Rectangle liveWin = Rectangle.FromLTRB(liveRect.Left, liveRect.Top, liveRect.Right, liveRect.Bottom);
+        if (liveWin.Width < 100 || liveWin.Height < 100) {
+            throw new InputNotSent("目标窗口已最小化或过小，请恢复后继续。");
+        }
+        Rectangle capWin = Rectangle.FromLTRB(capturedRect.Left, capturedRect.Top, capturedRect.Right, capturedRect.Bottom);
+        if (capWin.Width < 1 || capWin.Height < 1 || capturedInputBounds == capWin) {
+            return liveWin;
+        }
+        if (capWin.Width == liveWin.Width && capWin.Height == liveWin.Height) {
+            int dx = liveWin.Left - capWin.Left;
+            int dy = liveWin.Top - capWin.Top;
+            Rectangle shifted = new Rectangle(capturedInputBounds.Left + dx, capturedInputBounds.Top + dy, capturedInputBounds.Width, capturedInputBounds.Height);
+            Rectangle clipped = Rectangle.Intersect(liveWin, shifted);
+            return clipped.Width >= 100 && clipped.Height >= 100 ? clipped : liveWin;
+        }
+        double relLeft = (capturedInputBounds.Left - capWin.Left) / (double)capWin.Width;
+        double relTop = (capturedInputBounds.Top - capWin.Top) / (double)capWin.Height;
+        double relW = capturedInputBounds.Width / (double)capWin.Width;
+        double relH = capturedInputBounds.Height / (double)capWin.Height;
+        int nl = liveWin.Left + (int)Math.Round(relLeft * liveWin.Width);
+        int nt = liveWin.Top + (int)Math.Round(relTop * liveWin.Height);
+        int nw = Math.Max(100, (int)Math.Round(relW * liveWin.Width));
+        int nh = Math.Max(100, (int)Math.Round(relH * liveWin.Height));
+        Rectangle mapped = Rectangle.Intersect(liveWin, new Rectangle(nl, nt, nw, nh));
+        return mapped.Width >= 100 && mapped.Height >= 100 ? mapped : liveWin;
+    }
+    /// <summary>实时解析控件边界：优先读取 UIA 当前真实位置，失败时按归一化比例映射到 liveInputBounds。</summary>
+    public static Rectangle ResolveLiveElementBounds(SomElementSnapshot matched, RECT capturedRect, Rectangle capturedInputBounds, Rectangle liveInputBounds) {
+        if (matched == null) return Rectangle.Empty;
+        if (matched.Element != null) {
+            try {
+                var liveRect = matched.Element.Current.BoundingRectangle;
+                if (!liveRect.IsEmpty && !Double.IsInfinity(liveRect.Width) && !Double.IsInfinity(liveRect.Height) && liveRect.Width >= 4 && liveRect.Height >= 4) {
+                    int rx = (int)Math.Round(liveRect.Left);
+                    int ry = (int)Math.Round(liveRect.Top);
+                    int rw = (int)Math.Round(liveRect.Width);
+                    int rh = (int)Math.Round(liveRect.Height);
+                    int cx = rx + rw / 2;
+                    int cy = ry + rh / 2;
+                    if (liveInputBounds.Contains(cx, cy)) {
+                        return new Rectangle(rx, ry, rw, rh);
+                    }
+                }
+            } catch { }
+        }
+        if (matched.W > 0 && matched.H > 0) {
+            int fx = liveInputBounds.Left + (int)Math.Round(matched.X * liveInputBounds.Width / 1000.0);
+            int fy = liveInputBounds.Top + (int)Math.Round(matched.Y * liveInputBounds.Height / 1000.0);
+            int fw = Math.Max(8, (int)Math.Round(matched.W * liveInputBounds.Width / 1000.0));
+            int fh = Math.Max(8, (int)Math.Round(matched.H * liveInputBounds.Height / 1000.0));
+            return new Rectangle(fx, fy, fw, fh);
+        }
+        if (matched.ScreenBounds.Width >= 4 && matched.ScreenBounds.Height >= 4 && capturedInputBounds.Width >= 1 && capturedInputBounds.Height >= 1) {
+            double rx = (matched.ScreenBounds.Left - capturedInputBounds.Left) / (double)capturedInputBounds.Width;
+            double ry = (matched.ScreenBounds.Top - capturedInputBounds.Top) / (double)capturedInputBounds.Height;
+            double rw = matched.ScreenBounds.Width / (double)capturedInputBounds.Width;
+            double rh = matched.ScreenBounds.Height / (double)capturedInputBounds.Height;
+            return new Rectangle(
+                liveInputBounds.Left + (int)Math.Round(rx * liveInputBounds.Width),
+                liveInputBounds.Top + (int)Math.Round(ry * liveInputBounds.Height),
+                Math.Max(8, (int)Math.Round(rw * liveInputBounds.Width)),
+                Math.Max(8, (int)Math.Round(rh * liveInputBounds.Height)));
+        }
+        return matched.ScreenBounds;
+    }
+    public static Point ResolveLiveElementCenter(SomElementSnapshot matched, RECT capturedRect, Rectangle capturedInputBounds, Rectangle liveInputBounds) {
+        Rectangle bounds = ResolveLiveElementBounds(matched, capturedRect, capturedInputBounds, liveInputBounds);
+        if (bounds.IsEmpty) return matched != null ? matched.CenterScreen() : new Point(liveInputBounds.Left + liveInputBounds.Width / 2, liveInputBounds.Top + liveInputBounds.Height / 2);
+        return new Point(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2);
+    }
+    /// <summary>采集单帧自适应体积 JPEG（供 WebView2 1 FPS 实时视频流推送，默认严格控制在 44KB 内）。</summary>
+    public static string CaptureLiveFrameJpeg(WindowChoice w, int maxWidth, int maxBytes, out int width, out int height, out Rectangle bounds, out List<OcrToken> ocrTokens, out int somCount) {
+        width = 0;
+        height = 0;
+        bounds = Rectangle.Empty;
+        ocrTokens = new List<OcrToken>();
+        somCount = 0;
+        if (w == null) return "";
+        IntPtr surface = IsDesktopWindow(w) && IsDesktopHostWindow(w.Handle) ? DesktopListHost(w.Handle, w.Pid) : w.Handle;
+        RECT r;
+        if (!GetWindowRect(surface, out r) || r.Right - r.Left < 100 || r.Bottom - r.Top < 100) return "";
+        if ((long)(r.Right - r.Left) * (r.Bottom - r.Top) > 24000000) return "";
+        bounds = Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom);
+        int targetMaxBytes = Math.Max(12000, Math.Min(120000, maxBytes));
+        int baseMaxW = Math.Max(320, Math.Min(1280, maxWidth));
+
+        using (var original = new Bitmap(bounds.Width, bounds.Height)) {
+            using (var g = Graphics.FromImage(original)) {
+                IntPtr dc = g.GetHdc();
+                try {
+                    if (!PrintWindow(surface, dc, 2)) {
+                        g.ReleaseHdc(dc);
+                        dc = IntPtr.Zero;
+                        g.CopyFromScreen(bounds.Left, bounds.Top, 0, 0, bounds.Size);
+                    }
+                } finally {
+                    if (dc != IntPtr.Zero) g.ReleaseHdc(dc);
+                }
+            }
+            string ocrSummary;
+            int ocrW = Math.Min(960, bounds.Width);
+            double ocrScale = (double)ocrW / bounds.Width;
+            int ocrH = Math.Max(100, (int)Math.Round(bounds.Height * ocrScale));
+            using (var ocrBmp = new Bitmap(ocrW, ocrH)) {
+                using (var go = Graphics.FromImage(ocrBmp)) {
+                    go.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Bilinear;
+                    go.DrawImage(original, new Rectangle(0, 0, ocrW, ocrH));
+                }
+                DesktopLivePerception.EnrichFromBitmap(ocrBmp, bounds, null, out ocrTokens, out ocrSummary);
+            }
+            var codec = ImageCodecInfo.GetImageEncoders().First(i => i.MimeType == "image/jpeg");
+            int[] widths = new int[] { baseMaxW, Math.Min(baseMaxW, 768), Math.Min(baseMaxW, 640), 480 };
+            long[] qualities = new long[] { 64L, 52L, 42L, 34L };
+            for (int i = 0; i < widths.Length; i++) {
+                int cw = Math.Min(widths[i], bounds.Width);
+                int ch = Math.Max(80, (int)Math.Round(bounds.Height * ((double)cw / bounds.Width)));
+                using (var resized = new Bitmap(cw, ch))
+                using (var ms = new MemoryStream()) {
+                    using (var gr = Graphics.FromImage(resized)) {
+                        gr.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Bilinear;
+                        gr.DrawImage(original, new Rectangle(0, 0, cw, ch));
+                    }
+                    using (var ep = new EncoderParameters(1)) {
+                        ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, qualities[i]);
+                        resized.Save(ms, codec, ep);
+                    }
+                    if (ms.Length <= targetMaxBytes || i == widths.Length - 1) {
+                        width = cw;
+                        height = ch;
+                        return Convert.ToBase64String(ms.ToArray());
+                    }
+                }
+            }
+        }
+        return "";
     }
     static string S(Dictionary<string,object> a,string k){return AssistantForm.S(a,k);}
     static int Number(Dictionary<string,object> a,string k,int min,int max) {object value;if(!a.TryGetValue(k,out value)||!(value is int)|| (int)value<min||(int)value>max)throw new Exception("操作坐标或数量无效");return (int)value;}
@@ -3345,7 +3638,7 @@ static partial class Native {
         foreach(var key in keys.Reverse())inputs.Add(K(key,2));
         Send(inputs.ToArray());
     }
-    static Rectangle ResolveNormalizedRect(Rectangle bounds, int cx, int cy, int nw, int nh) {
+    public static Rectangle ResolveNormalizedRect(Rectangle bounds, int cx, int cy, int nw, int nh) {
         int px = bounds.Left + (int)Math.Round(cx * Math.Max(1, bounds.Width - 1) / 1000.0);
         int py = bounds.Top + (int)Math.Round(cy * Math.Max(1, bounds.Height - 1) / 1000.0);
         int pw = Math.Max(28, (int)Math.Round(nw * bounds.Width / 1000.0));
@@ -3419,18 +3712,19 @@ static partial class Native {
             }
             return;
         }
+        RECT liveRect;
+        if (!GetWindowRect(w.Handle, out liveRect)) throw new InputNotSent("无法读取目标窗口位置，请核对后继续。");
+        Rectangle liveInputBounds = ResolveLiveInputBounds(shot.Rect, shot.InputBounds, liveRect, localBrowser != null ? (Rectangle?)localBrowser.ContentBounds() : null);
         if (kind == "guide_highlight") {
             int elId = a.ContainsKey("elementId") ? Number(a, "elementId", 1, 120) : 0;
             var matched = elId > 0 ? FindSomElement(shot, elId) : null;
-            Rectangle box;
-            if (matched != null && matched.ScreenBounds.Width >= 8 && matched.ScreenBounds.Height >= 8) {
-                box = matched.ScreenBounds;
-            } else {
+            Rectangle box = matched != null ? ResolveLiveElementBounds(matched, shot.Rect, shot.InputBounds, liveInputBounds) : Rectangle.Empty;
+            if (box.Width < 8 || box.Height < 8) {
                 int gx = Number(a, "x", 0, 1000);
                 int gy = Number(a, "y", 0, 1000);
                 int gw = a.ContainsKey("w") ? Number(a, "w", 10, 1000) : 72;
                 int gh = a.ContainsKey("h") ? Number(a, "h", 10, 1000) : 48;
-                box = ResolveNormalizedRect(shot.InputBounds, gx, gy, gw, gh);
+                box = ResolveNormalizedRect(liveInputBounds, gx, gy, gw, gh);
             }
             string badge = elId > 0 ? ("#" + elId) : "指引";
             DesktopGuideOverlay.ShowHighlight(box, badge, S(a, "label"), S(a, "stepHint"), executionMode == "dry_run" ? "dry_run" : "guide", 15000);
@@ -3445,16 +3739,17 @@ static partial class Native {
             if (kind == "click_element" || kind == "type_element") {
                 var matched = FindSomElement(shot, Number(a, "elementId", 1, 120));
                 if (matched != null) {
-                    DesktopGuideOverlay.ShowHighlight(matched.ScreenBounds, "#" + matched.Id, previewLabel, executionMode == "dry_run" ? "预演模式：不会触发真实键鼠输入" : "引导模式：请按高亮框手动操作", tone, hideMs);
+                    Rectangle liveBox = ResolveLiveElementBounds(matched, shot.Rect, shot.InputBounds, liveInputBounds);
+                    DesktopGuideOverlay.ShowHighlight(liveBox, "#" + matched.Id, previewLabel, executionMode == "dry_run" ? "预演模式：不会触发真实键鼠输入" : "引导模式：请按高亮框手动操作", tone, hideMs);
                     return;
                 }
             }
             if (kind == "click" || kind == "scroll") {
-                var box = ResolveNormalizedRect(shot.InputBounds, Number(a, "x", 0, 1000), Number(a, "y", 0, 1000), 64, 42);
+                var box = ResolveNormalizedRect(liveInputBounds, Number(a, "x", 0, 1000), Number(a, "y", 0, 1000), 64, 42);
                 DesktopGuideOverlay.ShowHighlight(box, executionMode == "dry_run" ? "预演" : "指引", previewLabel, executionMode == "dry_run" ? "预演模式：不会触发真实键鼠输入" : "引导模式：请按高亮框手动操作", tone, hideMs);
                 return;
             }
-            DesktopGuideOverlay.ShowHighlight(new Rectangle(shot.InputBounds.Left + 24, shot.InputBounds.Top + 24, 240, 48), executionMode == "dry_run" ? "预演" : "指引", previewLabel, "当前步骤涉及键盘输入，请按提示手动操作", tone, hideMs);
+            DesktopGuideOverlay.ShowHighlight(new Rectangle(liveInputBounds.Left + 24, liveInputBounds.Top + 24, 240, 48), executionMode == "dry_run" ? "预演" : "指引", previewLabel, "当前步骤涉及键盘输入，请按提示手动操作", tone, hideMs);
             return;
         }
         if (kind == "click_element") {
@@ -3464,15 +3759,16 @@ static partial class Native {
             if (matched != null) {
                 if (executionMode == "background") {
                     if (BackgroundUiaExecutor.TryInvokeElement(matched, btn, check)) {
-                        DesktopGuideOverlay.ShowHighlight(matched.ScreenBounds, "#" + elId, S(a, "description"), "", "halo", 450);
+                        Rectangle liveBox = ResolveLiveElementBounds(matched, shot.Rect, shot.InputBounds, liveInputBounds);
+                        DesktopGuideOverlay.ShowHighlight(liveBox, "#" + elId, S(a, "description"), "", "halo", 450);
                         return;
                     }
                     throw new InputNotSent("后台无鼠标模式：控件 #" + elId + " 不支持 UIA 后台触发，请切换「画圈引导」或「全自动驾驶」。");
                 }
-                // 全自动驾驶模式下统一走平滑鼠标移动、点击水波纹与真实点击，所见即所得
-                var center = matched.CenterScreen();
-                int nx = Math.Max(0, Math.Min(1000, (int)Math.Round((center.X - shot.InputBounds.Left) * 1000.0 / Math.Max(1, shot.InputBounds.Width - 1))));
-                int ny = Math.Max(0, Math.Min(1000, (int)Math.Round((center.Y - shot.InputBounds.Top) * 1000.0 / Math.Max(1, shot.InputBounds.Height - 1))));
+                // 全自动驾驶模式下实时追踪目标控件位置并平滑移动点击，不受窗口平移或缩放影响
+                var center = ResolveLiveElementCenter(matched, shot.Rect, shot.InputBounds, liveInputBounds);
+                int nx = Math.Max(0, Math.Min(1000, (int)Math.Round((center.X - liveInputBounds.Left) * 1000.0 / Math.Max(1, liveInputBounds.Width - 1))));
+                int ny = Math.Max(0, Math.Min(1000, (int)Math.Round((center.Y - liveInputBounds.Top) * 1000.0 / Math.Max(1, liveInputBounds.Height - 1))));
                 var driveClick = new Dictionary<string, object> { { "kind", "click" }, { "x", nx }, { "y", ny }, { "button", btn }, { "description", S(a, "description") } };
                 await Execute(w, shot, driveClick, check, localBrowser, copy, verifyTask, wecom, wecomInput, "drive");
                 return;
@@ -3496,14 +3792,15 @@ static partial class Native {
             if (matched != null) {
                 if (executionMode == "background") {
                     if (BackgroundUiaExecutor.TrySetElementText(matched, text, clearFirst, check)) {
-                        DesktopGuideOverlay.ShowHighlight(matched.ScreenBounds, "#" + elId, S(a, "description"), "", "halo", 450);
+                        Rectangle liveBox = ResolveLiveElementBounds(matched, shot.Rect, shot.InputBounds, liveInputBounds);
+                        DesktopGuideOverlay.ShowHighlight(liveBox, "#" + elId, S(a, "description"), "", "halo", 450);
                         return;
                     }
                     throw new InputNotSent("后台无鼠标模式：输入框 #" + elId + " 不支持 UIA 后台写入，请切换「画圈引导」或「全自动驾驶」。");
                 }
-                var center = matched.CenterScreen();
-                int nx = Math.Max(0, Math.Min(1000, (int)Math.Round((center.X - shot.InputBounds.Left) * 1000.0 / Math.Max(1, shot.InputBounds.Width - 1))));
-                int ny = Math.Max(0, Math.Min(1000, (int)Math.Round((center.Y - shot.InputBounds.Top) * 1000.0 / Math.Max(1, shot.InputBounds.Height - 1))));
+                var center = ResolveLiveElementCenter(matched, shot.Rect, shot.InputBounds, liveInputBounds);
+                int nx = Math.Max(0, Math.Min(1000, (int)Math.Round((center.X - liveInputBounds.Left) * 1000.0 / Math.Max(1, liveInputBounds.Width - 1))));
+                int ny = Math.Max(0, Math.Min(1000, (int)Math.Round((center.Y - liveInputBounds.Top) * 1000.0 / Math.Max(1, liveInputBounds.Height - 1))));
                 await Execute(w, shot, new Dictionary<string, object> { { "kind", "click" }, { "x", nx }, { "y", ny }, { "button", "left" }, { "description", "聚焦输入框" } }, check, localBrowser, copy, verifyTask, wecom, wecomInput, "drive");
                 await Task.Delay(80);
                 if (clearFirst) {
@@ -3545,14 +3842,13 @@ static partial class Native {
             await copy.Execute(w,fileKey,shot.FileShortcut,check,verifyTask??check);
             return;
         }
-        RECT r;GetWindowRect(w.Handle,out r);
-        if(r.Left!=shot.Rect.Left||r.Top!=shot.Rect.Top||r.Right!=shot.Rect.Right||r.Bottom!=shot.Rect.Bottom)throw new Exception("窗口位置或大小已变化，请核对后继续");
-        if(localBrowser!=null&&localBrowser.ContentBounds()!=shot.InputBounds)throw new Exception("网页区域已变化，请核对后继续。");
+        // 已解除窗口平移/缩放即中断的刚性限制：统一以 liveInputBounds 实时追踪最新窗口矩形，
+        // 仍严格保留进程身份、WindowFromPoint 防遮挡与 GuardElement 敏感控件物理拦截。
         if(kind=="switch_window") throw new Exception("切换窗口必须经过本机设备授权和目标校验");
         if(kind=="wait"){await Task.Delay(800);return;}
         if(kind=="click"||kind=="scroll") {
-            int x=shot.InputBounds.Left+(int)Math.Round(Number(a,"x",0,1000)*(shot.InputBounds.Width-1)/1000.0);
-            int y=shot.InputBounds.Top+(int)Math.Round(Number(a,"y",0,1000)*(shot.InputBounds.Height-1)/1000.0);
+            int x=liveInputBounds.Left+(int)Math.Round(Number(a,"x",0,1000)*(liveInputBounds.Width-1)/1000.0);
+            int y=liveInputBounds.Top+(int)Math.Round(Number(a,"y",0,1000)*(liveInputBounds.Height-1)/1000.0);
             if(localBrowser!=null)localBrowser.ValidateLocalAction(kind,S(a,"button"),x,y);
             Action checkPoint=()=>{
                 if(!MatchesTargetWindow(GetAncestor(WindowFromPoint(new POINT(x,y)),2),w))throw new InputNotSent("目标位置被其他窗口遮挡，请核对后继续。");
@@ -3779,6 +4075,27 @@ static partial class Native {
             double lastStep = Math.Sqrt(Math.Pow(longEnd.X - longPath[longPath.Count - 2].X, 2) + Math.Pow(longEnd.Y - longPath[longPath.Count - 2].Y, 2));
             if (firstStep <= lastStep)
                 throw new Exception("Cursor path must follow ease-out deceleration");
+
+            // 动态窗口追踪边界计算自检（纯平移、缩放、子区域裁剪、浏览器跟随与极小窗口拒绝）
+            var capRect = new RECT { Left = 100, Top = 100, Right = 1100, Bottom = 800 };
+            var shiftedRect = new RECT { Left = 300, Top = 250, Right = 1300, Bottom = 950 };
+            var shiftedBounds = ResolveLiveInputBounds(capRect, new Rectangle(100, 100, 1000, 700), shiftedRect, null);
+            if (shiftedBounds != new Rectangle(300, 250, 1000, 700)) throw new Exception("Live bounds translation mismatch");
+            var resizedRect = new RECT { Left = 0, Top = 0, Right = 1920, Bottom = 1080 };
+            var resizedBounds = ResolveLiveInputBounds(capRect, new Rectangle(100, 100, 1000, 700), resizedRect, null);
+            if (resizedBounds != new Rectangle(0, 0, 1920, 1080)) throw new Exception("Live bounds resize mismatch");
+            var subShifted = ResolveLiveInputBounds(capRect, new Rectangle(200, 200, 800, 500), shiftedRect, null);
+            if (subShifted != new Rectangle(400, 350, 800, 500)) throw new Exception("Live sub-bounds translation mismatch");
+            var subResized = ResolveLiveInputBounds(capRect, new Rectangle(200, 200, 800, 500), resizedRect, null);
+            if (subResized.Width < 100 || subResized.Height < 100 || !new Rectangle(0, 0, 1920, 1080).Contains(subResized)) throw new Exception("Live sub-bounds resize clipping mismatch");
+            var browserLive = ResolveLiveInputBounds(capRect, new Rectangle(100, 100, 1000, 700), shiftedRect, new Rectangle(50, 60, 900, 600));
+            if (browserLive != new Rectangle(50, 60, 900, 600)) throw new Exception("Live browser bounds follow mismatch");
+            bool tinyRejected = false;
+            try { ResolveLiveInputBounds(capRect, new Rectangle(100, 100, 1000, 700), new RECT { Left = 0, Top = 0, Right = 40, Bottom = 40 }, null); } catch (InputNotSent) { tinyRejected = true; }
+            if (!tinyRejected) throw new Exception("Tiny minimized window must be rejected");
+            var normSom = new SomElementSnapshot { Id = 1, X = 500, Y = 200, W = 100, H = 50, ScreenBounds = new Rectangle(600, 240, 100, 35) };
+            var liveElBox = ResolveLiveElementBounds(normSom, capRect, new Rectangle(100, 100, 1000, 700), resizedBounds);
+            if (liveElBox.Left != 960 || liveElBox.Top != 216) throw new Exception("Live element normalized fallback mismatch");
 
             if(Marshal.SizeOf(typeof(INPUT))!=(IntPtr.Size==8?40:28))throw new Exception("Native input layout invalid");
             Console.WriteLine("Native action validation: passed (no desktop input performed)");return 0;

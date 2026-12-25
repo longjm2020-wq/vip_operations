@@ -41,6 +41,12 @@ import {
   setDesktopPurpose,
   yieldDesktopObservation,
 } from "./desktop.js";
+import {
+  createDesktopLiveStreamSession,
+  exchangeDesktopLiveWebRtcSdp,
+  getDesktopLiveStreamStatus,
+  revokeDesktopLiveStreamToken,
+} from "./desktop-live-stream.js";
 
 @Controller("api/v1/my-workspace/assistant/desktop")
 export class AssistantDesktopController {
@@ -94,6 +100,37 @@ export class AssistantDesktopController {
   ) {
     res.setHeader("Cache-Control", "private, no-store");
     return createDesktopPair(context(r), r.cookies.session);
+  }
+  @Get("live-stream/status") async liveStreamStatus(
+    @Req() r: AuthRequest,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    res.setHeader("Cache-Control", "private, no-store");
+    return getDesktopLiveStreamStatus(context(r));
+  }
+  @Post("live-stream/session") async liveStreamSession(
+    @Req() r: AuthRequest,
+    @Body() input: unknown,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    res.setHeader("Cache-Control", "private, no-store");
+    return createDesktopLiveStreamSession(context(r), input);
+  }
+  @Post("live-stream/webrtc-sdp") async liveStreamWebRtcSdp(
+    @Req() r: AuthRequest,
+    @Body() input: unknown,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    res.setHeader("Cache-Control", "private, no-store");
+    return exchangeDesktopLiveWebRtcSdp(context(r), input);
+  }
+  @Post("live-stream/revoke") async liveStreamRevoke(
+    @Req() r: AuthRequest,
+    @Body() input: unknown,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    res.setHeader("Cache-Control", "private, no-store");
+    return revokeDesktopLiveStreamToken(context(r), input);
   }
   @Post("devices/:id/revoke") async revoke(
     @Req() r: AuthRequest,

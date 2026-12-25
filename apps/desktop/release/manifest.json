@@ -1,15 +1,16 @@
 {
-  "version": "1.23.0",
+  "version": "1.24.0",
   "platform": "win-x64",
-  "sha256": "7af7b6748537e3c12f9ff6f56cee7c7b6326c5dc885f7c710edfbe701f5a8a0a",
-  "setupSha256": "f4c08df85842937355467024ea316d493bcc9ab24f1a9ee793e5db814f2e4c7c",
+  "sha256": "83fd39a3c9e3f8ff568285184f07947a4f2adcc58a27dd28e1a42ed86ea900ac",
+  "setupSha256": "670651d35ab0b6a10b7e3ab4180fc0ba8cceabd1e11d629681c39698f352e00f",
   "sources": {
-    "apps/desktop/XutiDesktop.cs": "e05575d1dfdbd562779f26e8f175e078c93d6e1545a64e04b0983131d60e1ee6",
+    "apps/desktop/XutiDesktop.cs": "d825f3e93063bd0f5467c301192bbbe5565d02f54bf079f102d83eb3b6e2ae37",
     "apps/desktop/DesktopCopilotEngine.cs": "979bfa7d391c3cc6d3359eaa7145b69a91313a5163d4a107a1c6851cf13480f0",
+    "apps/desktop/DesktopLivePerception.cs": "e3ec21e1b577c1fbf720f28ff6cd888123e3b9ee9b3de37cd32123d654d0604d",
     "apps/desktop/DesktopSkillCache.cs": "292b15f7962e54f6ca92e493a3f7fd9109be77402ec49cf362b2054dd21dd71c",
-    "apps/desktop/DesktopLocalPlanner.cs": "63539464abb7fab23cda89b6058d86471c82f21b7f5c26eb30067b4ab9ca6faa",
+    "apps/desktop/DesktopLocalPlanner.cs": "4c5d7e123edf8955df8357b09342a488613262de22d1292d5cd5f8d01b2d80bc",
     "apps/desktop/SkydiveHud.cs": "50368c094a8b69975e7e8cc4681793926895584f781ca7e3827976d2c845ecfa",
-    "apps/desktop/SubscriptionEngines.cs": "bd53fed03ff6c5f4cd65a088dd824d6807177ea0e757e03f9276811dc3db9546",
+    "apps/desktop/SubscriptionEngines.cs": "dc1b6c3b8d0240a66976fb9b6d2c84d05bf0af942b4ea5582b10828baaa61c4e",
     "apps/desktop/SubscriptionSessions.cs": "5a338228a9a127844b2bed91d3c1c9ffb4d54f66e35061e9a69a0d7fcc6096b7",
     "apps/desktop/IndependentBrowser.cs": "418bd4e5310ab0492571b21f8fdbf2974f89fe6dd97d6b7b764e07a60cda9391",
     "apps/desktop/MachineSetup.cs": "006fb3183d878ff4da4d89c38493d778b563ab6f7109342e28b50251cf067d68",
@@ -49,13 +50,13 @@
     "apps/desktop/DesktopUpdater.cs": "54f56add948757d459ff9c1802618e1c783ab2f32b2ececd40d992dcc4bf8445",
     "apps/desktop/LocalSessionHub.cs": "d2fd025126b3ac3c6407f069116f37f1e9ec01a5e8aff27cb18fa4ebfa45a0c3",
     "apps/desktop/ChromeDevToolsBridge.cs": "ed25ecea27d44b168ed1c84711e6eda73a83337baf942945433f1379bffeb2ec",
-    "apps/desktop/DesktopShell.cs": "fde42b85d651123fdf75cb5769de71a4581e9815f8c6b9bc6206a45d7439ee69",
+    "apps/desktop/DesktopShell.cs": "db3fc560d7a1ad18f5a06186e1bf97ee5bf87aa9cfe837714e88d33000a08aba",
     "apps/desktop/xuti-icon.png": "a625b3aafc51428ff8af23a3352ecb859b3ea9ab164915eaf40757a704884fc5",
     "apps/desktop/app.manifest": "c58b06b9ed978a75dddc988e2e2fcde120675c3ac0554cc1e45b20076f3ee68d",
     "apps/desktop/启动小序.cmd": "4ea0d09b231966f86284ea78560ef38fa6ad7eb56d3312ba7f391fe3795e75ef",
-    "apps/desktop/README.txt": "a0a8e2616feca514b29787311159a74dbba093aa746082ba838141da19c94c58",
-    "apps/desktop/version.json": "75a00bdce2c0cdc049a4c0ac788a849a9a157799c563ea2d620f90a5977e6b69",
-    "scripts/build-desktop.mjs": "43b92260f35705e05a0d2fb1626199c98751cf372084921c265783c262fd33cd",
-    "scripts/desktop-artifact.mjs": "1309e58c9295c49b0638c59089e856142eb86083eaca7177e3300a85cebb4bf6"
+    "apps/desktop/README.txt": "fed8c7c76d4e30e38274985fa738f277616f8aa621e4e035a959eae96538d847",
+    "apps/desktop/version.json": "e7fc056b4687ac5601389dbab7382e2fa4be03e7c9834195d7e5cb6d293cc0a6",
+    "scripts/build-desktop.mjs": "9533d5ccfea505812c9ad74d71f405b10f83fcbaa5ea56336a372d66e49b4535",
+    "scripts/desktop-artifact.mjs": "8926b993177850f6122e7e3501c720b3749eb4a347ac4ddafe9510a1d8e63084"
   }
 }

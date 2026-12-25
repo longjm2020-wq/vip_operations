@@ -112,6 +112,33 @@ export function sanitizeSomElements<T extends { name: string }>(
   };
 }
 
+/** 对本机 OCR 文字块逐条执行防间接注入清洗并汇总拦截统计。 */
+export function sanitizeOcrElements<T extends { text: string }>(
+  elements: readonly T[],
+): { elements: T[]; flaggedCount: number; findings: string[] } {
+  let flaggedCount = 0;
+  const findingsSet = new Set<string>();
+  const cleaned: T[] = [];
+
+  for (const el of elements) {
+    const res = sanitizeUntrustedScreenText(el.text, 160);
+    if (res.flagged) {
+      flaggedCount += 1;
+      for (const f of res.findings) findingsSet.add(f);
+    }
+    cleaned.push({
+      ...el,
+      text: res.sanitized,
+    });
+  }
+
+  return {
+    elements: cleaned,
+    flaggedCount,
+    findings: [...findingsSet],
+  };
+}
+
 /** 危险按键或非法命令行文本检测（供 batch 子步骤及独立动作递归守卫）。 */
 const DANGEROUS_TYPE_PATTERN =
   /javascript:|data:text\/html|^\s*(?:powershell|pwsh|cmd(?:\.exe)?|bash|wscript|cscript|mshta|curl|wget)(?:\s|$)/im;
@@ -425,6 +452,43 @@ export function isAllowedSkillCacheAction(action: GuardableAction): boolean {
   if (!ALLOWED_SKILL_CACHE_KINDS.has(action.kind)) {
     return false;
   }
+  if (action.kind === "key" && action.key && FORBIDDEN_BATCH_KEYS.has(action.key)) {
+    return false;
+  }
+  if (action.kind === "batch") {
+    const steps = Array.isArray(action.steps) ? action.steps : [];
+    if (steps.length < 1 || steps.length > 4) return false;
+    return steps.every((step) => {
+      if (!step || typeof step !== "object" || step.kind === "batch") return false;
+      if (!ALLOWED_SKILL_CACHE_KINDS.has(step.kind)) return false;
+      if (step.kind === "key" && step.key && FORBIDDEN_BATCH_KEYS.has(step.key)) return false;
+      return true;
+    });
+  }
+  return true;
+}
+
+const ALLOWED_LIVE_PERCEPTION_KINDS = new Set([
+  "batch",
+  "click",
+  "click_element",
+  "type",
+  "type_element",
+  "key",
+  "scroll",
+  "switch_window",
+]);
+
+/** 校验来自本机实时 OCR+UIA 直达的提案：允许安全切窗与基础键鼠微动作，仍禁止 done/launch_app 与文件快捷键。 */
+export function isAllowedLocalFastAction(
+  action: GuardableAction,
+  source: "local_skill_cache" | "local_live_perception",
+): boolean {
+  if (source === "local_skill_cache") return isAllowedSkillCacheAction(action);
+  if (!action || typeof action !== "object" || typeof action.kind !== "string") {
+    return false;
+  }
+  if (!ALLOWED_LIVE_PERCEPTION_KINDS.has(action.kind)) return false;
   if (action.kind === "key" && action.key && FORBIDDEN_BATCH_KEYS.has(action.key)) {
     return false;
   }

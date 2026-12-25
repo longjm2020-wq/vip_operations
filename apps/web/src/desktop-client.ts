@@ -52,6 +52,9 @@ declare global {
       localDesktopVision?: true;
       mediaControls?: true;
       skillCache?: true;
+      liveOcr?: true;
+      liveStreamBridge?: true;
+      dynamicWindowTracking?: true;
       employeeAgents?: true;
       localSessionHub?: true;
       localMediaIndex?: true;
@@ -1616,6 +1619,130 @@ export function callChromeDevToolsTool(
         typeof v === "object" &&
         v !== null &&
         Array.isArray((v as ChromeDevToolsCallResult).content),
+    },
+    signal,
+  );
+}
+
+export type LivePerceptionStatus = {
+  ocrReady: boolean;
+  languageTag: string;
+  dynamicWindowTracking: boolean;
+  liveStreamBridge: boolean;
+};
+
+export type LiveStreamOcrToken = {
+  id: number;
+  text: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+};
+
+export type LiveStreamFrame = {
+  hasWindow: boolean;
+  busy?: boolean;
+  app?: string;
+  title?: string;
+  width?: number;
+  height?: number;
+  jpegBase64?: string;
+  byteLength?: number;
+  somCount?: number;
+  ocrTokens?: LiveStreamOcrToken[];
+};
+
+/** 当前桌面端是否支持本机实时 OCR + 1 FPS 帧流桥接（v1.24.0+）。 */
+export function canUseLiveStreamBridge() {
+  return isDesktopClient() && window.xutiDesktop?.liveStreamBridge === true;
+}
+
+function requireLiveStreamBridge() {
+  const bridge =
+    typeof window !== "undefined" ? window.chrome?.webview : undefined;
+  if (!canUseLiveStreamBridge() || !bridge) {
+    throw new Error("请更新至小序 Windows 桌面端 v1.24.0+ 后使用本机实时感知与看屏帧流");
+  }
+  return bridge;
+}
+
+/** 读取本机 Windows 原生 OCR 就绪状态及语言包标签。 */
+export function getLivePerceptionStatus(signal?: AbortSignal) {
+  const bridge = requireLiveStreamBridge();
+  return requestDesktopBridge<LivePerceptionStatus>(
+    bridge,
+    { action: "live-perception-status" },
+    {
+      timeout: 8000,
+      timeoutMessage: "读取本机实时感知状态超时",
+      failureMessage: "读取本机实时感知状态失败",
+      valid: (v): v is LivePerceptionStatus =>
+        typeof v === "object" &&
+        v !== null &&
+        typeof (v as LivePerceptionStatus).ocrReady === "boolean",
+    },
+    signal,
+  );
+}
+
+/** 抓取当前活动窗口一帧自适应体积 JPEG + 实时本机 OCR 文字块。 */
+export function captureLiveStreamFrame(
+  maxWidth = 960,
+  maxBytes = 44000,
+  signal?: AbortSignal,
+) {
+  const bridge = requireLiveStreamBridge();
+  return requestDesktopBridge<LiveStreamFrame>(
+    bridge,
+    { action: "live-stream-frame", maxWidth, maxBytes },
+    {
+      timeout: 8000,
+      timeoutMessage: "读取实时窗口画面超时",
+      failureMessage: "未能捕获实时窗口画面",
+      valid: (v): v is LiveStreamFrame =>
+        typeof v === "object" &&
+        v !== null &&
+        typeof (v as LiveStreamFrame).hasWindow === "boolean",
+    },
+    signal,
+  );
+}
+
+/** 在当前活动窗口上绘制透明穿透激光指点框（0..1000 归一化坐标，零键鼠操作）。 */
+export function showLiveGuideHighlight(
+  payload: {
+    x: number;
+    y: number;
+    w?: number;
+    h?: number;
+    label: string;
+    stepHint?: string;
+  },
+  signal?: AbortSignal,
+) {
+  const bridge = requireLiveStreamBridge();
+  return requestDesktopBridge<{ shown: boolean }>(
+    bridge,
+    {
+      action: "live-guide-highlight",
+      x: Math.max(0, Math.min(1000, Math.round(payload.x))),
+      y: Math.max(0, Math.min(1000, Math.round(payload.y))),
+      ...(payload.w !== undefined
+        ? { w: Math.max(10, Math.min(1000, Math.round(payload.w))) }
+        : {}),
+      ...(payload.h !== undefined
+        ? { h: Math.max(10, Math.min(1000, Math.round(payload.h))) }
+        : {}),
+      label: payload.label.slice(0, 160),
+      ...(payload.stepHint ? { stepHint: payload.stepHint.slice(0, 240) } : {}),
+    },
+    {
+      timeout: 6000,
+      timeoutMessage: "弹出实况激光指点框超时",
+      failureMessage: "未能弹出实况激光指点框",
+      valid: (v): v is { shown: boolean } =>
+        typeof v === "object" && v !== null && (v as { shown: boolean }).shown === true,
     },
     signal,
   );

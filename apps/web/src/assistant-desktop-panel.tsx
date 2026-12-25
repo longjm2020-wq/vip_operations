@@ -28,6 +28,7 @@ import {
   type DesktopState,
 } from "../../../packages/contracts/src/assistant-desktop";
 import { AssistantDesktopTaskCard } from "./assistant-desktop-task-card";
+import { AssistantDesktopLiveStream } from "./assistant-desktop-live-stream";
 
 /**
  * 组装单台设备的 Python 环境简短提示与完整悬停详情。
@@ -400,8 +401,14 @@ export function AssistantDesktopPanel({
           <div className="assistant-desktop-section-head" style={{ marginBottom: 8 }}>
             <h4 style={{ margin: 0 }}>Computer Use · 电脑操作</h4>
             <Space size={4} wrap>
+              <Tag color="green" style={{ marginInlineEnd: 0 }}>
+                动态窗口追踪
+              </Tag>
+              <Tag color="blue" style={{ marginInlineEnd: 0 }}>
+                本机实时 OCR+UIA
+              </Tag>
               <Tag color="cyan" style={{ marginInlineEnd: 0 }}>
-                Esc 急停（Windows 1.22.3 起）
+                Esc 急停
               </Tag>
               <Tag color="geekblue" style={{ marginInlineEnd: 0 }}>
                 Ctrl+Shift+Space 语音看屏
@@ -488,6 +495,13 @@ export function AssistantDesktopPanel({
               </Button>
             </Space>
           )}
+          <AssistantDesktopLiveStream
+            deviceId={localId}
+            activeTask={data?.tasks.find((t) =>
+              ["WAITING", "RUNNING", "PAUSED", "NEEDS_USER"].includes(t.status),
+            )}
+            onTaskChanged={() => refresh()}
+          />
         </section>
       )}
 

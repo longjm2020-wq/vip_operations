@@ -324,6 +324,74 @@ static partial class SubscriptionEngines {
         }
         return null;
     }
+    /// <summary>在同进程内存中直接调用本机空闲热引擎完成纯文本免截图规划（更快、零图片上传）。</summary>
+    public static async Task<LocalVisionResult> TryRunLocalDesktopTextAsync(string prompt,string question,CancellationToken ct) {
+        if(IsolatedWindows.Child||IsolatedWindows.Guest)return null;
+        if(String.IsNullOrEmpty(prompt))return null;
+        string owner;
+        List<LocalRouteEntry> candidates;
+        lock(Sync) {
+            if(!localRouteEnabled||localRouteOwner.Length==0||localRouteEntries.Count==0)return null;
+            owner=localRouteOwner;
+            candidates=new List<LocalRouteEntry>(localRouteEntries);
+        }
+        string ownerDir;
+        try { ownerDir=OwnerRoot(owner); } catch { return null; }
+        int tried=0;
+        for(int i=0;i<candidates.Count && tried<2;i++) {
+            if(ct.IsCancellationRequested)return null;
+            var route=candidates[i];
+            if(!Pinned(route.Engine))continue;
+            string home=Path.Combine(ownerDir,route.Profile);
+            if(!File.Exists(Path.Combine(home,"bound")))continue;
+            var localCts=CancellationTokenSource.CreateLinkedTokenSource(ct);
+            localCts.CancelAfter(TimeSpan.FromSeconds(22));
+            bool reserved=false;
+            lock(Sync) {
+                if(!jobs.ContainsKey(home) && !HasAgents(home)) {
+                    jobs.Add(home,localCts);
+                    reserved=true;
+                }
+            }
+            if(!reserved) { localCts.Dispose(); continue; }
+            tried++;
+            try {
+                var req=new Dictionary<string,object> {
+                    {"prompt",prompt},
+                    {"previous",""},
+                    {"question",question ?? prompt},
+                    {"effort",String.IsNullOrEmpty(route.Effort)?"low":route.Effort},
+                    {"format","json"},
+                    {"search","off"},
+                    {"images",""},
+                    {"material",""},
+                    {"model",route.Model ?? ""}
+                };
+                var res=await Task.Run(()=>Run(route.Engine,home,"engine-chat",req,(p,t)=>{},localCts.Token)).ConfigureAwait(false);
+                if(res!=null && res.ok && !String.IsNullOrWhiteSpace(res.text)) {
+                    return new LocalVisionResult {
+                        Ok=true,
+                        Text=res.text,
+                        Engine=route.Engine,
+                        Model=String.IsNullOrEmpty(route.Model)?(route.Engine==Codex?"codex-default":"antigravity-default"):route.Model,
+                        InputTokens=res.input,
+                        OutputTokens=res.output,
+                        TotalTokens=res.total,
+                        CachedTokens=res.cached
+                    };
+                }
+            } catch {
+                // 本机纯文本异常时平滑回退至视觉规划
+            } finally {
+                lock(Sync) {
+                    CancellationTokenSource currentJob;
+                    if(jobs.TryGetValue(home,out currentJob) && currentJob==localCts) jobs.Remove(home);
+                }
+                localCts.Dispose();
+            }
+        }
+        return null;
+    }
     static bool Identifier(string s){Guid id;return Guid.TryParseExact(s,"D",out id) && s==id.ToString();}
     static string OwnerRoot(string owner){
         if(!Regex.IsMatch(owner,@"\A[1-9][0-9]{0,19}\z"))throw Error("请重新登录小序。");
