@@ -1365,11 +1365,29 @@ export function DetailStudio({
           if (nextSig !== jobsSignatureRef.current) {
             setOutputs(nextJobs);
           }
-          setDraft((prev: Item) =>
-            prev.autoPilotPending !== p.autoPilotPending
-              ? { ...prev, autoPilotPending: p.autoPilotPending }
-              : prev,
-          );
+          setDraft((prev: Item) => {
+            const nextRetry = Array.isArray(p.autoPilotRetryModules)
+              ? p.autoPilotRetryModules
+              : [];
+            const prevRetry = Array.isArray(prev.autoPilotRetryModules)
+              ? prev.autoPilotRetryModules
+              : [];
+            if (
+              prev.autoPilotPending === p.autoPilotPending &&
+              prev.autoPilotStage === p.autoPilotStage &&
+              prev.autoPilotError === p.autoPilotError &&
+              prevRetry.join(",") === nextRetry.join(",")
+            ) {
+              return prev;
+            }
+            return {
+              ...prev,
+              autoPilotPending: p.autoPilotPending,
+              autoPilotStage: p.autoPilotStage,
+              autoPilotRetryModules: nextRetry,
+              autoPilotError: p.autoPilotError,
+            };
+          });
         })
         .catch(() => {});
     }, 5000);
@@ -1572,6 +1590,15 @@ export function DetailStudio({
       } else if (action === "generate") {
         const updated = await studioApi(`/detail-projects/${draft.id}`);
         setOutputs(updated.jobs || []);
+        setDraft((prev: Item) => ({
+          ...prev,
+          autoPilotPending: updated.autoPilotPending,
+          autoPilotStage: updated.autoPilotStage,
+          autoPilotRetryModules: Array.isArray(updated.autoPilotRetryModules)
+            ? updated.autoPilotRetryModules
+            : [],
+          autoPilotError: updated.autoPilotError,
+        }));
       }
       if (successText) message.success(successText);
       refresh();
@@ -2197,6 +2224,16 @@ export function DetailStudio({
       : []),
   ];
 
+  const autoPilotRunning =
+    Boolean(draft.autoPilotPending) &&
+    (outputs.some((j) => RUNNING_STATUSES.has(j.status)) ||
+      (Array.isArray(draft.autoPilotRetryModules) &&
+        draft.autoPilotRetryModules.length > 0));
+  const autoPilotBusyLabel =
+    draft.autoPilotStage === "retry" ? "尾盘重试中" : "全托管生图中";
+  const autoPilotSuccessTip =
+    "已启动全托管并发流水线：4 路并行生图，遇失败自动跳过并在其余屏完成后重试";
+
   const primaryAction =
     step === "setup" ? (
       <Space size={6}>
@@ -2228,28 +2265,28 @@ export function DetailStudio({
           <Button
             size="small"
             icon={<ThunderboltOutlined />}
-            disabled={!imageModel?.configured || Boolean(draft.autoPilotPending)}
-            loading={busy === "generate"}
+            disabled={!imageModel?.configured || autoPilotRunning}
+            loading={busy === "generate" || autoPilotRunning}
             onClick={() =>
-              void runAction(
-                "generate",
-                { autoPilot: true },
-                "已启动全托管流水线：先生成解析图，完成后自动续接其余全部屏",
-              )
+              void runAction("generate", { autoPilot: true }, autoPilotSuccessTip)
             }
           >
-            全托管生图
+            {autoPilotRunning ? autoPilotBusyLabel : "全托管生图"}
           </Button>
         ) : (
           <Button
             size="small"
-            disabled={!imageModel?.configured}
-            loading={busy === "generate"}
+            disabled={!imageModel?.configured || autoPilotRunning}
+            loading={busy === "generate" || autoPilotRunning}
             onClick={() =>
-              void runAction("generate", {}, "已并发提交全套分镜生图队列")
+              void runAction("generate", { autoPilot: true }, autoPilotSuccessTip)
             }
           >
-            {parseSheetDoneId ? "补绘其余" : "批量生图"}
+            {autoPilotRunning
+              ? autoPilotBusyLabel
+              : parseSheetDoneId
+                ? "补绘其余"
+                : "批量生图"}
           </Button>
         )}
         <Dropdown

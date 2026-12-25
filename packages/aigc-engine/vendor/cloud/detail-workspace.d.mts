@@ -44,7 +44,12 @@ export function queueDetailImages(
   id: string,
   onlyModuleId?: string,
   onlyStage?: number,
-  options?: { autoPilot?: boolean; moduleIds?: string[] },
+  options?: {
+    autoPilot?: boolean;
+    moduleIds?: string[];
+    _internalStage?: "batch" | "retry";
+    skipModules?: string[];
+  },
   detailHooks?: {
     renderVectorDataCard?: (params: {
       project: any;

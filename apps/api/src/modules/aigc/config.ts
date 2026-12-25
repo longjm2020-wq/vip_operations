@@ -613,6 +613,10 @@ export async function engineConfig() {
     maxDownloadedVideoBytes: maxAssetBytes(),
     workerPollMs: 2000,
     workerConcurrency: 2,
+    detailJobConcurrency: Math.max(
+      1,
+      Math.min(8, Number(process.env.AIGC_DETAIL_CONCURRENCY || 4) || 4),
+    ),
     compilePollMs: 3000,
     xaiPollMs: 5000,
   };

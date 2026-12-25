@@ -448,6 +448,25 @@ function cleanProject(store, user, input, previous) {
     delete project.editorialConfig;
   }
   project.autoPilotPending = Boolean(project.autoPilotPending ?? previous?.autoPilotPending);
+  const nextStage = project.autoPilotStage ?? previous?.autoPilotStage;
+  project.autoPilotStage = ["parse", "batch", "retry"].includes(nextStage) ? nextStage : "";
+  const rawRetry = Array.isArray(project.autoPilotRetryModules)
+    ? project.autoPilotRetryModules
+    : Array.isArray(previous?.autoPilotRetryModules)
+      ? previous.autoPilotRetryModules
+      : [];
+  const rawRetried = Array.isArray(project.autoPilotRetriedModules)
+    ? project.autoPilotRetriedModules
+    : Array.isArray(previous?.autoPilotRetriedModules)
+      ? previous.autoPilotRetriedModules
+      : [];
+  project.autoPilotRetryModules = [...new Set(rawRetry.map(v => String(v || "").trim()).filter(Boolean))];
+  project.autoPilotRetriedModules = [...new Set(rawRetried.map(v => String(v || "").trim()).filter(Boolean))];
+  if (typeof (project.autoPilotError ?? previous?.autoPilotError) === "string" && (project.autoPilotError ?? previous?.autoPilotError)) {
+    project.autoPilotError = String(project.autoPilotError ?? previous?.autoPilotError).slice(0, 200);
+  } else {
+    delete project.autoPilotError;
+  }
   project.product = { name: text(project.product?.name), category: text(project.product?.category), primaryColor: text(project.product?.primaryColor), material: text(project.product?.material), sellingPoints: (Array.isArray(project.product?.sellingPoints) ? project.product.sellingPoints : []).slice(0, 20).map(text), truthFields: fields(project.product?.truthFields) };
   project.scene = { name: text(project.scene?.name), preset: text(project.scene?.preset) || "智能适配", notes: text(project.scene?.notes) };
   project.assetDocuments = Object.fromEntries(["person", "brand", "product", "scene"].map(kind => [kind, (Array.isArray(project.assetDocuments?.[kind]) ? project.assetDocuments[kind] : []).slice(0, 10).map(doc => ({ name: text(doc?.name).slice(0, 180), text: text(doc?.text) }))]));
@@ -1187,6 +1206,31 @@ export async function analyzeDetailTemplate(store, user, id, assetId) {
   return store.mutate(data => { const saved = data.detailProjects[project.id]; saved.templateAnalysis = analysis; saved.modules = modules; saved.updatedAt = now(); saved.version++; return saved; });
 }
 
+function collectDetailModuleSets(store, project, projectId) {
+  const doneModuleIds = new Set();
+  const busyModuleIds = new Set();
+  const activeStatuses = new Set(["pending", "inflight", "submitted"]);
+  const busyStatuses = new Set(["pending", "inflight", "submitted", "uncertain"]);
+  let hasActiveJobs = false;
+  const seenJobIds = new Set();
+  const allProjectJobs = [];
+  for (const job of Object.values(store.data.detailJobs || {})) {
+    if (job?.projectId === projectId) {
+      seenJobIds.add(job.id);
+      allProjectJobs.push(job);
+    }
+  }
+  for (const job of project?.jobs || []) {
+    if (job && !seenJobIds.has(job.id)) allProjectJobs.push(job);
+  }
+  for (const job of allProjectJobs) {
+    if (job.status === "done" && job.outputAssetId) doneModuleIds.add(job.moduleId);
+    if (busyStatuses.has(job.status)) busyModuleIds.add(job.moduleId);
+    if (activeStatuses.has(job.status)) hasActiveJobs = true;
+  }
+  return { doneModuleIds, busyModuleIds, hasActiveJobs };
+}
+
 export async function queueDetailImages(store, config, user, id, onlyModuleId, onlyStage, options = {}, detailHooks = undefined) {
   const project = owned(store, user, id);
   const compiled = compileDetailPrompts(project, detailRules(store.data));
@@ -1194,14 +1238,59 @@ export async function queueDetailImages(store, config, user, id, onlyModuleId, o
 
   const canVectorRender = typeof detailHooks?.renderVectorDataCard === "function";
   const autoPilot = Boolean(options?.autoPilot);
+  const internalStage = options?._internalStage === "batch" || options?._internalStage === "retry" ? options._internalStage : "";
+  const skipModules = new Set(Array.isArray(options?.skipModules) ? options.skipModules.map(v => String(v || "").trim()).filter(Boolean) : []);
+  const { doneModuleIds, busyModuleIds, hasActiveJobs } = collectDetailModuleSets(store, project, id);
   const parseUnit = compiled.units.find(unit => unit.moduleId === "DP-00");
-  const parseSheetDone = Boolean(latestParseSheetAssetId(project));
-  let shouldMarkAutoPilot = false;
+  const parseSheetDone = Boolean(latestParseSheetAssetId(project)) || doneModuleIds.has("DP-00");
+  const isFullAutoPilot = autoPilot && !onlyModuleId && !Number.isInteger(onlyStage);
+  const resetAutoPilotState = isFullAutoPilot && !internalStage;
+  let nextAutoPilotStage = "";
   let units;
-  if (autoPilot && parseUnit && !parseSheetDone) {
-    // 全托管流水线：先仅提交 DP-00 解析图，完成后由 worker 自动续接生成其余全套分镜
-    units = [parseUnit];
-    shouldMarkAutoPilot = true;
+  if (isFullAutoPilot) {
+    if (internalStage === "retry") {
+      const retryIds = Array.isArray(options?.moduleIds)
+        ? [...new Set(options.moduleIds.map(v => String(v || "").trim()).filter(Boolean))]
+        : [];
+      units = compiled.units.filter(
+        unit =>
+          retryIds.includes(unit.moduleId) &&
+          !doneModuleIds.has(unit.moduleId) &&
+          !busyModuleIds.has(unit.moduleId) &&
+          !(unit.pureDataModule && !canVectorRender),
+      );
+      nextAutoPilotStage = "retry";
+    } else if (internalStage === "batch") {
+      units = compiled.units.filter(
+        unit =>
+          !(unit.pureDataModule && !canVectorRender) &&
+          !skipModules.has(unit.moduleId) &&
+          !doneModuleIds.has(unit.moduleId) &&
+          !busyModuleIds.has(unit.moduleId),
+      );
+      nextAutoPilotStage = "batch";
+    } else if (parseUnit && !parseSheetDone && !busyModuleIds.has("DP-00")) {
+      // 全托管入口：先同步直出 0 Token 矢量数据卡，同时优先提交 DP-00 解析图；DP-00 结束（无论成功/失败）后自动续接其余全部屏
+      const pendingVectorUnits = canVectorRender
+        ? compiled.units.filter(
+            unit =>
+              Boolean(unit.vectorDataCard) &&
+              !doneModuleIds.has(unit.moduleId) &&
+              !busyModuleIds.has(unit.moduleId),
+          )
+        : [];
+      units = [parseUnit, ...pendingVectorUnits];
+      nextAutoPilotStage = "parse";
+    } else {
+      // DP-00 已完成、不存在或正在运行：直接并发提交其余全部未完成屏
+      units = compiled.units.filter(
+        unit =>
+          !(unit.pureDataModule && !canVectorRender) &&
+          !doneModuleIds.has(unit.moduleId) &&
+          !busyModuleIds.has(unit.moduleId),
+      );
+      nextAutoPilotStage = "batch";
+    }
   } else {
     const batchUnits = compiled.units.filter(
       unit =>
@@ -1219,10 +1308,27 @@ export async function queueDetailImages(store, config, user, id, onlyModuleId, o
           ? batchUnits.filter(unit => unit.stage === onlyStage)
           : batchUnits;
   }
-  if (!units.length) fail("没有需要 AI 生成底图的模块（纯数据卡片模块可在「排版与导出」中免费渲染）");
+
+  if (!units.length) {
+    if (isFullAutoPilot) {
+      if (!internalStage) {
+        await store.mutate(data => {
+          const saved = data.detailProjects?.[id];
+          if (!saved) return;
+          if (!hasActiveJobs) {
+            saved.autoPilotPending = false;
+            saved.autoPilotStage = "";
+            saved.autoPilotRetryModules = [];
+          }
+        });
+      }
+      return [];
+    }
+    fail("没有需要 AI 生成底图的模块（纯数据卡片模块可在「排版与导出」中免费渲染）");
+  }
 
   const vectorUnits = canVectorRender ? units.filter(unit => Boolean(unit.vectorDataCard)) : [];
-  const aiUnits = canVectorRender ? units.filter(unit => !unit.vectorDataCard) : units;
+  let aiUnits = canVectorRender ? units.filter(unit => !unit.vectorDataCard) : units;
 
   // 先执行 0 Token 纯矢量规格数据卡直出（零错字、印刷级锐利、不消耗图像模型额度）
   const vectorJobs = [];
@@ -1315,13 +1421,39 @@ export async function queueDetailImages(store, config, user, id, onlyModuleId, o
   if (!imageRouteConfigured(config, route)) fail("所选图像模型尚未连接，请同步 AgentAI 模型目录后重试", 409);
   operationPlan(store.data, user.id, "keyframe", route);
 
+  const maxImages = imageModel(route).maxImages;
+  const invalidJobs = [];
+  const validAiUnits = [];
   for (const unit of aiUnits) {
     // 产品解析图（DP-00）允许单张产品原图启动
     const minReq = unit.moduleId === "DP-00" ? 1 : 2;
-    if (unit.bound_assets.length < minReq || unit.bound_assets.length > imageModel(route).maxImages) {
-      fail(`${unit.id} 参考图须为 ${minReq}～${imageModel(route).maxImages} 张，请在模块绑定中调整素材`);
+    if (unit.bound_assets.length < minReq || unit.bound_assets.length > maxImages) {
+      const reason = `${unit.id} 参考图须为 ${minReq}～${maxImages} 张，请在模块绑定中调整素材`;
+      if (!isFullAutoPilot) fail(reason);
+      const module = project.modules.find(item => item.id === unit.moduleId);
+      const ts = now();
+      invalidJobs.push({
+        id: randomUUID(),
+        projectId: id,
+        ownerId: user.id,
+        moduleId: unit.moduleId,
+        moduleName: module?.name,
+        outputType: module?.type === "parse_sheet" ? "parse_sheet" : module && isMainImageModule(module) ? "main_image" : "detail_page",
+        unit,
+        stage: unit.stage || 1,
+        status: "failed",
+        error: reason,
+        version: (project.jobs || []).filter(job => job.moduleId === unit.moduleId).length + 1,
+        imageModelId: route.model,
+        createdAt: ts,
+        completedAt: ts,
+      });
+    } else {
+      validAiUnits.push(unit);
     }
   }
+  aiUnits = validAiUnits;
+
   const jobs = aiUnits.map(unit => {
     const module = project.modules.find(item => item.id === unit.moduleId);
     return {
@@ -1339,24 +1471,83 @@ export async function queueDetailImages(store, config, user, id, onlyModuleId, o
       createdAt: now(),
     };
   });
+
+  let queuedJobs = jobs;
+  let shouldFallbackToBatch = false;
   await store.mutate(data => {
     const saved = data.detailProjects[id];
-    if (Object.values(data.detailJobs || {}).some(job => job.projectId === id && aiUnits.some(unit => unit.moduleId === job.moduleId) && ["pending", "inflight", "submitted", "uncertain"].includes(job.status))) {
+    const currentBusy = new Set(
+      Object.values(data.detailJobs || {})
+        .filter(job => job.projectId === id && ["pending", "inflight", "submitted", "uncertain"].includes(job.status))
+        .map(job => job.moduleId),
+    );
+    const conflict = jobs.some(job => currentBusy.has(job.moduleId));
+    if (conflict && !isFullAutoPilot) {
       fail("所选模块已有生成任务或结果待核实，请勿重复提交", 409);
     }
-    if (shouldMarkAutoPilot) saved.autoPilotPending = true;
-    else if (autoPilot) saved.autoPilotPending = false;
-    saved.jobs.push(...jobs);
-    data.detailJobs ||= {};
-    for (const job of jobs) {
-      data.detailJobs[job.id] = job;
-      data.jobs[job.id] = { id: job.id, taskId: job.id, projectId: id, ownerId: user.id, type: "detail_image", status: "queued", payload: { unitId: job.unit.id } };
+    queuedJobs = isFullAutoPilot ? jobs.filter(job => !currentBusy.has(job.moduleId)) : jobs;
+    const allNewJobs = [...invalidJobs, ...queuedJobs];
+    const hasAnyActive =
+      queuedJobs.length > 0 ||
+      Object.values(data.detailJobs || {}).some(
+        job => job.projectId === id && ["pending", "inflight", "submitted"].includes(job.status),
+      );
+    if (resetAutoPilotState) {
+      saved.autoPilotRetryModules = [];
+      saved.autoPilotRetriedModules = [];
+      delete saved.autoPilotError;
+      if (queuedJobs.length > 0) {
+        saved.autoPilotPending = true;
+        saved.autoPilotStage = nextAutoPilotStage;
+      } else if (nextAutoPilotStage === "parse" && invalidJobs.some(j => j.moduleId === "DP-00")) {
+        // 入口 DP-00 因参考图不足直接跳过，立即续接其余所有屏
+        saved.autoPilotPending = true;
+        saved.autoPilotStage = "batch";
+        shouldFallbackToBatch = true;
+      } else if (!hasAnyActive) {
+        saved.autoPilotPending = false;
+        saved.autoPilotStage = "";
+      }
+    } else if (isFullAutoPilot && internalStage) {
+      saved.autoPilotPending = hasAnyActive;
+      saved.autoPilotStage = hasAnyActive ? internalStage : "";
+    }
+    if (allNewJobs.length) {
+      saved.jobs.push(...allNewJobs);
+      data.detailJobs ||= {};
+      for (const job of allNewJobs) {
+        data.detailJobs[job.id] = job;
+        data.jobs[job.id] = {
+          id: job.id,
+          taskId: job.id,
+          projectId: id,
+          ownerId: user.id,
+          type: "detail_image",
+          status: job.status === "failed" ? "failed" : "queued",
+          payload: { unitId: job.unit.id },
+        };
+      }
     }
   });
-  return [...vectorJobs, ...jobs];
+
+  if (shouldFallbackToBatch) {
+    const fallbackJobs = await queueDetailImages(
+      store,
+      config,
+      user,
+      id,
+      undefined,
+      undefined,
+      { autoPilot: true, _internalStage: "batch", skipModules: ["DP-00"] },
+      detailHooks,
+    );
+    return [...vectorJobs, ...invalidJobs, ...fallbackJobs];
+  }
+  return [...vectorJobs, ...invalidJobs, ...queuedJobs];
 }
 
 const inflightDetailJobIds = new Set();
+const autoPilotProjectsHealing = new Set();
 
 function resolveDetailConcurrency(config) {
   return Math.max(1, Math.min(8, Number(config?.detailJobConcurrency ?? config?.workerConcurrency ?? 4) || 4));
@@ -1374,6 +1565,130 @@ function withTimeout(promise, ms) {
   ]);
 }
 
+/**
+ * 推进电商详情页全托管容错状态机：
+ * - DP-00（parse 阶段）结束无论成功/失败/待核实均自动续接其余全部屏（batch 阶段）；
+ * - 单屏失败先跳过，绝不打断其他屏并行执行；
+ * - 所有屏完成后，对可重试失败的模块统一在尾盘自动重试 1 次，避免死循环。
+ */
+async function advanceDetailAutoPilot(store, config, projectId, ownerId, finishedModuleId, outcome, detailHooks) {
+  const project = store.data.detailProjects?.[projectId];
+  if (!project || !project.autoPilotPending) return;
+
+  if (outcome === "failed_retryable" && finishedModuleId) {
+    await store.mutate(data => {
+      const p = data.detailProjects?.[projectId];
+      if (!p || !p.autoPilotPending) return;
+      const retried = new Set(Array.isArray(p.autoPilotRetriedModules) ? p.autoPilotRetriedModules : []);
+      if (retried.has(finishedModuleId)) return;
+      const retrySet = new Set(Array.isArray(p.autoPilotRetryModules) ? p.autoPilotRetryModules : []);
+      retrySet.add(finishedModuleId);
+      p.autoPilotRetryModules = [...retrySet];
+    });
+  }
+
+  let current = store.data.detailProjects?.[projectId];
+  if (!current || !current.autoPilotPending) return;
+
+  // 1) parse 阶段结束（包含 DP-00 失败/待核实/成功）立即切换至 batch 并排队其余全部未完成屏
+  const stage = current.autoPilotStage || "";
+  if (stage === "parse" && (!finishedModuleId || finishedModuleId === "DP-00")) {
+    await store.mutate(data => {
+      const p = data.detailProjects?.[projectId];
+      if (p && p.autoPilotPending && p.autoPilotStage === "parse") {
+        p.autoPilotStage = "batch";
+      }
+    });
+    await queueDetailImages(
+      store,
+      config,
+      { id: ownerId },
+      projectId,
+      undefined,
+      undefined,
+      { autoPilot: true, _internalStage: "batch", skipModules: ["DP-00"] },
+      detailHooks,
+    ).catch(err =>
+      store.mutate(data => {
+        const p = data.detailProjects?.[projectId];
+        if (p) p.autoPilotError = String(err?.message || "自动续接提交失败").slice(0, 200);
+      }),
+    );
+    current = store.data.detailProjects?.[projectId];
+    if (!current || !current.autoPilotPending) return;
+    const afterBatch = collectDetailModuleSets(store, current, projectId);
+    if (afterBatch.hasActiveJobs) return;
+  }
+
+  // 2) batch / retry 阶段：仅在当前无活跃任务时执行尾盘重试或收尾复位
+  const { doneModuleIds, busyModuleIds, hasActiveJobs } = collectDetailModuleSets(store, current, projectId);
+  if (hasActiveJobs) return;
+
+  const retriedSet = new Set(Array.isArray(current.autoPilotRetriedModules) ? current.autoPilotRetriedModules : []);
+  const pendingRetries = (Array.isArray(current.autoPilotRetryModules) ? current.autoPilotRetryModules : []).filter(
+    moduleId => moduleId && !retriedSet.has(moduleId) && !doneModuleIds.has(moduleId) && !busyModuleIds.has(moduleId),
+  );
+
+  if (pendingRetries.length > 0) {
+    await store.mutate(data => {
+      const p = data.detailProjects?.[projectId];
+      if (!p) return;
+      p.autoPilotRetriedModules = [...new Set([...(Array.isArray(p.autoPilotRetriedModules) ? p.autoPilotRetriedModules : []), ...pendingRetries])];
+      p.autoPilotRetryModules = [];
+      p.autoPilotStage = "retry";
+      p.autoPilotPending = true;
+    });
+    await queueDetailImages(
+      store,
+      config,
+      { id: ownerId },
+      projectId,
+      undefined,
+      undefined,
+      { autoPilot: true, _internalStage: "retry", moduleIds: pendingRetries },
+      detailHooks,
+    )
+      .then(queued => {
+        if (!Array.isArray(queued) || !queued.some(j => j.status === "pending")) {
+          return store.mutate(data => {
+            const p = data.detailProjects?.[projectId];
+            if (!p) return;
+            const stillActive = Object.values(data.detailJobs || {}).some(
+              job => job.projectId === projectId && ["pending", "inflight", "submitted"].includes(job.status),
+            );
+            if (!stillActive) {
+              p.autoPilotPending = false;
+              p.autoPilotStage = "";
+              p.autoPilotRetryModules = [];
+            }
+          });
+        }
+        return undefined;
+      })
+      .catch(err =>
+        store.mutate(data => {
+          const p = data.detailProjects?.[projectId];
+          if (p) {
+            p.autoPilotPending = false;
+            p.autoPilotStage = "";
+            p.autoPilotRetryModules = [];
+            p.autoPilotError = String(err?.message || "尾盘自动重试提交失败").slice(0, 200);
+          }
+        }),
+      );
+    return;
+  }
+
+  // 所有屏与尾盘重试均已结束，干净复位状态
+  await store.mutate(data => {
+    const p = data.detailProjects?.[projectId];
+    if (!p) return;
+    p.autoPilotPending = false;
+    p.autoPilotStage = "";
+    p.autoPilotRetryModules = [];
+  });
+}
+
 async function processSingleDetailJob(store, config, job, detailHooks) {
   const project = store.data.detailProjects?.[job.projectId];
   if (!project || project.ownerId !== job.ownerId) {
@@ -1384,6 +1699,7 @@ async function processSingleDetailJob(store, config, job, detailHooks) {
     return;
   }
   if (!imageModelAvailable(job.imageModelId) || (job.route && !imageRouteAvailable(job.route))) {
+    let outcome = "failed_permanent";
     await store.mutate(data => {
       const saved = data.detailJobs[job.id];
       if (!["pending", "submitted"].includes(saved.status)) return;
@@ -1391,7 +1707,9 @@ async function processSingleDetailJob(store, config, job, detailHooks) {
       saved.status = submitted ? "uncertain" : "failed";
       saved.error = submitted ? "原图片服务已下线，请保留任务号并核对原请求。" : "原图片模型已下线，请改选当前图片模型后生成。";
       data.jobs[job.id].status = submitted ? "paused" : "failed";
+      outcome = submitted ? "uncertain" : "failed_permanent";
     });
+    await advanceDetailAutoPilot(store, config, job.projectId, job.ownerId, job.moduleId, outcome, detailHooks);
     return;
   }
   const route = keyframeImageRoute(config, { modelId: job.imageModelId });
@@ -1405,6 +1723,7 @@ async function processSingleDetailJob(store, config, job, detailHooks) {
           data.detailJobs[job.id].error = minAssets === 1 ? "至少需要 1 张产品原图" : "至少需要 2 张人物、商品或场景参考图";
           data.jobs[job.id].status = "failed";
         });
+        await advanceDetailAutoPilot(store, config, job.projectId, job.ownerId, job.moduleId, "failed_permanent", detailHooks);
         return;
       }
       const images = [];
@@ -1456,6 +1775,7 @@ async function processSingleDetailJob(store, config, job, detailHooks) {
             data.jobs[job.id].providerRequestId = error.taskId;
           }
         });
+        await advanceDetailAutoPilot(store, config, job.projectId, job.ownerId, job.moduleId, "uncertain", detailHooks);
       }
       return;
     } catch (error) {
@@ -1465,6 +1785,7 @@ async function processSingleDetailJob(store, config, job, detailHooks) {
           data.detailJobs[job.id].error = error.message;
           data.jobs[job.id].status = "failed";
         });
+        await advanceDetailAutoPilot(store, config, job.projectId, job.ownerId, job.moduleId, "failed_retryable", detailHooks);
       } else throw error;
       return;
     }
@@ -1534,56 +1855,88 @@ async function processSingleDetailJob(store, config, job, detailHooks) {
       if (item) Object.assign(item, saved);
       archiveDetailWorks(data, job.projectId);
     });
-    // 全托管流水线自动衔接：DP-00 产品解析图完成后自动排队其余全套分镜
-    if (job.moduleId === "DP-00" && store.data.detailProjects?.[job.projectId]?.autoPilotPending) {
-      await store.mutate(data => {
-        if (data.detailProjects?.[job.projectId]) {
-          data.detailProjects[job.projectId].autoPilotPending = false;
-        }
-      });
-      await queueDetailImages(store, config, { id: job.ownerId }, job.projectId, undefined, undefined, { autoPilot: true }, detailHooks).catch(err => {
-        void store.mutate(data => {
-          const p = data.detailProjects?.[job.projectId];
-          if (p) {
-            p.autoPilotPending = false;
-            p.autoPilotError = String(err?.message || "自动续接提交失败").slice(0, 200);
-          }
-        });
-      });
-    }
+    await advanceDetailAutoPilot(store, config, job.projectId, job.ownerId, job.moduleId, "done", detailHooks);
   } catch (error) {
+    let becameTerminal = false;
     await store.mutate(data => {
       const saved = data.detailJobs[job.id];
       saved.error = error.message;
       if (error.terminal) {
         saved.status = "failed";
         data.jobs[job.id].status = "failed";
-        if (job.moduleId === "DP-00" && data.detailProjects?.[job.projectId]) {
-          data.detailProjects[job.projectId].autoPilotPending = false;
-        }
+        becameTerminal = true;
         settle(data, job.id, false, `详情页 ${job.unit.id} 生成失败`);
       }
     });
+    if (becameTerminal) {
+      await advanceDetailAutoPilot(store, config, job.projectId, job.ownerId, job.moduleId, "failed_retryable", detailHooks);
+    }
   }
 }
 
 export async function processDetailJobs(store, config, detailHooks) {
   const limit = resolveDetailConcurrency(config);
-  const slots = limit - inflightDetailJobIds.size;
-  if (slots <= 0) return;
-  const candidates = Object.values(store.data.detailJobs || {})
+  const allJobs = Object.values(store.data.detailJobs || {});
+
+  // 1) 自愈因异常或重启遗留的卡死全托管项目
+  for (const project of Object.values(store.data.detailProjects || {})) {
+    if (!project?.autoPilotPending || autoPilotProjectsHealing.has(project.id)) continue;
+    const hasActive = allJobs.some(
+      job => job.projectId === project.id && ["pending", "inflight", "submitted"].includes(job.status),
+    );
+    if (hasActive) continue;
+    autoPilotProjectsHealing.add(project.id);
+    const stage = project.autoPilotStage || "";
+    try {
+      if (!stage || stage === "parse") {
+        await store.mutate(data => {
+          const p = data.detailProjects?.[project.id];
+          if (p && p.autoPilotPending && !p.autoPilotStage) p.autoPilotStage = "parse";
+        });
+        await advanceDetailAutoPilot(store, config, project.id, project.ownerId, "DP-00", "uncertain", detailHooks);
+      } else {
+        await advanceDetailAutoPilot(store, config, project.id, project.ownerId, "", "done", detailHooks);
+      }
+    } finally {
+      autoPilotProjectsHealing.delete(project.id);
+    }
+  }
+
+  // 2) 轮询与新提交分离并发调度：轻量轮询不饿死后续待提交任务
+  const refreshedJobs = Object.values(store.data.detailJobs || {});
+  const sorted = refreshedJobs
     .filter(item => ["pending", "submitted"].includes(item.status) && !inflightDetailJobIds.has(item.id))
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-  if (!candidates.length) return;
-  const picked = [];
-  const seenModules = new Set();
-  for (const job of candidates) {
+  if (!sorted.length) return;
+
+  const pollLimit = Math.max(limit * 2, 8);
+  const pollCandidates = [];
+  const seenPollModules = new Set();
+  for (const job of sorted) {
+    if (job.status !== "submitted") continue;
     const key = `${job.projectId}:${job.moduleId}`;
-    if (seenModules.has(key)) continue;
-    seenModules.add(key);
-    picked.push(job);
-    if (picked.length >= slots) break;
+    if (seenPollModules.has(key)) continue;
+    seenPollModules.add(key);
+    pollCandidates.push(job);
+    if (pollCandidates.length >= pollLimit) break;
   }
+
+  const activeRemote = refreshedJobs.filter(j => j.status === "inflight" || j.status === "submitted").length;
+  const submitSlots = Math.max(0, limit - activeRemote);
+  const submitCandidates = [];
+  const seenSubmitModules = new Set();
+  if (submitSlots > 0) {
+    for (const job of sorted) {
+      if (job.status !== "pending") continue;
+      const key = `${job.projectId}:${job.moduleId}`;
+      if (seenSubmitModules.has(key)) continue;
+      seenSubmitModules.add(key);
+      submitCandidates.push(job);
+      if (submitCandidates.length >= submitSlots) break;
+    }
+  }
+
+  const picked = [...pollCandidates, ...submitCandidates];
   if (!picked.length) return;
   for (const job of picked) inflightDetailJobIds.add(job.id);
   await Promise.allSettled(
