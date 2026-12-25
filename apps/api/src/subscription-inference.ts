@@ -919,7 +919,7 @@ export async function trySubscriptionWithDiagnostics(
     assigned = true;
     const end = Date.now() + timeout;
     while (Date.now() < end) {
-      await delay(120, undefined, { signal });
+      await delay(60, undefined, { signal });
       const row = await one(
         db,
         `SELECT answer_cipher FROM ${table} WHERE owner_id=$1::bigint AND job_id=$2::uuid

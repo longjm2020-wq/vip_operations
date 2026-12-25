@@ -1293,6 +1293,7 @@ sealed class DesktopShell : Form {
         assistant.SkydiveVoiceRequested+=()=>Reply(navigation,new{channel="xuti-desktop",eventType="copilot-hud-event",kind="voice"});
         assistant.SkydiveSpeakRequested+=(speakText)=>Reply(navigation,new{channel="xuti-desktop",eventType="copilot-hud-event",kind="speak",text=speakText});
         assistant.SkydiveNewInstructionRequested+=(instr)=>Reply(navigation,new{channel="xuti-desktop",eventType="copilot-hud-event",kind="new-task",text=instr});
+        assistant.PlanSubmitted+=WakeSubscriptionBridge;
         Shown+=async(s,e)=>{assistant.Show();assistant.StartEngine();StartVoiceCopilotHotKey();await Initialize();};
         Shown+=async(s,e)=>{updateTimer.Start();localSessions.StartKeepaliveScheduler();await CheckForReleaseAsync(false);};
         FormClosing+=async(s,e)=>{
@@ -1780,6 +1781,16 @@ sealed class DesktopShell : Form {
             AiAutomationBanner.UpdateState(true,true,true);
         } else {
             AiAutomationBanner.Hide();
+        }
+    }
+    async void WakeSubscriptionBridge() {
+        if(exiting || IsDisposed || !ready || workspace.CoreWebView2==null || !ShellPolicy.Trusted(workspace.CoreWebView2.Source))return;
+        foreach(int delayMs in new[]{120,380}) {
+            try {
+                await Task.Delay(delayMs);
+                if(exiting || IsDisposed || !ready || workspace.CoreWebView2==null || !ShellPolicy.Trusted(workspace.CoreWebView2.Source))return;
+                await workspace.CoreWebView2.ExecuteScriptAsync("window.dispatchEvent(new CustomEvent('xuti-subscription-wake'))");
+            } catch { }
         }
     }
     ChildWorkspace childWorkspace;

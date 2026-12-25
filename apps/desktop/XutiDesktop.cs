@@ -167,7 +167,7 @@ sealed class AssistantForm : Form {
     FlowLayoutPanel advancedPanel;
     readonly Timer timer = new Timer { Interval = 2000 };
     // One-shot continuation after an acknowledged step; heartbeat remains independent.
-    readonly Timer nextStepTimer = new Timer { Interval = 50 };
+    readonly Timer nextStepTimer = new Timer { Interval = 20 };
     string nextStepTaskId="", nextStepConnection="";
     long nextStepEpoch;
     string token = "", owner = "", deviceId = "", taskId = "", approvedId = "", state = "";
@@ -230,6 +230,7 @@ sealed class AssistantForm : Form {
     bool manualTakeoverActive;
     public Func<bool> ExternalAutomationActiveCheck;
     public event Action ExternalEscStopRequested;
+    public event Action PlanSubmitted;
     public bool IsAutomationRunning {
         get { return !closing && taskId.Length > 0 && (state == "RUNNING" || (state == "WAITING" && (allowing || armed))); }
     }
@@ -352,6 +353,13 @@ sealed class AssistantForm : Form {
             if(!CanContinueStep(nextStepTaskId,nextStepConnection,nextStepEpoch)) { nextStepTimer.Stop(); return; }
             if(polling || working || allowing || changingAuthorization) return;
             nextStepTimer.Stop();
+            // 常规连续步骤直接进入下一轮观察规划，省去多余的 /poll 网络往返
+            if(selected != null && task != null && !IsFolderBatch && !IsBackgroundCopy &&
+                D(task.ContainsKey("fileCopyVerification") ? task["fileCopyVerification"] : null).Count == 0) {
+                working = true;
+                RunStep(taskId, epoch);
+                return;
+            }
             await Poll();
         };
         Shown += (s,e) => { if(!isolatedPreview) StartEngine(); };
@@ -862,7 +870,7 @@ sealed class AssistantForm : Form {
     static int StepSettleMilliseconds(string mode) {
         if(mode=="guide")return 2400;
         if(mode=="dry_run")return 1600;
-        return mode=="background"?180:260;
+        return mode=="background"?130:180;
     }
     async Task WaitForFrameSettleAsync(WindowChoice target, string prevHash, string mode, string id, string connectionToken, long version) {
         int maxWait = StepSettleMilliseconds(mode);
@@ -872,11 +880,11 @@ sealed class AssistantForm : Form {
         }
         int elapsed = 0;
         while (elapsed < maxWait) {
-            int slice = Math.Min(60, maxWait - elapsed);
+            int slice = Math.Min(45, maxWait - elapsed);
             await Task.Delay(slice);
             elapsed += slice;
             if (!CurrentOperation(id, connectionToken, version) || !armed) return;
-            if (elapsed >= 120) {
+            if (elapsed >= 60) {
                 try {
                     Rectangle b = Native.WindowCaptureBounds(target);
                     if (b.Width >= 32 && b.Height >= 32) {
@@ -1460,6 +1468,9 @@ sealed class AssistantForm : Form {
                 if(observedForeground!=null)observation["foregroundWindowId"]=observedForeground.Id;
             }
             status.Text="正在分析当前窗口 · 第 "+(task!=null && task.ContainsKey("step") ? Convert.ToInt32(task["step"])+1 : 1)+" 步";
+            if(follow==null && copy==null && PlanSubmitted!=null) {
+                try { PlanSubmitted(); } catch { }
+            }
             var plan = await Request("tasks/" + id + "/plan", observation);
             CheckTaskActive(id,version);
             var command = D(plan.ContainsKey("command") ? plan["command"] : null);
@@ -1536,7 +1547,7 @@ sealed class AssistantForm : Form {
                 Check(id,version,allowBackgroundAction); Native.ValidateWindow(target,false);
                 if(!nonIntrusiveMode)await ActivateTarget(target,id,version);
                 selected=target;
-                await Task.Delay(500);
+                await Task.Delay(180);
                 Check(id,version,nonIntrusiveMode);
                 if(copy!=null)await copy.PrepareSwitchedWindow(target,()=>Check(id,version));
             } else if (actionKind == "launch_app") {
@@ -1584,7 +1595,7 @@ sealed class AssistantForm : Form {
             if(advance && actionKind!="wait")
                 desktopOpenSent=crossWindow && copy==null && executionMode=="drive" && Native.IsDesktopWindow(selected) &&
                     (((actionKind=="click" || actionKind=="click_element") && S(action,"button")=="double") || key=="ENTER");
-            if(advance && followApp.Length==0) await WaitForFrameSettleAsync(selected, shot != null ? shot.FrameHash : "", executionMode, id, connectionToken, version);
+            if(advance && followApp.Length==0 && actionKind!="switch_window") await WaitForFrameSettleAsync(selected, shot != null ? shot.FrameHash : "", executionMode, id, connectionToken, version);
         } catch(ForegroundInUse) {
             if(CurrentOperation(id,connectionToken,version))status.Text=WaitingForForeground;
             return;
@@ -2638,7 +2649,7 @@ static partial class Native {
     }
     public static List<WindowChoice> ObservationWindows(IntPtr own,WindowChoice current) {
         var list=new List<WindowChoice>{current};
-        list.AddRange(Windows(own).Where(w=>w.Handle!=current.Handle).Take(39));
+        list.AddRange(Windows(own).Where(w=>w.Handle!=current.Handle).Take(19));
         return list;
     }
     public static WindowChoice ResolveTarget(IEnumerable<WindowChoice> observed,string id,WindowChoice current) {
@@ -2972,11 +2983,12 @@ static partial class Native {
             return new Shot {Rect=rect};
         }
         IntPtr surfaceHandle = IsDesktopWindow(w) && IsDesktopHostWindow(w.Handle) ? DesktopListHost(w.Handle, w.Pid) : w.Handle;
+        string windowKey = w.Handle.ToInt64() + ":" + w.Pid + ":" + w.Started;
         Shot captured;
-        try { captured=CaptureSurface(surfaceHandle,contentBounds,"",null,true); }
+        try { captured=CaptureSurface(surfaceHandle,contentBounds,"",null,true,windowKey); }
         catch(WindowCaptureUnavailable) {
             if(surfaceHandle==w.Handle)throw;
-            captured=CaptureSurface(w.Handle,contentBounds,"",null,true);
+            captured=CaptureSurface(w.Handle,contentBounds,"",null,true,windowKey);
         }
         if(surfaceHandle != w.Handle) {
             RECT baseRect;
@@ -2988,7 +3000,7 @@ static partial class Native {
     sealed class WindowCaptureUnavailable : Exception {
         public WindowCaptureUnavailable(string message):base(message) {}
     }
-    static Shot CaptureSurface(IntPtr surface,Rectangle? contentBounds,string controls,PopupMenu popup,bool collectSom=false) {
+    static Shot CaptureSurface(IntPtr surface,Rectangle? contentBounds,string controls,PopupMenu popup,bool collectSom=false,string windowKey="") {
         RECT r;
         int minimum=popup==null?100:1;
         if(!GetWindowRect(surface,out r)||r.Right-r.Left<minimum||r.Bottom-r.Top<minimum)throw new Exception("窗口太小，请调整后继续");
@@ -2999,7 +3011,7 @@ static partial class Native {
         List<SomElementSnapshot> som=null;
         if(collectSom) {
             string plain;
-            som=SomCollector.Collect(surface,inputBounds,96,out plain);
+            som=SomCollector.Collect(surface,inputBounds,96,windowKey,out plain);
             controls=Cut(SomCollector.FormatSummary(som,5000)+"\n"+plain,12000);
             RECT latest;
             if(!GetWindowRect(surface,out latest)||latest.Left!=r.Left||latest.Top!=r.Top||latest.Right!=r.Right||latest.Bottom!=r.Bottom)
@@ -3010,7 +3022,8 @@ static partial class Native {
             RECT capturedRect;
             if(!GetWindowRect(surface,out capturedRect)||capturedRect.Left!=r.Left||capturedRect.Top!=r.Top||capturedRect.Right!=r.Right||capturedRect.Bottom!=r.Bottom)
                 throw new ObservationChanged("截取期间窗口位置已改变，请重新观察。");
-            double scale=Math.Min(popup==null?1:Math.Max(1,100.0/Math.Min(inputBounds.Width,inputBounds.Height)),1400.0/Math.Max(inputBounds.Width,inputBounds.Height));
+            double maxDim = popup==null ? 1152.0 : 1400.0;
+            double scale=Math.Min(popup==null?1:Math.Max(1,100.0/Math.Min(inputBounds.Width,inputBounds.Height)),maxDim/Math.Max(inputBounds.Width,inputBounds.Height));
             int width=(int)Math.Round(inputBounds.Width*scale),height=(int)Math.Round(inputBounds.Height*scale);
             if(width<100||height<100)throw new Exception("窗口比例过窄，请调整后继续");
             using(var resized=new Bitmap(width,height)) using(var stream=new MemoryStream()) {
@@ -3018,7 +3031,7 @@ static partial class Native {
                 string frameHash = SomCollector.ComputeFrameHash(resized);
                 if(som!=null && som.Count>0) SomCollector.DrawSomAnnotations(resized,som);
                 var codec=ImageCodecInfo.GetImageEncoders().First(i=>i.MimeType=="image/jpeg");
-                using(var quality=new EncoderParameters(1)){quality.Param[0]=new EncoderParameter(System.Drawing.Imaging.Encoder.Quality,78L);resized.Save(stream,codec,quality);}
+                using(var quality=new EncoderParameters(1)){quality.Param[0]=new EncoderParameter(System.Drawing.Imaging.Encoder.Quality,74L);resized.Save(stream,codec,quality);}
                 if(stream.Length>2000000)throw new Exception("窗口画面过大，请缩小窗口后继续");
                 return new Shot{Image=Convert.ToBase64String(stream.ToArray()),Width=width,Height=height,Controls=controls,Rect=r,InputBounds=inputBounds,Popup=popup,FrameHash=frameHash,SomElements=som};
             }
@@ -3198,6 +3211,55 @@ static partial class Native {
         if (shot == null || shot.SomElements == null) return null;
         return shot.SomElements.FirstOrDefault(el => el.Id == elementId);
     }
+    /// <summary>生成带 Ease-Out 缓动与轻微自然弧度的鼠标平滑移动轨迹。</summary>
+    internal static List<Point> BuildSmoothCursorPath(Point start, Point end) {
+        var path = new List<Point>();
+        double dx = end.X - start.X;
+        double dy = end.Y - start.Y;
+        double dist = Math.Sqrt(dx * dx + dy * dy);
+        if (dist < 12.0) {
+            path.Add(end);
+            return path;
+        }
+        int steps = Math.Max(7, Math.Min(14, 6 + (int)Math.Round(dist / 100.0)));
+        double arc = Math.Min(16.0, dist * 0.035);
+        double nx = -dy / dist;
+        double ny = dx / dist;
+        for (int i = 1; i <= steps; i++) {
+            if (i == steps) {
+                path.Add(end);
+                break;
+            }
+            double t = (double)i / steps;
+            double ease = 1.0 - Math.Pow(1.0 - t, 3);
+            double bend = arc * Math.Sin(Math.PI * t);
+            int px = (int)Math.Round(start.X + dx * ease + nx * bend);
+            int py = (int)Math.Round(start.Y + dy * ease + ny * bend);
+            path.Add(new Point(px, py));
+        }
+        return path;
+    }
+    /// <summary>按平滑轨迹实时移动物理光标（纯注入移动，不触发用户急停钩子）。</summary>
+    static async Task MoveCursorSmoothlyAsync(int targetX, int targetY, Action check) {
+        Point start = Cursor.Position;
+        var screen = SystemInformation.VirtualScreen;
+        var path = BuildSmoothCursorPath(start, new Point(targetX, targetY));
+        for (int i = 0; i < path.Count; i++) {
+            check();
+            Point pt = path[i];
+            Send(new INPUT {
+                type = 0,
+                data = new UNION {
+                    mouse = new MOUSE {
+                        dx = AbsolutePixel(pt.X, screen.Left, screen.Width),
+                        dy = AbsolutePixel(pt.Y, screen.Top, screen.Height),
+                        flags = 0xC001
+                    }
+                }
+            });
+            if (i + 1 < path.Count) await Task.Delay(13);
+        }
+    }
     public static async Task Execute(WindowChoice w,Shot shot,Dictionary<string,object> a,Action check,BrowserWindow localBrowser=null,ExplorerCopy copy=null,Action verifyTask=null,bool wecom=false,string wecomInput="",string executionMode="drive") {
         ValidateAction(a); check();
         if (String.IsNullOrEmpty(executionMode)) executionMode = "drive";
@@ -3208,7 +3270,7 @@ static partial class Native {
                 check();
                 var sub = AssistantForm.D(arr[idx]);
                 await Execute(w, shot, sub, check, localBrowser, copy, verifyTask, wecom, wecomInput, executionMode);
-                if (idx + 1 < arr.Length) await Task.Delay(120);
+                if (idx + 1 < arr.Length) await Task.Delay(70);
             }
             return;
         }
@@ -3255,18 +3317,19 @@ static partial class Native {
             string btn = S(a, "button");
             var matched = FindSomElement(shot, elId);
             if (matched != null) {
-                if (BackgroundUiaExecutor.TryInvokeElement(matched, btn, check)) {
-                    DesktopGuideOverlay.ShowHighlight(matched.ScreenBounds, "#" + elId, S(a, "description"), "", "halo", 450);
-                    return;
-                }
                 if (executionMode == "background") {
+                    if (BackgroundUiaExecutor.TryInvokeElement(matched, btn, check)) {
+                        DesktopGuideOverlay.ShowHighlight(matched.ScreenBounds, "#" + elId, S(a, "description"), "", "halo", 450);
+                        return;
+                    }
                     throw new InputNotSent("后台无鼠标模式：控件 #" + elId + " 不支持 UIA 后台触发，请切换「画圈引导」或「全自动驾驶」。");
                 }
+                // 全自动驾驶模式下统一走平滑鼠标移动、点击水波纹与真实点击，所见即所得
                 var center = matched.CenterScreen();
                 int nx = Math.Max(0, Math.Min(1000, (int)Math.Round((center.X - shot.InputBounds.Left) * 1000.0 / Math.Max(1, shot.InputBounds.Width - 1))));
                 int ny = Math.Max(0, Math.Min(1000, (int)Math.Round((center.Y - shot.InputBounds.Top) * 1000.0 / Math.Max(1, shot.InputBounds.Height - 1))));
-                var fallback = new Dictionary<string, object> { { "kind", "click" }, { "x", nx }, { "y", ny }, { "button", btn }, { "description", S(a, "description") } };
-                await Execute(w, shot, fallback, check, localBrowser, copy, verifyTask, wecom, wecomInput, "drive");
+                var driveClick = new Dictionary<string, object> { { "kind", "click" }, { "x", nx }, { "y", ny }, { "button", btn }, { "description", S(a, "description") } };
+                await Execute(w, shot, driveClick, check, localBrowser, copy, verifyTask, wecom, wecomInput, "drive");
                 return;
             }
             if (executionMode == "background") {
@@ -3286,20 +3349,11 @@ static partial class Native {
             bool submit = a.ContainsKey("submit") && Object.Equals(a["submit"], true);
             var matched = FindSomElement(shot, elId);
             if (matched != null) {
-                if (BackgroundUiaExecutor.TrySetElementText(matched, text, clearFirst, check)) {
-                    DesktopGuideOverlay.ShowHighlight(matched.ScreenBounds, "#" + elId, S(a, "description"), "", "halo", 450);
-                    if (submit && executionMode != "background") {
-                        await Task.Delay(80);
-                        check();
-                        var focused=AutomationElement.FocusedElement;
-                        if(focused==null || !Automation.Compare(matched.Element,focused))
-                            throw new Exception("文字已写入，但当前键盘焦点不在目标输入框；请核对后继续。");
-                        GuardElement(focused);
-                        SendChord(Keys["ENTER"]);
-                    }
-                    return;
-                }
                 if (executionMode == "background") {
+                    if (BackgroundUiaExecutor.TrySetElementText(matched, text, clearFirst, check)) {
+                        DesktopGuideOverlay.ShowHighlight(matched.ScreenBounds, "#" + elId, S(a, "description"), "", "halo", 450);
+                        return;
+                    }
                     throw new InputNotSent("后台无鼠标模式：输入框 #" + elId + " 不支持 UIA 后台写入，请切换「画圈引导」或「全自动驾驶」。");
                 }
                 var center = matched.CenterScreen();
@@ -3363,19 +3417,17 @@ static partial class Native {
             checkPoint();
             var pointElement=AutomationElement.FromPoint(new System.Windows.Point(x,y));
             GuardElement(pointElement); check();
-            // 全自动驾驶点击前亮起 180ms 蓝光预览框，所见即所得
-            if (kind == "click") {
-                DesktopGuideOverlay.ShowHighlight(new Rectangle(x - 24, y - 16, 48, 32), "", "", "", "halo", 450);
-                await Task.Delay(180);
-                check();
-                checkPoint();
-            }
+            string visualEffect = kind == "scroll" ? "scroll" : S(a, "button");
+            string visualLabel = S(a, "description");
+            DesktopGuideOverlay.ShowCursorTarget(new Point(x, y), visualEffect, visualLabel);
+            await MoveCursorSmoothlyAsync(x, y, check);
             // Move and act in one injected batch. A harmless physical move between
             // separate calls must not redirect the click or scroll to another control.
             var screen=SystemInformation.VirtualScreen;
             var move=new INPUT{type=0,data=new UNION{mouse=new MOUSE{dx=AbsolutePixel(x,screen.Left,screen.Width),dy=AbsolutePixel(y,screen.Top,screen.Height),flags=0xC001}}};
             check();checkPoint();
             if(wecom && kind=="click")CheckWeComControl(w,AutomationElement.FromPoint(new System.Windows.Point(x,y)),"");
+            DesktopGuideOverlay.ShowClickRipple(new Point(x, y), visualEffect, visualLabel);
             if(kind=="scroll")Send(move,Mouse(0x0800,unchecked((uint)((S(a,"direction")=="up"?120:-120)*Number(a,"amount",1,6)))));
             else { bool right=S(a,"button")=="right";Send(move,Mouse(right?0x0008u:0x0002u),Mouse(right?0x0010u:0x0004u));if(S(a,"button")=="double"){await Task.Delay(80);check();try{checkPoint();}catch(InputNotSent e){throw new Exception("已发送第一次单击，请核对结果。"+e.Message);}Send(move,Mouse(2),Mouse(4));} }
             return;
@@ -3564,6 +3616,24 @@ static partial class Native {
             foreach(string input in new[]{"{\"kind\":\"switch_window\",\"windowId\":\"123\"}","{\"kind\":\"shell\"}","{\"kind\":\"launch_app\",\"app\":\"powershell\",\"description\":\"bad\"}","{\"kind\":\"launch_app\",\"app\":\"cmd\",\"description\":\"bad\"}","{\"kind\":\"key\",\"key\":\"WIN_R\"}","{\"kind\":\"type\",\"text\":\"powershell -enc ab\"}","{\"kind\":\"click\",\"x\":-1,\"y\":0,\"button\":\"left\"}"}) {
                 bool rejected=false;try{valid(input);}catch{rejected=true;}if(!rejected)throw new Exception("Unexpected accepted action");
             }
+            // 平滑鼠标移动轨迹校验（短距直达、长距缓出且终点精确）
+            var shortPath = BuildSmoothCursorPath(new Point(100, 100), new Point(105, 104));
+            if (shortPath.Count != 1 || shortPath[0] != new Point(105, 104))
+                throw new Exception("Short cursor move must jump directly to endpoint");
+            var longStart = new Point(100, 100);
+            var longEnd = new Point(900, 500);
+            var longPath = BuildSmoothCursorPath(longStart, longEnd);
+            if (longPath.Count < 7 || longPath.Count > 14 || longPath[longPath.Count - 1] != longEnd)
+                throw new Exception("Long cursor path length or endpoint mismatch");
+            foreach (var pt in longPath) {
+                if (pt.X < 80 || pt.X > 920 || pt.Y < 80 || pt.Y > 520)
+                    throw new Exception("Cursor path drifted outside expected bounds");
+            }
+            double firstStep = Math.Sqrt(Math.Pow(longPath[0].X - longStart.X, 2) + Math.Pow(longPath[0].Y - longStart.Y, 2));
+            double lastStep = Math.Sqrt(Math.Pow(longEnd.X - longPath[longPath.Count - 2].X, 2) + Math.Pow(longEnd.Y - longPath[longPath.Count - 2].Y, 2));
+            if (firstStep <= lastStep)
+                throw new Exception("Cursor path must follow ease-out deceleration");
+
             if(Marshal.SizeOf(typeof(INPUT))!=(IntPtr.Size==8?40:28))throw new Exception("Native input layout invalid");
             Console.WriteLine("Native action validation: passed (no desktop input performed)");return 0;
         } catch(Exception e){Console.WriteLine(e.Message);return 1;}

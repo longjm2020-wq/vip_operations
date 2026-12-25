@@ -127,12 +127,54 @@ static class SomCollector {
         return list;
     }
 
-    internal const int DefaultCollectBudgetMs = 1800;
+    internal const int DefaultCollectBudgetMs = 1000;
+    internal const int FastSlowTreeBudgetMs = 260;
+    const int SlowWindowTtlMs = 60000;
     const string BudgetTruncatedHint = "[部分控件读取已达限时，已保留当前画面与已识别控件，请直接结合画面坐标操作]";
+    static readonly object slowCacheLock = new object();
+    static readonly Dictionary<string, long> slowWindowDeadlines = new Dictionary<string, long>(StringComparer.Ordinal);
 
     /// <summary>判断 UIA 控件遍历是否仍有剩余时间预算。</summary>
     internal static bool HasCollectBudgetRemaining(long elapsedMs, int maxDurationMs) {
         return maxDurationMs <= 0 || elapsedMs < maxDurationMs;
+    }
+
+    /// <summary>判断是否应将指定窗口标记为慢控件树（已截断且非 Document 真实交互控件 <= 1）。</summary>
+    internal static bool ShouldMarkSlowWindow(bool truncated, int interactiveCount) {
+        return truncated && interactiveCount <= 1;
+    }
+
+    /// <summary>解析窗口当前应使用的 UIA 遍历预算，命中慢窗口缓存时直接走 260ms 快路径。</summary>
+    internal static int ResolveCollectBudgetMs(string windowKey, long nowMs) {
+        if (String.IsNullOrEmpty(windowKey)) return DefaultCollectBudgetMs;
+        lock (slowCacheLock) {
+            long deadline;
+            if (slowWindowDeadlines.TryGetValue(windowKey, out deadline)) {
+                if (nowMs < deadline) return FastSlowTreeBudgetMs;
+                slowWindowDeadlines.Remove(windowKey);
+            }
+        }
+        return DefaultCollectBudgetMs;
+    }
+
+    /// <summary>记录单次窗口控件采集结果以动态维护慢控件树缓存。</summary>
+    internal static void RecordCollectOutcome(string windowKey, bool truncated, int interactiveCount, long nowMs) {
+        if (String.IsNullOrEmpty(windowKey)) return;
+        lock (slowCacheLock) {
+            if (ShouldMarkSlowWindow(truncated, interactiveCount)) {
+                if (slowWindowDeadlines.Count >= 32) {
+                    var expired = new List<string>();
+                    foreach (var pair in slowWindowDeadlines) {
+                        if (nowMs >= pair.Value) expired.Add(pair.Key);
+                    }
+                    foreach (string k in expired) slowWindowDeadlines.Remove(k);
+                    if (slowWindowDeadlines.Count >= 32) slowWindowDeadlines.Clear();
+                }
+                slowWindowDeadlines[windowKey] = nowMs + SlowWindowTtlMs;
+            } else if (!truncated) {
+                slowWindowDeadlines.Remove(windowKey);
+            }
+        }
     }
 
     /// <summary>按需在控件摘要末尾追加限时截断提示，并严格限制总长度。</summary>
@@ -147,14 +189,35 @@ static class SomCollector {
 
     /// <summary>收集窗口内可见非密码的可交互控件并归一化到 0..1000 坐标系。</summary>
     public static List<SomElementSnapshot> Collect(IntPtr targetHandle, Rectangle captureBounds, int maxElements, out string controls) {
-        return Collect(targetHandle, captureBounds, maxElements, DefaultCollectBudgetMs, out controls);
+        bool truncated;
+        int interactiveCount;
+        return CollectCore(targetHandle, captureBounds, maxElements, DefaultCollectBudgetMs, out controls, out truncated, out interactiveCount);
+    }
+
+    /// <summary>按窗口键自适应选择 UIA 遍历预算并在完成后更新慢控件树缓存。</summary>
+    public static List<SomElementSnapshot> Collect(IntPtr targetHandle, Rectangle captureBounds, int maxElements, string windowKey, out string controls) {
+        long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        int budgetMs = ResolveCollectBudgetMs(windowKey, nowMs);
+        bool truncated;
+        int interactiveCount;
+        var list = CollectCore(targetHandle, captureBounds, maxElements, budgetMs, out controls, out truncated, out interactiveCount);
+        RecordCollectOutcome(windowKey, truncated, interactiveCount, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        return list;
     }
 
     /// <summary>在指定时间预算内收集窗口内可见非密码的可交互控件，超限后保留已采集结果与画面。</summary>
     internal static List<SomElementSnapshot> Collect(IntPtr targetHandle, Rectangle captureBounds, int maxElements, int maxDurationMs, out string controls) {
+        bool truncated;
+        int interactiveCount;
+        return CollectCore(targetHandle, captureBounds, maxElements, maxDurationMs, out controls, out truncated, out interactiveCount);
+    }
+
+    static List<SomElementSnapshot> CollectCore(IntPtr targetHandle, Rectangle captureBounds, int maxElements, int maxDurationMs, out string controls, out bool truncated, out int interactiveCount) {
         var result = new List<SomElementSnapshot>();
         var plain = new StringBuilder();
-        controls="";
+        controls = "";
+        truncated = false;
+        interactiveCount = 0;
         if (targetHandle == IntPtr.Zero || captureBounds.Width < 16 || captureBounds.Height < 16)
             throw new Native.InputNotSent("窗口的辅助功能控件未就绪，请核对后继续。");
         if (maxElements < 1) maxElements = 1;
@@ -169,7 +232,6 @@ static class SomCollector {
         var queue = new Queue<AutomationElement>();
         queue.Enqueue(root);
         var budget = Stopwatch.StartNew();
-        bool truncated = false;
         int visited = 0;
 
         while (queue.Count > 0 && visited < 220) {
@@ -207,9 +269,13 @@ static class SomCollector {
                             var patterns = CollectPatterns(el);
                             bool enabled = snapshot.IsEnabled;
                             if (name.Length > 0 || patterns.Count > 0) {
+                                string roleText = Cut(RoleName(ct), 48);
+                                if (!String.Equals(roleText, "Document", StringComparison.OrdinalIgnoreCase)) {
+                                    interactiveCount++;
+                                }
                                 result.Add(new SomElementSnapshot {
                                     Id = result.Count + 1,
-                                    Role = Cut(RoleName(ct), 48),
+                                    Role = roleText,
                                     Name = name,
                                     X = nx,
                                     Y = ny,
@@ -498,12 +564,23 @@ static class BackgroundUiaExecutor {
 
 /// <summary>Dive Makeup / Freefall 风格的全屏鼠标穿透透明引导浮层窗体。</summary>
 sealed class GuideOverlayForm : Form {
+    const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
+
+    [DllImport("user32.dll")]
+    static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
+
     Rectangle highlightRect;
     string badgeText = "";
     string titleText = "";
     string hintText = "";
     string tone = "guide";
     string bannerText = "";
+    Point cursorEffectPoint = Point.Empty;
+    string cursorEffectKind = "";
+    string cursorEffectLabel = "";
+    readonly Stopwatch cursorEffectClock = new Stopwatch();
+    Rectangle cursorEffectArea = Rectangle.Empty;
+    int cursorEffectDurationMs = 420;
     System.Windows.Forms.Timer hideTimer;
     readonly System.Windows.Forms.Timer pulseTimer;
     readonly Stopwatch pulseClock=new Stopwatch();
@@ -520,6 +597,12 @@ sealed class GuideOverlayForm : Form {
         }
     }
 
+    protected override void OnHandleCreated(EventArgs e) {
+        base.OnHandleCreated(e);
+        // 避免点击波纹、瞄准环与引导框进入 PrintWindow/截屏画面干扰视觉识别
+        try { SetWindowDisplayAffinity(Handle, WDA_EXCLUDEFROMCAPTURE); } catch { }
+    }
+
     public GuideOverlayForm() {
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.Manual;
@@ -529,12 +612,37 @@ sealed class GuideOverlayForm : Form {
         BackColor = Color.Magenta;
         TransparencyKey = Color.Magenta;
         Bounds = SystemInformation.VirtualScreen;
-        pulseTimer=new System.Windows.Forms.Timer { Interval=33 };
+        pulseTimer=new System.Windows.Forms.Timer { Interval=16 };
         pulseTimer.Tick += (s,e) => {
-            if(pulseClock.ElapsedMilliseconds>=550 || highlightRect.IsEmpty || !Visible) {
-                pulseTimer.Stop(); Invalidate(pulseArea);return;
+            bool hasPulse = !highlightRect.IsEmpty && pulseClock.ElapsedMilliseconds < 550;
+            bool hasCursor = !cursorEffectPoint.IsEmpty && cursorEffectClock.ElapsedMilliseconds < cursorEffectDurationMs;
+            if (!Visible) {
+                pulseTimer.Stop();
+                return;
             }
-            Invalidate(pulseArea);
+            if (hasPulse) {
+                Invalidate(pulseArea);
+            }
+            if (!cursorEffectPoint.IsEmpty) {
+                if (hasCursor) {
+                    Invalidate(cursorEffectArea);
+                } else {
+                    Rectangle oldArea = cursorEffectArea;
+                    cursorEffectPoint = Point.Empty;
+                    cursorEffectKind = "";
+                    cursorEffectLabel = "";
+                    cursorEffectClock.Reset();
+                    cursorEffectArea = Rectangle.Empty;
+                    if (!oldArea.IsEmpty) Invalidate(oldArea);
+                }
+            }
+            if (!hasPulse && !hasCursor) {
+                pulseTimer.Stop();
+                if (!highlightRect.IsEmpty) Invalidate(pulseArea);
+                if (highlightRect.IsEmpty && String.IsNullOrEmpty(bannerText)) {
+                    Hide();
+                }
+            }
         };
         hideTimer = new System.Windows.Forms.Timer();
         hideTimer.Tick += (s, e) => {
@@ -542,6 +650,14 @@ sealed class GuideOverlayForm : Form {
             ClearVisuals();
             Hide();
         };
+    }
+
+    void ClearCursorEffect() {
+        cursorEffectPoint = Point.Empty;
+        cursorEffectKind = "";
+        cursorEffectLabel = "";
+        cursorEffectClock.Reset();
+        cursorEffectArea = Rectangle.Empty;
     }
 
     void ClearVisuals() {
@@ -552,6 +668,56 @@ sealed class GuideOverlayForm : Form {
         titleText = "";
         hintText = "";
         bannerText = "";
+        ClearCursorEffect();
+    }
+
+    static string TrimCursorLabel(string label) {
+        if (String.IsNullOrWhiteSpace(label)) return "";
+        string clean = label.Replace("\r", " ").Replace("\n", " ").Trim();
+        return clean.Length > 16 ? clean.Substring(0, 16) + "…" : clean;
+    }
+
+    /// <summary>在鼠标移动期间显示目标瞄准环。</summary>
+    public void ShowCursorTarget(Point screenPoint, string button, string label) {
+        Bounds = SystemInformation.VirtualScreen;
+        var vs = SystemInformation.VirtualScreen;
+        Rectangle oldArea = cursorEffectArea;
+        cursorEffectPoint = new Point(screenPoint.X - vs.Left, screenPoint.Y - vs.Top);
+        cursorEffectKind = "target";
+        cursorEffectLabel = TrimCursorLabel(label);
+        cursorEffectDurationMs = 600;
+        cursorEffectArea = new Rectangle(cursorEffectPoint.X - 50, cursorEffectPoint.Y - 50, 290, 110);
+        cursorEffectClock.Restart();
+        if (!oldArea.IsEmpty) Invalidate(oldArea);
+        Invalidate(cursorEffectArea);
+        if (!Visible) Show();
+        pulseTimer.Start();
+    }
+
+    /// <summary>在真实点击或滚动落点显示扩散水波纹与轻量标签。</summary>
+    public void ShowClickRipple(Point screenPoint, string button, string label) {
+        Bounds = SystemInformation.VirtualScreen;
+        var vs = SystemInformation.VirtualScreen;
+        Rectangle oldArea = cursorEffectArea;
+        string normalized = String.IsNullOrEmpty(button) ? "left" : button.Trim().ToLowerInvariant();
+        if (normalized != "double" && normalized != "right" && normalized != "scroll") normalized = "left";
+        cursorEffectPoint = new Point(screenPoint.X - vs.Left, screenPoint.Y - vs.Top);
+        cursorEffectKind = normalized;
+        cursorEffectLabel = TrimCursorLabel(label);
+        cursorEffectDurationMs = normalized == "double" ? 460 : (cursorEffectLabel.Length > 0 ? 460 : 360);
+        cursorEffectArea = new Rectangle(cursorEffectPoint.X - 60, cursorEffectPoint.Y - 60, 320, 125);
+        // 翻转标签时扩大左上方重绘包围盒，防止残留像素
+        if (cursorEffectPoint.X + 220 > Width) {
+            cursorEffectArea = Rectangle.Union(cursorEffectArea, new Rectangle(Math.Max(0, cursorEffectPoint.X - 240), Math.Max(0, cursorEffectPoint.Y - 60), 300, 125));
+        }
+        if (cursorEffectPoint.Y + 56 > Height) {
+            cursorEffectArea = Rectangle.Union(cursorEffectArea, new Rectangle(Math.Max(0, cursorEffectPoint.X - 240), Math.Max(0, cursorEffectPoint.Y - 64), 480, 125));
+        }
+        cursorEffectClock.Restart();
+        if (!oldArea.IsEmpty) Invalidate(oldArea);
+        Invalidate(cursorEffectArea);
+        if (!Visible) Show();
+        pulseTimer.Start();
     }
 
     public void ShowBox(Rectangle screenRect, string badge, string label, string stepHint, string visualTone, int autoHideMs) {
@@ -659,6 +825,74 @@ sealed class GuideOverlayForm : Form {
                 g.DrawString(bannerText, font, textBrush, rect, sf);
             }
         }
+
+        if (!cursorEffectPoint.IsEmpty) {
+            PaintCursorEffect(g);
+        }
+    }
+
+    /// <summary>绘制不透明实色瞄准环与点击水波纹，避免 TransparencyKey 产生紫边。</summary>
+    void PaintCursorEffect(Graphics g) {
+        long elapsed = cursorEffectClock.ElapsedMilliseconds;
+        int cx = cursorEffectPoint.X;
+        int cy = cursorEffectPoint.Y;
+        Color ringColor;
+        if (cursorEffectKind == "double") ringColor = Color.FromArgb(34, 211, 238);
+        else if (cursorEffectKind == "right") ringColor = Color.FromArgb(245, 158, 11);
+        else if (cursorEffectKind == "scroll") ringColor = Color.FromArgb(129, 140, 248);
+        else ringColor = Color.FromArgb(56, 189, 248);
+
+        if (cursorEffectKind == "target") {
+            float r = 15f;
+            using (var pen = new Pen(ringColor, 2.2f)) {
+                g.DrawEllipse(pen, cx - r, cy - r, r * 2f, r * 2f);
+            }
+            using (var dotBrush = new SolidBrush(ringColor)) {
+                g.FillEllipse(dotBrush, cx - 3f, cy - 3f, 6f, 6f);
+            }
+            return;
+        }
+
+        double p1 = Math.Max(0.0, Math.Min(1.0, elapsed / 360.0));
+        if (p1 < 1.0) {
+            float r1 = (float)(7.0 + 29.0 * p1);
+            float w1 = (float)(3.6 - 2.7 * p1);
+            using (var pen1 = new Pen(ringColor, w1)) {
+                g.DrawEllipse(pen1, cx - r1, cy - r1, r1 * 2f, r1 * 2f);
+            }
+            float dotR = (float)(5.0 - 3.0 * p1);
+            using (var dotBrush = new SolidBrush(ringColor)) {
+                g.FillEllipse(dotBrush, cx - dotR, cy - dotR, dotR * 2f, dotR * 2f);
+            }
+        }
+        if (cursorEffectKind == "double" && elapsed >= 95) {
+            double p2 = Math.Max(0.0, Math.Min(1.0, (elapsed - 95) / 360.0));
+            if (p2 < 1.0) {
+                float r2 = (float)(7.0 + 29.0 * p2);
+                float w2 = (float)(3.4 - 2.5 * p2);
+                using (var pen2 = new Pen(ringColor, w2)) {
+                    g.DrawEllipse(pen2, cx - r2, cy - r2, r2 * 2f, r2 * 2f);
+                }
+            }
+        }
+        if (!String.IsNullOrEmpty(cursorEffectLabel) && elapsed < 460) {
+            using (var font = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Bold))
+            using (var bgBrush = new SolidBrush(Color.FromArgb(15, 23, 42)))
+            using (var borderPen = new Pen(ringColor, 1.5f))
+            using (var textBrush = new SolidBrush(Color.White)) {
+                SizeF sz = g.MeasureString(cursorEffectLabel, font);
+                int lw = (int)Math.Ceiling(sz.Width) + 16;
+                int lh = Math.Max(24, (int)Math.Ceiling(sz.Height) + 8);
+                int lx = cx + 18;
+                int ly = cy + 18;
+                if (lx + lw > Width - 8) lx = Math.Max(8, cx - 18 - lw);
+                if (ly + lh > Height - 8) ly = Math.Max(8, cy - 18 - lh);
+                var pill = new Rectangle(lx, ly, lw, lh);
+                g.FillRectangle(bgBrush, pill);
+                DrawRoundedBorder(g, borderPen, pill, 6);
+                g.DrawString(cursorEffectLabel, font, textBrush, lx + 8, ly + (lh - sz.Height) / 2f);
+            }
+        }
     }
 
     static void DrawRoundedBorder(Graphics g,Pen pen,RectangleF rect,float radius) {
@@ -731,6 +965,30 @@ static class DesktopGuideOverlay {
                 if (msg.Length > 42) msg = msg.Substring(0, 42) + "…";
                 overlayForm.BeginInvoke(new Action(delegate() {
                     overlayForm.ShowBanner(msg, autoHideMs);
+                }));
+            }
+        } catch { }
+    }
+
+    /// <summary>线程安全地显示鼠标移动目标瞄准环（对截屏隐身）。</summary>
+    public static void ShowCursorTarget(Point screenPoint, string button, string label) {
+        try {
+            EnsureStarted();
+            if (overlayForm != null && overlayForm.IsHandleCreated && !overlayForm.IsDisposed) {
+                overlayForm.BeginInvoke(new Action(delegate() {
+                    overlayForm.ShowCursorTarget(screenPoint, button, label);
+                }));
+            }
+        } catch { }
+    }
+
+    /// <summary>线程安全地显示点击或滚动扩散水波纹（对截屏隐身）。</summary>
+    public static void ShowClickRipple(Point screenPoint, string button, string label) {
+        try {
+            EnsureStarted();
+            if (overlayForm != null && overlayForm.IsHandleCreated && !overlayForm.IsDisposed) {
+                overlayForm.BeginInvoke(new Action(delegate() {
+                    overlayForm.ShowClickRipple(screenPoint, button, label);
                 }));
             }
         } catch { }
@@ -1006,10 +1264,10 @@ static class DesktopCopilotEngine {
                 BackgroundUiaExecutor.MatchesLiveSnapshot(observed,"确定","Button",new System.Windows.Rect(300,300,80,30)))
                 throw new Exception("Changed UIA target was accepted");
 
-            // 3.1 慢控件树采集限时预算与提示追加校验
-            if (!SomCollector.HasCollectBudgetRemaining(100, 1800) ||
-                SomCollector.HasCollectBudgetRemaining(1800, 1800) ||
-                SomCollector.HasCollectBudgetRemaining(1950, 1800) ||
+            // 3.1 慢控件树采集限时预算、提示追加与自适应快路径缓存校验
+            if (!SomCollector.HasCollectBudgetRemaining(100, 1000) ||
+                SomCollector.HasCollectBudgetRemaining(1000, 1000) ||
+                SomCollector.HasCollectBudgetRemaining(1150, 1000) ||
                 !SomCollector.HasCollectBudgetRemaining(5000, 0)) {
                 throw new Exception("SoM collect budget check failed");
             }
@@ -1019,6 +1277,26 @@ static class DesktopCopilotEngine {
             string hinted = SomCollector.AppendBudgetHint("Button: 播放\n", true, 120);
             if (!hinted.Contains("Button: 播放") || !hinted.Contains("部分控件读取已达限时") || hinted.Length > 120) {
                 throw new Exception("Truncated controls hint formatting failed");
+            }
+            string cacheKey = "selftest-win-" + Guid.NewGuid().ToString("N");
+            if (SomCollector.ResolveCollectBudgetMs(cacheKey, 1000) != SomCollector.DefaultCollectBudgetMs) {
+                throw new Exception("Unknown window must use default collect budget");
+            }
+            if (!SomCollector.ShouldMarkSlowWindow(true, 0) || !SomCollector.ShouldMarkSlowWindow(true, 1) ||
+                SomCollector.ShouldMarkSlowWindow(true, 2) || SomCollector.ShouldMarkSlowWindow(false, 0)) {
+                throw new Exception("Slow window classification mismatch");
+            }
+            SomCollector.RecordCollectOutcome(cacheKey, true, 0, 1000);
+            if (SomCollector.ResolveCollectBudgetMs(cacheKey, 2000) != SomCollector.FastSlowTreeBudgetMs) {
+                throw new Exception("Cached slow window must use fast budget");
+            }
+            if (SomCollector.ResolveCollectBudgetMs(cacheKey, 61001) != SomCollector.DefaultCollectBudgetMs) {
+                throw new Exception("Expired slow window cache must revert to default budget");
+            }
+            SomCollector.RecordCollectOutcome(cacheKey, true, 0, 70000);
+            SomCollector.RecordCollectOutcome(cacheKey, false, 5, 70100);
+            if (SomCollector.ResolveCollectBudgetMs(cacheKey, 70200) != SomCollector.DefaultCollectBudgetMs) {
+                throw new Exception("Healthy window must clear slow cache entry");
             }
 
             // 4. 敏感控件判定
