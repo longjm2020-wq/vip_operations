@@ -205,6 +205,53 @@ describe("subscription-router 自由路由策略", () => {
     expect(searchPlan.every((item) => item.engine === "codex")).toBe(true);
   });
 
+  it("antigravityVision / antigravitySearch 开启时，Antigravity 同权参与识图与联网自由路由", () => {
+    const visionPlan = planSubscriptionRoute({
+      accounts: baseAccounts,
+      readyEngines: new Set(["codex", "antigravity"]),
+      quotasByProfile: {
+        "ag-full": [{ group: "Gemini Models", window: "每周", remaining: 100, reset: null }],
+        "cx-high": [{ group: "Codex", window: "每周", remaining: 80, reset: null }],
+      },
+      modelsByProfile: {
+        "ag-full": antigravityModels,
+        "cx-high": codexModels,
+      },
+      cooldownsByKey: {},
+      tier: "standard",
+      needsVision: true,
+      antigravityVision: true,
+      allowVisionTextFallback: true,
+      supportsModels: true,
+      limit: 6,
+    });
+    expect(visionPlan[0]?.profile).toBe("ag-full");
+    expect(visionPlan[0]?.engine).toBe("antigravity");
+    expect(visionPlan[0]?.stripImages).toBeUndefined();
+
+    const searchPlan = planSubscriptionRoute({
+      accounts: baseAccounts,
+      readyEngines: new Set(["codex", "antigravity"]),
+      quotasByProfile: {
+        "ag-full": [{ group: "Gemini Models", window: "每周", remaining: 99, reset: null }],
+        "cx-high": [{ group: "Codex", window: "每周", remaining: 70, reset: null }],
+      },
+      modelsByProfile: {
+        "ag-full": antigravityModels,
+        "cx-high": codexModels,
+      },
+      cooldownsByKey: {},
+      tier: "simple",
+      needsSearch: true,
+      antigravitySearch: true,
+      supportsModels: true,
+      limit: 6,
+    });
+    expect(searchPlan[0]?.profile).toBe("ag-full");
+    expect(searchPlan[0]?.engine).toBe("antigravity");
+    expect(searchPlan.some((item) => item.engine === "codex")).toBe(true);
+  });
+
   it("跳过 120s 失败冷却期内的账号或模型组并顺位切下一个健康账号", () => {
     const now = 1_700_000_000_000;
     const plan = planSubscriptionRoute({

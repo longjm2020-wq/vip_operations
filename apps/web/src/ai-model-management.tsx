@@ -757,7 +757,14 @@ export function AiModelManagementPage({
 
   return (
     <div className="ai-management">
-      <SubscriptionEngines key={user.id} owner={String(user.id)} settings open={enginesOpen} close={()=>setEnginesOpen(false)} />
+      <SubscriptionEngines
+        key={user.id}
+        owner={String(user.id)}
+        settings
+        isSuperAdmin={Boolean(user.roleCodes?.includes("SUPER_ADMIN"))}
+        open={enginesOpen}
+        close={() => setEnginesOpen(false)}
+      />
       <Header
         title="AI 模型管理"
         subtitle="功能模型配置、算力渠道与用量"

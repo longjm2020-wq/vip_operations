@@ -38,10 +38,22 @@ export {
   resolveAssistantModelPickerState,
 } from "../../../packages/contracts/src/assistant-model-picker";
 
+export type DelegatedSubscriptionEntry = {
+  grantedCount: number;
+  onlineCount: number;
+  online: boolean;
+  engines: ("codex" | "antigravity")[];
+  capabilities?: {
+    antigravityVision?: boolean;
+    antigravitySearch?: boolean;
+  };
+};
+
 export type AssistantEnginesEntry = {
   available: boolean;
   mode?: "auto" | "pinned" | "off";
   readyCount?: number;
+  delegated?: DelegatedSubscriptionEntry;
   accounts?: {
     profile: string;
     engine: "codex" | "antigravity";
@@ -292,6 +304,11 @@ export function AssistantModelPicker({
   const activeAccount = engines?.activeAccount;
   const isAutoSubscriptionMode =
     engines?.mode === "auto" && (engines.readyCount ?? 0) > 0;
+  const hasDelegatedSubscription =
+    !activeAccount &&
+    !isAutoSubscriptionMode &&
+    Boolean(engines?.delegated && engines.delegated.grantedCount > 0);
+  const delegatedOnline = Boolean(engines?.delegated?.online);
   const engineName = activeAccount
     ? activeAccount.engine === "codex"
       ? "Codex"
@@ -304,11 +321,11 @@ export function AssistantModelPicker({
         : engines?.state || "智能路由"
       : "";
   const usingSubscriptionPriority =
-    (Boolean(activeAccount) || isAutoSubscriptionMode) &&
+    (Boolean(activeAccount) || isAutoSubscriptionMode || hasDelegatedSubscription) &&
     isAutoRouting &&
     showModels;
   const isSubscriptionPill =
-    (Boolean(activeAccount) || isAutoSubscriptionMode) &&
+    (Boolean(activeAccount) || isAutoSubscriptionMode || hasDelegatedSubscription) &&
     (usingSubscriptionPriority || !showModels);
 
   const pref: SubscriptionAccountPref = engines?.pref ?? {
@@ -366,11 +383,19 @@ export function AssistantModelPicker({
   const triggerLabel = isSubscriptionPill
     ? isAutoSubscriptionMode
       ? "订阅路由 · 智能"
-      : `${pillModelName} ${sliderState.label}`
+      : hasDelegatedSubscription
+        ? delegatedOnline
+          ? "授权订阅 · 在线"
+          : "授权订阅 · 离线"
+        : `${pillModelName} ${sliderState.label}`
     : !showModels
       ? "多引擎"
       : title;
-  const triggerTitle = !showModels
+  const triggerTitle = hasDelegatedSubscription
+    ? delegatedOnline
+      ? "当前由管理员授权订阅通道提供服务，无需本机登录"
+      : "管理员授权的订阅通道当前离线，请等待管理员桌面端上线或联系管理员"
+    : !showModels
     ? isAutoSubscriptionMode
       ? `智能自由路由已开启 · ${engines?.readyCount ?? 0} 个就绪账号按难度与额度自动切换`
       : activeAccount
@@ -439,6 +464,75 @@ export function AssistantModelPicker({
   };
 
   if (!showModels && !engines?.available) return null;
+
+  // 被授权订阅通道态：普通用户脱敏显示在线/离线，绝不暴露超管账号信息
+  if (isSubscriptionPill && hasDelegatedSubscription && engines) {
+    const delegatedContent = (
+      <div className="amp-quick-card">
+        <div className="amp-models-view">
+          <div className="amp-models-head">
+            <ThunderboltOutlined />
+            <b>授权订阅通道</b>
+          </div>
+          <div className="amp-models-note">
+            当前由管理员授权订阅通道提供服务，无需本机登录。
+            {delegatedOnline
+              ? "（状态：在线可用）"
+              : "（状态：当前离线，请等待管理员桌面端上线或联系管理员）"}
+          </div>
+          {engines.available && (
+            <>
+              <div className="amp-models-divider" />
+              <div className="amp-models-actions">
+                <button
+                  type="button"
+                  className="amp-foot-link"
+                  onClick={() => {
+                    setPopoverOpen(false);
+                    engines.onOpen();
+                  }}
+                >
+                  <ApiOutlined />
+                  <span>管理本机订阅账号</span>
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+    );
+    return (
+      <Popover
+        trigger="click"
+        placement="topRight"
+        arrow={false}
+        open={popoverOpen}
+        onOpenChange={handlePopoverOpenChange}
+        classNames={{ root: "assistant-model-dropdown amp-quick-popover" }}
+        content={delegatedContent}
+      >
+        <Button
+          type="text"
+          size="small"
+          className="assistant-model-picker is-subscription-pill"
+          aria-label={triggerLabel}
+          title={triggerTitle}
+          disabled={disabled}
+          onMouseDown={(event) => event.preventDefault()}
+        >
+          <span
+            className={"amp-status-dot" + (delegatedOnline ? "" : " is-warn")}
+            style={delegatedOnline ? { background: "#52c41a" } : undefined}
+            aria-hidden="true"
+          />
+          <span className="amp-trigger-model">授权订阅</span>
+          <span className="amp-trigger-effort">
+            {delegatedOnline ? "在线" : "离线"}
+          </span>
+        </Button>
+      </Popover>
+    );
+  }
 
   // 智能自由路由激活态：显示「订阅路由 · 智能」胶囊与多账号快捷浮层
   if (isSubscriptionPill && isAutoSubscriptionMode && engines) {

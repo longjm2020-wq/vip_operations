@@ -363,8 +363,8 @@ static partial class SubscriptionEngines {
                 }catch{throw Error("未能读取可用模型，请稍后刷新或检测登录。");}
                 finally{lock(Sync)modelReads.Remove(home);}
             }
-                if(chat&&engine!=Codex&&(S(d,"search")=="live"||S(d,"images")!=""||S(d,"format")=="image"))
-                    throw Error("此引擎未接入该项能力。");
+                if(chat&&engine!=Codex&&S(d,"format")=="image")
+                    throw Error("此引擎未接入图片生成能力。");
                 if(action=="engine-login"||action=="engine-logout"||action=="engine-remove")Release(home);
                 if(action=="engine-rename"){File.WriteAllText(Path.Combine(home,"label"),S(d,"label").Trim());return new{ok=true};}
                 if(action=="engine-remove"){
@@ -386,6 +386,7 @@ static partial class SubscriptionEngines {
                                 {"input",reply.input},{"output",reply.output},{"total",reply.total},{"cached",reply.cached}
                             };
                             if(usedModel!="")payload["model"]=usedModel;
+                            if(agent!="")payload["jobId"]=agent;
                             var body=Json().Serialize(payload);
                             post.Content=new StringContent(body,Utf8,"application/json");
                             using(var result=await transport.SendAsync(post))recorded=result.IsSuccessStatusCode;
@@ -754,7 +755,8 @@ static partial class SubscriptionEngines {
                     throw Error("引擎校验失败，请修复后重试。");
                 }
                 string status=Path.Combine(home,"status"), unused;
-                if(action=="engine-chat"&&agent==""&&File.Exists(Path.Combine(home,"bound"))){
+                bool isGoogleVision=engine==Google&&S(request,"images")!="";
+                if(action=="engine-chat"&&agent==""&&!isGoogleVision&&File.Exists(Path.Combine(home,"bound"))){
                     var warm=Take(home,S(request,"previous"));
                     if(warm!=null&&!warm.Matches(request)){warm.Dispose();warm=null;}
                     if(warm!=null){
@@ -786,17 +788,20 @@ static partial class SubscriptionEngines {
                 }
                 if(!signed)throw Error("当前账号需要重新登录。");
                 progress("starting","");
-                var info=ChatInfo(engine,home,request);
-                if(agent!=""){
+                string visionDir="";
+                string[] visionFiles=new string[0];
+                var info=ChatInfo(engine,home,request,out visionDir,out visionFiles);
+                if(agent!=""&&visionDir==""){
                     info.WorkingDirectory=Path.Combine(home,"chat",agent);
                     Directory.CreateDirectory(info.WorkingDirectory);
                 }
                 try{
                     ct.ThrowIfCancellationRequested();
-                    Exchange(new LiveSession(engine,info,request),r,home,request,progress,ct);
+                    Exchange(new LiveSession(engine,info,request,visionFiles),r,home,request,progress,ct);
                 }finally{
-                    // Remove only the empty directory created for this work order.
-                    if(agent!="")try{Directory.Delete(info.WorkingDirectory,false);}catch{}
+                    // Remove only the empty directory created for this work order, or the isolated vision dir.
+                    if(visionDir!="")try{Directory.Delete(visionDir,true);}catch{}
+                    else if(agent!="")try{Directory.Delete(info.WorkingDirectory,false);}catch{}
                 }
                 WriteShared(status,r.ok?"对话已验证":"上次对话失败");
             }catch(InvalidOperationException e){r.ok=false;r.text=e.Message;}
@@ -867,6 +872,54 @@ static partial class SubscriptionEngines {
             }
             var agy=ChatInfo(Google,b,advanced);
             if(!agy.Arguments.Contains("--effort high --json-schema")||!File.Exists(Path.Combine(b,"response-schema.json")))return 1;
+            // 验证 Antigravity 联网权限隔离（allow read_url, deny command/read_file/write_file/mcp）
+            var agySearchReq=new Dictionary<string,object>(advanced);
+            agySearchReq["search"]="live"; agySearchReq["images"]=""; agySearchReq["format"]="text";
+            string searchVisionDir; string[] searchVisionFiles;
+            var agySearchInfo=ChatInfo(Google,b,agySearchReq,out searchVisionDir,out searchVisionFiles);
+            string searchSettingsPath=Path.Combine(b,"permissions-search.json");
+            if(searchVisionDir!=""||searchVisionFiles.Length!=0||!agySearchInfo.Arguments.Contains("--mode auto")||!agySearchInfo.Arguments.Contains("permissions-search.json")||!File.Exists(searchSettingsPath))return 1;
+            string searchSettingsJson=File.ReadAllText(searchSettingsPath);
+            if(!searchSettingsJson.Contains("\"read_url(*)\"")||!searchSettingsJson.Contains("\"read_file(*)\"")||!searchSettingsJson.Contains("\"command(*)\""))return 1;
+            var searchSettingsObj=D(Json().DeserializeObject(searchSettingsJson));
+            var searchPerms=Sub(searchSettingsObj,"permissions");
+            if(!((object[])searchPerms["allow"]).Contains("read_url(*)")||!((object[])searchPerms["deny"]).Contains("read_file(*)")||!((object[])searchPerms["deny"]).Contains("command(*)"))return 1;
+            // 验证 Antigravity 带图识图隔离目录与权限（allow read_file(visionDir), 绝不 deny read_file(*)）
+            byte[] tinyJpeg=new byte[]{0xFF,0xD8,0xFF,0xE0,0x00,0x10,0x4A,0x46,0x49,0x46,0x00,0x01,0xFF,0xD9};
+            string tinyJpegB64=Convert.ToBase64String(tinyJpeg);
+            var agyVisionReq=new Dictionary<string,object>(advanced);
+            agyVisionReq["search"]="live"; agyVisionReq["images"]=tinyJpegB64; agyVisionReq["format"]="text";
+            ShellPolicy.Message(origin,origin,Json().Serialize(agyVisionReq));
+            string vDir=""; string[] vFiles=new string[0];
+            try{
+                var agyVisionInfo=ChatInfo(Google,b,agyVisionReq,out vDir,out vFiles);
+                if(vDir==""||!Directory.Exists(vDir)||vFiles.Length!=1||!File.Exists(Path.Combine(vDir,vFiles[0])))return 1;
+                if(agyVisionInfo.WorkingDirectory!=vDir||!agyVisionInfo.Arguments.Contains("--mode auto"))return 1;
+                string vSettingsPath=Path.Combine(vDir,"settings.json");
+                if(!File.Exists(vSettingsPath)||!agyVisionInfo.Arguments.Contains(vSettingsPath))return 1;
+                var vSettingsObj=D(Json().DeserializeObject(File.ReadAllText(vSettingsPath)));
+                if(!Equals(vSettingsObj["allowNonWorkspaceAccess"],false))return 1;
+                var vPerms=Sub(vSettingsObj,"permissions");
+                var vAllow=(object[])vPerms["allow"];
+                var vDeny=(object[])vPerms["deny"];
+                string expectedAllow="read_file("+vDir.Replace('\\','/')+")";
+                if(!vAllow.Contains(expectedAllow)||!vAllow.Contains("read_url(*)"))return 1;
+                if(vDeny.Contains("read_file(*)")||!vDeny.Contains("command(*)")||!vDeny.Contains("write_file(*)")||!vDeny.Contains("mcp(*)"))return 1;
+            }finally{
+                if(vDir!=""&&Directory.Exists(vDir))Directory.Delete(vDir,true);
+            }
+            // 验证 Antigravity 带图不联网时 read_url(*) 被 deny
+            var agyVisionNoSearchReq=new Dictionary<string,object>(advanced);
+            agyVisionNoSearchReq["search"]="off"; agyVisionNoSearchReq["images"]=tinyJpegB64; agyVisionNoSearchReq["format"]="text";
+            string vDir2=""; string[] vFiles2=new string[0];
+            try{
+                ChatInfo(Google,b,agyVisionNoSearchReq,out vDir2,out vFiles2);
+                var vSettingsObj2=D(Json().DeserializeObject(File.ReadAllText(Path.Combine(vDir2,"settings.json"))));
+                var vPerms2=Sub(vSettingsObj2,"permissions");
+                if(!((object[])vPerms2["deny"]).Contains("read_url(*)")||((object[])vPerms2["deny"]).Contains("read_file(*)"))return 1;
+            }finally{
+                if(vDir2!=""&&Directory.Exists(vDir2))Directory.Delete(vDir2,true);
+            }
             foreach(var k in new[]{"format","effort","images","search"}){
                 var bad=new Dictionary<string,object>(advanced);bad[k]="--arbitrary";
                 try{ShellPolicy.Message(origin,origin,Json().Serialize(bad));return 1;}catch{}

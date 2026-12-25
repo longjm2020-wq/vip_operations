@@ -4,6 +4,8 @@ import {
   type SubscriptionAttemptResult,
   type SubscriptionTaskTier,
 } from "./subscription-inference.js";
+import { readUserDelegatedSubscriptionStatus } from "./subscription-grants.js";
+import { getCurrentAiUser } from "./ai-user-context.js";
 import { subscriptionFeatures, type AiFeatureId } from "../../../packages/contracts/src/ai-management.js";
 import { db, rows, type Row } from "../../../packages/database/src/index.js";
 import { agentAiChatError } from "./agentai-chat-error.js";
@@ -228,6 +230,22 @@ export async function checkFeatureChatReady(
     };
   }
   const usesSubscription = subscriptionFeatures.includes(feature);
+  if (usesSubscription) {
+    const uid = getCurrentAiUser()?.userId;
+    if (uid) {
+      const delegated = await readUserDelegatedSubscriptionStatus(uid).catch(
+        () => undefined,
+      );
+      if (delegated && delegated.grantedCount > 0 && !delegated.online) {
+        return {
+          ready: false,
+          mode: "subscription",
+          message:
+            "管理员授权的订阅通道当前离线（未自动切换至 AiHubMix），请等待管理员桌面端上线或联系管理员",
+        };
+      }
+    }
+  }
   return {
     ready: false,
     mode: usesSubscription ? "subscription" : "unavailable",

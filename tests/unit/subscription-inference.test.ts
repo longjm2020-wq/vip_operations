@@ -7,6 +7,7 @@ import {
   exchange,
   trySubscription,
 } from "../../apps/api/src/subscription-inference.js";
+import { desktopUsageSchema } from "../../apps/api/src/ai-metering.js";
 import { runWithAiUser } from "../../apps/api/src/ai-user-context.js";
 import { randomUUID } from "node:crypto";
 import { subscriptionFeatures } from "../../packages/contracts/src/ai-management.js";
@@ -202,5 +203,86 @@ describe("小序订阅优先", () => {
         trySubscription("assistant_chat", body, AbortSignal.abort()),
       ),
     ).toBeUndefined();
+  });
+
+  it("校验 start/poll 携带 readyProfiles 与 capabilities，以及 desktopUsageSchema 可选 jobId", () => {
+    const profileId = randomUUID();
+    const clientId = randomUUID();
+    expect(
+      exchangeSchema.safeParse({
+        op: "start",
+        owner: "1",
+        client: clientId,
+        engine: "codex",
+        agentSlots: 4,
+        readyProfiles: [profileId],
+        capabilities: { antigravityVision: true, antigravitySearch: true },
+      }).success,
+    ).toBe(true);
+    expect(
+      exchangeSchema.safeParse({
+        op: "poll",
+        owner: "1",
+        client: clientId,
+        readyProfiles: [profileId],
+        capabilities: { antigravityVision: true, antigravitySearch: false },
+      }).success,
+    ).toBe(true);
+    expect(
+      exchangeSchema.safeParse({
+        op: "poll",
+        owner: "1",
+        client: clientId,
+        readyProfiles: ["not-a-uuid"],
+      }).success,
+    ).toBe(false);
+    expect(
+      exchangeSchema.safeParse({
+        op: "poll",
+        owner: "1",
+        client: clientId,
+        capabilities: { arbitraryFlag: true },
+      }).success,
+    ).toBe(false);
+
+    const runId = randomUUID();
+    const jobId = randomUUID();
+    expect(
+      desktopUsageSchema.safeParse({
+        run: runId,
+        engine: "antigravity",
+        jobId,
+        success: true,
+        input: 100,
+        output: 50,
+        total: 150,
+        cached: null,
+      }).success,
+    ).toBe(true);
+    expect(
+      desktopUsageSchema.safeParse({
+        run: runId,
+        engine: "antigravity",
+        jobId: "bad-id",
+        success: true,
+        input: null,
+        output: null,
+        total: null,
+        cached: null,
+      }).success,
+    ).toBe(false);
+    // 严禁客户端伪造 userId
+    expect(
+      desktopUsageSchema.safeParse({
+        run: runId,
+        engine: "codex",
+        userId: "99",
+        success: true,
+        input: 10,
+        output: 5,
+        total: 15,
+        cached: 0,
+      }).success,
+    ).toBe(false);
   });
 });

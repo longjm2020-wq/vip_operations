@@ -96,6 +96,10 @@ export interface PlanSubscriptionRouteInput {
   taskEffort?: string;
   needsVision?: boolean;
   needsSearch?: boolean;
+  /** 桌面端 v1.22.0+ 支持 Antigravity 通过单次隔离目录 read_file 安全识图。 */
+  antigravityVision?: boolean;
+  /** 桌面端 v1.22.0+ 支持 Antigravity 原生 search_web 联网检索。 */
+  antigravitySearch?: boolean;
   /** 是否允许在带图（且非联网）任务中，于 Codex 全部耗尽或冷却时降级剥离图片转交 Antigravity。 */
   allowVisionTextFallback?: boolean;
   supportsModels?: boolean;
@@ -334,11 +338,13 @@ export function planSubscriptionRoute(
 ): SubscriptionRoutePlanItem[] {
   const now = input.now ?? Date.now();
   const limit = input.limit ?? 3;
+  const visionNeedsCodex = Boolean(input.needsVision && !input.antigravityVision);
+  const searchNeedsCodex = Boolean(input.needsSearch && !input.antigravitySearch);
   const allowVisionTextFallback = Boolean(
-    input.allowVisionTextFallback && input.needsVision && !input.needsSearch,
+    input.allowVisionTextFallback && visionNeedsCodex && !input.needsSearch,
   );
   const requiresCodex = Boolean(
-    input.needsSearch || (input.needsVision && !allowVisionTextFallback),
+    searchNeedsCodex || (visionNeedsCodex && !allowVisionTextFallback),
   );
 
   const candidates: Array<SubscriptionRoutePlanItem & { healthy: boolean }> =

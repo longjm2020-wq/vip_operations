@@ -51,6 +51,7 @@ static partial class SubscriptionEngines {
                 return;
             }
             if(!request.ContainsKey("previous")||request.ContainsKey("agentJob"))return;
+            if(!session.IsCodex&&S(request,"images")!="")return;
             lock(Sync){
                 ct.ThrowIfCancellationRequested();
                 session.LastRequest=S(request,"id");
@@ -76,6 +77,13 @@ static partial class SubscriptionEngines {
         try{Convert.FromBase64String(value);return true;}catch(FormatException){return false;}
     }
     static ProcessStartInfo ChatInfo(string engine,string home,Dictionary<string,object> request){
+        string unusedDir;
+        string[] unusedFiles;
+        return ChatInfo(engine,home,request,out unusedDir,out unusedFiles);
+    }
+    static ProcessStartInfo ChatInfo(string engine,string home,Dictionary<string,object> request,out string visionDir,out string[] visionFiles){
+        visionDir="";
+        visionFiles=new string[0];
         var info=StartInfo(engine,home,"chat");
         string format=S(request,"format"),effort=S(request,"effort"),model=S(request,"model");
         if(engine==Codex){
@@ -88,11 +96,54 @@ static partial class SubscriptionEngines {
                 File.WriteAllText(schema,Json().Serialize(OutputSchema),Utf8);
                 info.Arguments+=" --json-schema \""+schema+"\"";
             }
+            bool liveSearch=S(request,"search")=="live";
+            string rawImages=S(request,"images");
+            bool hasImages=rawImages!="";
+            string defaultSettings=Path.Combine(home,"permissions.json");
+            if(hasImages){
+                visionDir=Path.Combine(home,"chat","vision-"+Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(visionDir);
+                var parts=rawImages.Split('|');
+                var saved=new List<string>();
+                for(int i=0;i<parts.Length;i++){
+                    string name="image_"+(i+1)+".jpg";
+                    File.WriteAllBytes(Path.Combine(visionDir,name),Convert.FromBase64String(parts[i]));
+                    saved.Add(name);
+                }
+                visionFiles=saved.ToArray();
+                info.WorkingDirectory=visionDir;
+                var allowList=new List<string>{"read_file("+visionDir.Replace('\\','/')+")"};
+                var denyList=new List<string>{"command(*)","write_file(*)","mcp(*)","execute_url(*)","download_url(*)"};
+                if(liveSearch)allowList.Add("read_url(*)");
+                else denyList.Add("read_url(*)");
+                // Antigravity 权限优先级为 Deny > Ask > Allow，带图时严禁把 read_file(*) 放入 deny。
+                string visionSettings=Path.Combine(visionDir,"settings.json");
+                File.WriteAllText(visionSettings,Json().Serialize(new{
+                    allowNonWorkspaceAccess=false,
+                    toolPermission="request-review",
+                    permissions=new{allow=allowList.ToArray(),deny=denyList.ToArray()}
+                }),Utf8);
+                info.Arguments=info.Arguments.Replace("--settings \""+defaultSettings+"\"","--settings \""+visionSettings+"\"");
+                info.Arguments=info.Arguments.Replace("--mode plan","--mode auto");
+            }else if(liveSearch){
+                string searchSettings=Path.Combine(home,"permissions-search.json");
+                WriteShared(searchSettings,Json().Serialize(new{
+                    allowNonWorkspaceAccess=false,
+                    toolPermission="request-review",
+                    permissions=new{
+                        allow=new[]{"read_url(*)"},
+                        deny=new[]{"command(*)","read_file(*)","write_file(*)","mcp(*)","execute_url(*)","download_url(*)"}
+                    }
+                }),Utf8);
+                info.Arguments=info.Arguments.Replace("--settings \""+defaultSettings+"\"","--settings \""+searchSettings+"\"");
+                info.Arguments=info.Arguments.Replace("--mode plan","--mode auto");
+            }
         }
         return info;
     }
     sealed class LiveSession:IDisposable {
         string effort="",format="",search="",model="";
+        readonly string[] visionFiles;
         public bool Matches(Dictionary<string,object> d){
             return effort==S(d,"effort")&&format==S(d,"format")&&search==S(d,"search")&&model==S(d,"model");
         }
@@ -101,6 +152,7 @@ static partial class SubscriptionEngines {
         readonly TextReader reader;
         readonly Stream writer;
         readonly bool codex;
+        public bool IsCodex {get{return codex;}}
         readonly Stopwatch clock=Stopwatch.StartNew();
         readonly JavaScriptSerializer serializer=Json();
         string thread="";
@@ -110,9 +162,10 @@ static partial class SubscriptionEngines {
         public bool Available {get{return IdleMs<600000&&(process==null||!process.HasExited);}}
         public void RestartIdleClock(){clock.Restart();}
 
-        public LiveSession(string engine,ProcessStartInfo info):this(engine,info,D(null)){}
-        public LiveSession(string engine,ProcessStartInfo info,Dictionary<string,object> settings){
+        public LiveSession(string engine,ProcessStartInfo info):this(engine,info,D(null),null){}
+        public LiveSession(string engine,ProcessStartInfo info,Dictionary<string,object> settings,string[] images=null){
             effort=S(settings,"effort");format=S(settings,"format");search=S(settings,"search");model=S(settings,"model");
+            visionFiles=images??new string[0];
             serializer.MaxJsonLength=24000000;
             codex=engine==Codex;
             process=new Process{StartInfo=info};
@@ -126,7 +179,7 @@ static partial class SubscriptionEngines {
         }
         // Self-tests supply deterministic protocol transcripts, never executable paths.
         public LiveSession(bool isCodex,TextReader input,Stream output,string testFormat="",string testModel="",string testEffort=""){
-            format=testFormat;model=testModel;effort=testEffort;codex=isCodex;reader=input;writer=output;
+            format=testFormat;model=testModel;effort=testEffort;codex=isCodex;reader=input;writer=output;visionFiles=new string[0];
         }
         public void Abort(){try{if(process!=null&&!process.HasExited)process.Kill();}catch{}}
         public void Dispose(){Abort();if(process!=null)process.Dispose();}
@@ -220,7 +273,12 @@ static partial class SubscriptionEngines {
                 turn=S(Sub(Response(rpcId,ct),"turn"),"id");
                 if(turn=="")throw new InvalidDataException();
             }else{
-                Write(new{@event="user",message=new{content=prompt}});
+                string agyPrompt=prompt;
+                if(visionFiles!=null&&visionFiles.Length>0)
+                    agyPrompt+="\n本轮附带图片已保存在当前工作目录（"+String.Join("、",visionFiles)+"）。请先调用 read_file 工具逐张查看这些图片，再结合图片画面内容严格按要求回答。严禁读取工作目录之外的任何文件。";
+                if(search=="live")
+                    agyPrompt+="\n如需核实最新公开信息，请先调用 search_web 检索公开网页并在回答中附真实 HTTPS 来源链接。";
+                Write(new{@event="user",message=new{content=agyPrompt}});
                 r.started=true;
             }
             progress(r.reused?"resumed":"thinking","");
@@ -254,6 +312,10 @@ static partial class SubscriptionEngines {
                     if(ev=="step_update"){
                         var step=Sub(msg,"step_update");
                         if(S(step,"step_type")=="agent_response")display.Add(S(step,"step_index"),S(step,"text_delta"));
+                        if(S(step,"step_type")=="tool"){
+                            string toolName=S(step,"tool_name");
+                            if(toolName=="search_web"||toolName=="read_url")r.searched=true;
+                        }
                     }
                     if(ev=="result"){
                         var done=Sub(msg,"result");
@@ -325,6 +387,15 @@ static partial class SubscriptionEngines {
             var reply=new Result();
             session.Ask("test","",reply,(p,t)=>{},CancellationToken.None);
             if(!reply.ok||reply.text!=Json().Serialize(structured))return false;
+        }
+        var agySearchScript=new StringBuilder();
+        agySearchScript.AppendLine(Json().Serialize(new{@event="step_update",step_update=new{step_index=1,step_type="tool",tool_name="search_web"}}));
+        agySearchScript.AppendLine(Json().Serialize(new{@event="result",result=new{status="SUCCESS",response="ok"}}));
+        using(var searchOutput=new MemoryStream()){
+            var session=new LiveSession(false,new StringReader(agySearchScript.ToString()),searchOutput,"text");
+            var reply=new Result();
+            session.Ask("search test","",reply,(p,t)=>{},CancellationToken.None);
+            if(!reply.ok||!reply.searched)return false;
         }
         var codexModelScript=new StringBuilder();
         codexModelScript.AppendLine(Json().Serialize(new{id=1,result=new{ok=true}}));

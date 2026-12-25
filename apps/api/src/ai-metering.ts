@@ -576,6 +576,7 @@ export const desktopUsageSchema = z.object({
   run: z.string().uuid(),
   engine: z.enum(["codex", "antigravity"]),
   model: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,79}$/).optional(),
+  jobId: z.string().uuid().optional(),
   success: z.boolean(),
   input: desktopTokens,
   output: desktopTokens,
@@ -586,10 +587,25 @@ export async function recordDesktopUsage(
   owner: string,
   usage: z.infer<typeof desktopUsageSchema>,
 ) {
+  // 委派任务仅通过服务端受信任的 (owner_id, job_id) 反查真实调用者，绝不采信客户端传入的 userId。
+  let billedUserId = owner;
+  if (usage.jobId) {
+    const jobRow = await one(
+      db,
+      `SELECT caller_user_id::text AS caller_user_id
+       FROM public.subscription_agent_jobs
+       WHERE owner_id = $1::bigint AND job_id = $2::uuid`,
+      owner,
+      usage.jobId,
+    ).catch(() => undefined);
+    if (jobRow?.caller_user_id) {
+      billedUserId = String(jobRow.caller_user_id);
+    }
+  }
   await db.$executeRawUnsafe(
     "INSERT INTO public.ai_model_usage(id,feature_id,source,model,user_id,provider_request_id,status,input_tokens,output_tokens,total_tokens,cached_tokens,error_code,completed_at) VALUES($1::uuid,'assistant_subscription',$2,$3,$4::bigint,$5,$6,$7,$8,$9,$10,$11,now()) ON CONFLICT DO NOTHING",
     randomUUID(), "desktop." + usage.engine, usage.engine + " · " + (usage.model || "官方默认"),
-    owner, owner + "/" + usage.run, usage.success ? "success" : "failed",
+    billedUserId, billedUserId + "/" + usage.run, usage.success ? "success" : "failed",
     usage.input, usage.output, usage.total, usage.cached,
     usage.success ? null : "DESKTOP_INCOMPLETE",
   );

@@ -212,6 +212,7 @@ type InferenceTask = {
   id: string;
   agent?: EmployeeAgentStatus;
   parallel?: boolean;
+  delegated?: { allowedProfiles: string[] };
   prompt: string;
   material: string;
   effort: string;
@@ -586,9 +587,14 @@ export function useSubscriptionPriority(owner: string) {
         usedEngine: Engine = primaryEngineForLease(),
         usedModel = "",
         lastModelLabel = "";
-      const streamToMainChat = !task.agent && !task.parallel && task.feature === "assistant_chat";
-      const isQueuedJob = Boolean(task.agent || task.parallel);
       const supportsModels = !!window.xutiDesktop?.subscriptionModels;
+      const antigravityVision = !!window.xutiDesktop?.antigravityVision;
+      const antigravitySearch = !!window.xutiDesktop?.antigravitySearch;
+      const delegatedProfiles = task.delegated?.allowedProfiles;
+      const isDelegated = Boolean(delegatedProfiles && delegatedProfiles.length > 0);
+      const streamToMainChat =
+        !isDelegated && !task.agent && !task.parallel && task.feature === "assistant_chat";
+      const isQueuedJob = Boolean(isDelegated || task.agent || task.parallel);
       const needsVision = Boolean(task.images && task.images.length > 0);
       const needsSearch = task.search === "live";
       const tier: SubscriptionTaskTier = task.tier || "standard";
@@ -621,10 +627,37 @@ export function useSubscriptionPriority(owner: string) {
         stripImages?: boolean;
       };
       let plan: AttemptStep[] = [];
-      if (
+      const pinnedBlockedByVision = needsVision && !antigravityVision && account?.engine !== "codex";
+      const pinnedBlockedBySearch = needsSearch && !antigravitySearch && account?.engine !== "codex";
+      if (isDelegated && delegatedProfiles) {
+        // 委派任务严格仅允许在服务端下发的授权白名单 profile 中路由，不受超管本人锁定账号影响。
+        const allowedSet = new Set(delegatedProfiles);
+        plan = planSubscriptionRoute({
+          accounts: (snap?.accounts ?? [])
+            .filter((a) => allowedSet.has(a.profile))
+            .map((a) =>
+              a.agentBusy || (isQueuedJob && parallel) ? { ...a, busy: false } : a,
+            ),
+          readyEngines: readySet,
+          quotasByProfile: buildQuotasMap(),
+          modelsByProfile: buildModelsMap(),
+          cooldownsByKey: buildCooldownsMap(),
+          tier,
+          taskEffort: task.effort,
+          needsVision,
+          needsSearch,
+          antigravityVision,
+          antigravitySearch,
+          allowVisionTextFallback:
+            needsVision && !needsSearch && task.feature !== "product_titles",
+          supportsModels,
+          limit: 12,
+        });
+      } else if (
         mode === "pinned" &&
         account &&
-        !((needsVision || needsSearch) && account.engine !== "codex")
+        !pinnedBlockedByVision &&
+        !pinnedBlockedBySearch
       ) {
         const resolved = resolveSubscriptionChatParams({
           engine: account.engine,
@@ -646,7 +679,7 @@ export function useSubscriptionPriority(owner: string) {
           },
         ];
       } else {
-        // 智能自由路由模式（带图非联网任务在 Codex 全部耗尽或冷却时允许降级纯文本至 Antigravity）
+        // 智能自由路由模式（v1.22.0 起 Codex 与 Antigravity 均支持识图与联网；旧版桌面端平滑降级）
         plan = planSubscriptionRoute({
           accounts: (snap?.accounts ?? []).map((a) =>
             a.agentBusy || (isQueuedJob && parallel) ? { ...a, busy: false } : a,
@@ -659,6 +692,8 @@ export function useSubscriptionPriority(owner: string) {
           taskEffort: task.effort,
           needsVision,
           needsSearch,
+          antigravityVision,
+          antigravitySearch,
           allowVisionTextFallback:
             needsVision && !needsSearch && task.feature !== "product_titles",
           supportsModels,
@@ -806,12 +841,14 @@ export function useSubscriptionPriority(owner: string) {
           ) {
             answer = result.text;
             lastModelLabel = step.modelLabel;
-            setLastRouted({
-              accountLabel: step.accountLabel,
-              engine: step.engine,
-              modelLabel: step.modelLabel,
-              tier,
-            });
+            if (!isDelegated) {
+              setLastRouted({
+                accountLabel: step.accountLabel,
+                engine: step.engine,
+                modelLabel: step.modelLabel,
+                tier,
+              });
+            }
             void fetchAccountQuota(owner, step.profile, true);
             break;
           }
@@ -902,16 +939,35 @@ export function useSubscriptionPriority(owner: string) {
         if (!closed) setState("回传失败");
       }
     };
+    const buildReadyProfilesPayload = () => {
+      const snap = snapshotRef.current;
+      const readySet = new Set<Engine>(
+        (snap?.runtimes ?? [])
+          .filter((r) => r.state === "就绪")
+          .map((r) => r.engine),
+      );
+      return (snap?.accounts ?? [])
+        .filter((a) => a.status && a.status !== "已退出" && readySet.has(a.engine))
+        .map((a) => a.profile);
+    };
+    const buildCapabilitiesPayload = () => ({
+      antigravityVision: Boolean(window.xutiDesktop?.antigravityVision),
+      antigravitySearch: Boolean(window.xutiDesktop?.antigravitySearch),
+    });
     let polling = false;
     const tick = async () => {
       if (closed || polling) return;
       polling = true;
       try {
+        const readyProfiles = buildReadyProfilesPayload();
+        const capabilities = buildCapabilitiesPayload();
         const data = started
-          ? await post("poll")
+          ? await post("poll", { readyProfiles, capabilities })
           : await post("start", {
               engine: primaryEngineForLease(),
               agentSlots,
+              readyProfiles,
+              capabilities,
             });
         if (closed) {
           void post("stop").catch(() => {});
@@ -932,7 +988,7 @@ export function useSubscriptionPriority(owner: string) {
         if (newlyOnline) emitSubscriptionOnline(owner);
         for (const [id, entry] of running) {
           if (
-            entry.task.agent || entry.task.parallel
+            entry.task.delegated || entry.task.agent || entry.task.parallel
               ? data.agents && !data.agents.current.includes(id)
               : data.current !== id
           )
@@ -1022,12 +1078,32 @@ export function useSubscriptionPriority(owner: string) {
   };
 }
 
+type GrantRecord = {
+  id: string;
+  profileId: string;
+  engine: Engine;
+  accountLabel: string;
+  granteeUserId: string;
+  granteeUsername: string;
+  granteeDisplayName: string;
+  granteeStatus: string;
+  note: string;
+  online: boolean;
+};
+type GrantCandidate = {
+  userId: string;
+  username: string;
+  displayName: string;
+  roleNames: string[];
+};
+
 export function SubscriptionEngines({
   priority,
   owner,
   open,
   close,
   settings = false,
+  isSuperAdmin = false,
   activeProfile,
   onReset,
   onRename,
@@ -1036,6 +1112,7 @@ export function SubscriptionEngines({
   open: boolean;
   close: () => void;
   settings?: boolean;
+  isSuperAdmin?: boolean;
   priority?: {
     mode?: SubscriptionRoutingMode;
     readyCount?: number;
@@ -1064,6 +1141,14 @@ export function SubscriptionEngines({
     model: "",
     effort: "auto",
   });
+  const [grants, setGrants] = useState<GrantRecord[]>([]);
+  const [grantHostOnline, setGrantHostOnline] = useState(false);
+  const [grantCandidates, setGrantCandidates] = useState<GrantCandidate[]>([]);
+  const [grantDraftUsers, setGrantDraftUsers] = useState<string[]>([]);
+  const [grantDraftNote, setGrantDraftNote] = useState("");
+  const [grantLoading, setGrantLoading] = useState(false);
+  const [grantSaving, setGrantSaving] = useState(false);
+  const [grantNotice, setGrantNotice] = useState("");
   const revision = useRef(0);
 
   const supported = !!window.xutiDesktop?.subscriptionEngines;
@@ -1212,6 +1297,118 @@ export function SubscriptionEngines({
   useEffect(() => {
     if (open && activeProfile) select(activeProfile);
   }, [open, activeProfile]);
+  useEffect(() => {
+    if (!open || !isSuperAdmin) return;
+    let cancelled = false;
+    const loadGrants = async () => {
+      setGrantLoading(true);
+      try {
+        const [grantsRes, candidatesRes] = await Promise.all([
+          api("/my-workspace/assistant/subscriptions/grants", "GET"),
+          api("/my-workspace/assistant/subscriptions/grants/candidates", "GET"),
+        ]);
+        if (cancelled) return;
+        const gData = grantsRes.data as {
+          hostOnline?: boolean;
+          grants?: GrantRecord[];
+        };
+        const cData = candidatesRes.data as { users?: GrantCandidate[] };
+        setGrantHostOnline(Boolean(gData?.hostOnline));
+        setGrants(Array.isArray(gData?.grants) ? gData.grants : []);
+        setGrantCandidates(Array.isArray(cData?.users) ? cData.users : []);
+      } catch {
+        if (!cancelled) setGrantNotice("未能读取授权列表，请稍后刷新。");
+      } finally {
+        if (!cancelled) setGrantLoading(false);
+      }
+    };
+    void loadGrants();
+    return () => {
+      cancelled = true;
+    };
+  }, [open, isSuperAdmin]);
+
+  const selectedGrants = grants.filter((g) => g.profileId === selected);
+  const grantCountByProfile = new Map<string, number>();
+  for (const g of grants) {
+    grantCountByProfile.set(
+      g.profileId,
+      (grantCountByProfile.get(g.profileId) ?? 0) + 1,
+    );
+  }
+  useEffect(() => {
+    const matched = grants.filter((g) => g.profileId === selected);
+    setGrantDraftUsers(matched.map((g) => g.granteeUserId));
+    setGrantDraftNote(matched[0]?.note ?? "");
+    setGrantNotice("");
+  }, [selected, grants]);
+
+  const reloadGrants = async () => {
+    if (!isSuperAdmin) return;
+    const res = await api("/my-workspace/assistant/subscriptions/grants", "GET");
+    const gData = res.data as {
+      hostOnline?: boolean;
+      grants?: GrantRecord[];
+    };
+    setGrantHostOnline(Boolean(gData?.hostOnline));
+    setGrants(Array.isArray(gData?.grants) ? gData.grants : []);
+  };
+  const saveGrants = async () => {
+    if (!isSuperAdmin || !account || grantSaving) return;
+    setGrantSaving(true);
+    setGrantNotice("");
+    setIssue("");
+    try {
+      const res = await api("/my-workspace/assistant/subscriptions/grants", "POST", {
+        profileId: account.profile,
+        engine: account.engine,
+        accountLabel: account.label,
+        granteeUserIds: grantDraftUsers,
+        note: grantDraftNote.trim(),
+      });
+      const gData = res.data as {
+        hostOnline?: boolean;
+        grants?: GrantRecord[];
+      };
+      if (Array.isArray(gData?.grants)) {
+        setGrantHostOnline(Boolean(gData?.hostOnline));
+        setGrants((prev) => [
+          ...prev.filter((g) => g.profileId !== account.profile),
+          ...gData.grants!,
+        ]);
+      } else {
+        await reloadGrants();
+      }
+      setGrantNotice(
+        grantDraftUsers.length
+          ? `已保存授权（共 ${grantDraftUsers.length} 位用户）`
+          : "已清空该账号的对外授权",
+      );
+    } catch (e) {
+      setIssue((e as Error).message || "保存授权失败，请重试。");
+    } finally {
+      setGrantSaving(false);
+    }
+  };
+  const revokeSingleGrant = async (grantId: string) => {
+    if (!isSuperAdmin || grantSaving) return;
+    setGrantSaving(true);
+    setGrantNotice("");
+    setIssue("");
+    try {
+      await api(
+        `/my-workspace/assistant/subscriptions/grants/${grantId}/revoke`,
+        "POST",
+      );
+      setGrants((prev) => prev.filter((g) => g.id !== grantId));
+      setGrantNotice("已撤销该用户授权");
+    } catch (e) {
+      setIssue((e as Error).message || "撤销授权失败，请重试。");
+    } finally {
+      setGrantSaving(false);
+    }
+  };
+
   const save = async () => {
     if (!label.trim() || saving) return;
     setIssue("");
@@ -1227,7 +1424,18 @@ export function SubscriptionEngines({
               profile: editing,
               label: label.trim(),
             });
-      if (editing !== "new") onRename?.(editing, label.trim());
+      if (editing !== "new") {
+        onRename?.(editing, label.trim());
+        if (isSuperAdmin) {
+          void api("/my-workspace/assistant/subscriptions/grants/profile-sync", "POST", {
+            op: "rename",
+            profileId: editing,
+            accountLabel: label.trim(),
+          })
+            .then(() => reloadGrants())
+            .catch(() => {});
+        }
+      }
       select(result.profile || editing);
       edit("");
       setLabel("");
@@ -1269,6 +1477,14 @@ export function SubscriptionEngines({
         (action === "logout" && result.success)
       ) {
         clearAccountModels(owner, profile);
+        if (isSuperAdmin) {
+          void api("/my-workspace/assistant/subscriptions/grants/profile-sync", "POST", {
+            op: "revoke",
+            profileId: profile,
+          })
+            .then(() => reloadGrants())
+            .catch(() => {});
+        }
       }
       if (action === "remove") {
         removeAccountPref(owner, profile);
@@ -1428,10 +1644,17 @@ export function SubscriptionEngines({
                     <QuotaRing data={quota.all[a.profile]} />
                   )}
                   <b>{a.label}</b>
-                  <span>
-                    {names[a.engine]} ·{" "}
-                    {tasks[a.profile] ||
-                      (a.busy ? "处理中" : a.status || "待登录")}
+                  <span className="xe-account-meta">
+                    <span>
+                      {names[a.engine]} ·{" "}
+                      {tasks[a.profile] ||
+                        (a.busy ? "处理中" : a.status || "待登录")}
+                    </span>
+                    {isSuperAdmin && (grantCountByProfile.get(a.profile) ?? 0) > 0 && (
+                      <Tag color="blue" className="xe-grant-badge">
+                        已授权 {grantCountByProfile.get(a.profile)} 人
+                      </Tag>
+                    )}
                   </span>
                 </button>
               ))}
@@ -1613,6 +1836,76 @@ export function SubscriptionEngines({
                       )}
                     </div>
                   )}
+                  {isSuperAdmin && account && logged && (
+                    <div className="xe-grants">
+                      <div className="xe-heading">
+                        <b>授权给用户使用（超级管理员）</b>
+                        <Tag color={grantHostOnline ? "green" : "default"}>
+                          {grantHostOnline ? "宿主在线可接单" : "宿主离线"}
+                        </Tag>
+                      </div>
+                      <small>
+                        凭据保留在本机，被授权用户无需登录即可使用此账号额度；需保持当前或常驻桌面端在线，调用量计入实际使用人。
+                      </small>
+                      {priority?.mode === "off" && (
+                        <div className="xe-grants-warn">
+                          当前本机订阅主通道已关闭，对外授权将暂停接单，请开启智能自由路由或锁定通道以保持在线。
+                        </div>
+                      )}
+                      <div className="xe-grants-controls">
+                        <Select
+                          mode="multiple"
+                          allowClear
+                          showSearch
+                          optionFilterProp="label"
+                          aria-label="选择授权用户"
+                          placeholder="选择要授权的用户"
+                          loading={grantLoading}
+                          value={grantDraftUsers}
+                          onChange={(vals: string[]) => setGrantDraftUsers(vals)}
+                          options={grantCandidates.map((u) => ({
+                            value: u.userId,
+                            label: `${u.displayName}（${u.username}）`,
+                          }))}
+                        />
+                        <Input
+                          aria-label="授权备注"
+                          placeholder="备注（可选）"
+                          maxLength={200}
+                          value={grantDraftNote}
+                          onChange={(e) => setGrantDraftNote(e.target.value)}
+                        />
+                        <Button
+                          type="primary"
+                          size="small"
+                          loading={grantSaving}
+                          onClick={() => void saveGrants()}
+                        >
+                          保存授权
+                        </Button>
+                      </div>
+                      {selectedGrants.length > 0 && (
+                        <div className="xe-grants-tags">
+                          {selectedGrants.map((g) => (
+                            <Tag
+                              key={g.id}
+                              color={g.online ? "blue" : "default"}
+                              closable
+                              onClose={(e) => {
+                                e.preventDefault();
+                                void revokeSingleGrant(g.id);
+                              }}
+                            >
+                              {g.granteeDisplayName}（{g.granteeUsername}）
+                            </Tag>
+                          ))}
+                        </div>
+                      )}
+                      {grantNotice && (
+                        <small className="xe-config-hint">{grantNotice}</small>
+                      )}
+                    </div>
+                  )}
                   {settings ? (
                     <div className="xe-empty">
                       <b>账号仅保存在本机</b>
@@ -1629,7 +1922,7 @@ export function SubscriptionEngines({
                         <>
                           <b>小序 · 个人订阅主通道</b>
                           <p>
-                            默认跨本机所有已登录的 Codex 与 Antigravity 账号，按任务难易程度和实时剩余额度自由路由切换（识图与联网自动调度至有额度的 Codex 账号）。AiHubMix 仅限超级管理员手动选择，不参与任何自动路由。
+                            默认跨本机所有已登录的 Codex 与 Antigravity 账号，按任务难易程度和实时剩余额度自由路由切换（桌面端 v1.22.0 起 Codex 与 Antigravity 均支持识图与联网检索）。AiHubMix 仅限超级管理员手动选择，不参与任何自动路由。
                           </p>
                           {!logged && (
                             <p>

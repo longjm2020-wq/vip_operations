@@ -66,6 +66,49 @@
   border-color: rgba(64, 130, 235, 0.5);
   background: rgba(64, 130, 235, 0.11);
 }
+.xuti-engines .xe-account-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.xuti-engines .xe-grant-badge {
+  margin-inline-end: 0;
+  font-size: 11px;
+  line-height: 16px;
+  padding: 0 6px;
+}
+.xe-grants {
+  flex-shrink: 0;
+  padding: 13px 16px;
+  background: rgba(70, 130, 230, 0.06);
+  border: 1px solid rgba(70, 130, 230, 0.22);
+  border-radius: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.xe-grants-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+.xe-grants-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.xe-grants-warn {
+  color: #db8048;
+  font-size: 12px;
+  line-height: 1.5;
+}
+@media (max-width: 720px) {
+  .xe-grants-controls {
+    grid-template-columns: 1fr;
+  }
+}
 .xuti-engines .xe-note,
 .xuti-engines .xe-account span,
 .xuti-engines small,

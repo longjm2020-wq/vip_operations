@@ -61,9 +61,6 @@ import { encryptSecret } from "../../apps/api/src/modules/analytics/secrets.js";
 describe("全站 AI 额度自动路由 (ai-quota-router)", () => {
   beforeAll(async () => {
     fixture.db = new PGlite();
-    for (const file of ["161_subscription_inference", "162_employee_agents"]) {
-      await fixture.db.exec(await readFile(`packages/database/migrations/${file}.sql`, "utf8"));
-    }
     await fixture.db.exec(`
       CREATE TABLE users(id bigint PRIMARY KEY);
       INSERT INTO users VALUES(77);
@@ -75,6 +72,13 @@ describe("全站 AI 额度自动路由 (ai-quota-router)", () => {
         updated_at timestamptz DEFAULT now()
       );
     `);
+    for (const file of [
+      "161_subscription_inference",
+      "162_employee_agents",
+      "169_subscription_account_grants",
+    ]) {
+      await fixture.db.exec(await readFile(`packages/database/migrations/${file}.sql`, "utf8"));
+    }
     await installAiManagementSchema(fixture.db);
   }, 30000);
 

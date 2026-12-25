@@ -406,6 +406,57 @@ export function PersonalAssistantProvider({
   const priority = useSubscriptionPriority(
     keepSubscriptionOnline ? String(user.id) : "",
   );
+  const hasLocalSubscription =
+    (priority.mode === "auto" || !!priority.account) &&
+    priority.readyCount > 0 &&
+    ["已连接", "推理中", "本轮未返回", "本轮转备用"].includes(priority.state);
+  const [delegatedSubscription, setDelegatedSubscription] = useState<{
+    grantedCount: number;
+    onlineCount: number;
+    online: boolean;
+    engines: ("codex" | "antigravity")[];
+    capabilities?: {
+      antigravityVision?: boolean;
+      antigravitySearch?: boolean;
+    };
+  }>();
+  useEffect(() => {
+    if (!allowed || hasLocalSubscription) {
+      if (hasLocalSubscription) setDelegatedSubscription(undefined);
+      return;
+    }
+    let cancelled = false;
+    const pollStatus = async () => {
+      try {
+        const res = await api(
+          "/my-workspace/assistant/subscriptions/grants/status",
+          "GET",
+        );
+        if (!cancelled) {
+          setDelegatedSubscription(
+            res.data as {
+              grantedCount: number;
+              onlineCount: number;
+              online: boolean;
+              engines: ("codex" | "antigravity")[];
+              capabilities?: {
+                antigravityVision?: boolean;
+                antigravitySearch?: boolean;
+              };
+            },
+          );
+        }
+      } catch {
+        /* 保持上次状态 */
+      }
+    };
+    void pollStatus();
+    const timer = window.setInterval(() => void pollStatus(), 30_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [allowed, user.id, hasLocalSubscription]);
   const [section, setSectionState] = useState<AssistantSection>("chat");
   const [workspaceTool, setWorkspaceTool] =
     useState<AssistantToolSection>("browser");
@@ -1407,10 +1458,11 @@ export function PersonalAssistantProvider({
     showChannel: isSuperAdmin,
   });
   const subscriptionReady =
-    (priority.mode === "auto" || !!priority.account) &&
-    priority.readyCount > 0 &&
-    chatModel === AUTO_CHAT_MODEL_ID &&
-    ["已连接", "推理中", "本轮未返回", "本轮转备用"].includes(priority.state);
+    ((priority.mode === "auto" || !!priority.account) &&
+      priority.readyCount > 0 &&
+      chatModel === AUTO_CHAT_MODEL_ID &&
+      ["已连接", "推理中", "本轮未返回", "本轮转备用"].includes(priority.state)) ||
+    Boolean(chatModel === AUTO_CHAT_MODEL_ID && delegatedSubscription?.online);
   const modelHint = !externalMode && !subscriptionReady ? pickerState.hint : "";
   const modelProblem =
     !subscriptionReady &&
@@ -4773,11 +4825,13 @@ export function PersonalAssistantProvider({
       showModels={director || showCloudModels}
       showChannel={isSuperAdmin}
       engines={
-        (director ? canManageEngines : docked)
+        (director ? canManageEngines : docked) ||
+        Boolean(delegatedSubscription && delegatedSubscription.grantedCount > 0)
           ? {
-              available: true,
+              available: director ? canManageEngines : docked,
               mode: priority.mode,
               readyCount: priority.readyCount,
+              delegated: delegatedSubscription,
               accounts: priority.accounts,
               lastRouted: priority.lastRouted,
               activeAccount: priority.account,
@@ -4811,8 +4865,11 @@ export function PersonalAssistantProvider({
       }
     />
   );
-  const modelEnginePicker = (showCloudModels || docked) &&
-    renderPicker(false, busy || voice.listening || gptVoice.active);
+  const modelEnginePicker = (
+    showCloudModels ||
+    docked ||
+    Boolean(delegatedSubscription && delegatedSubscription.grantedCount > 0)
+  ) && renderPicker(false, busy || voice.listening || gptVoice.active);
   const sender = (mode: boolean | "floating" | "codex" = false) => {
     const inDrawer = mode === true;
     const isFloatingDock = mode === "floating" || mode === false;
@@ -6462,6 +6519,7 @@ export function PersonalAssistantProvider({
           open={enginesOpen}
           close={() => setEnginesOpen(false)}
           owner={String(user.id)}
+          isSuperAdmin={isSuperAdmin}
           activeProfile={priority.account?.profile}
           priority={{
             ...priority,

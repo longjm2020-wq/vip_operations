@@ -14,6 +14,14 @@ import { Response } from "express";
 import { db, one, rows } from "../../../../../packages/database/src/index.js";
 import { z } from "zod";
 import { exchange, exchangeSchema } from "../../subscription-inference.js";
+import {
+  listSubscriptionAccountGrants,
+  listSubscriptionGrantCandidates,
+  readUserDelegatedSubscriptionStatus,
+  revokeSubscriptionAccountGrant,
+  saveProfileSubscriptionGrants,
+  syncProfileSubscriptionGrants,
+} from "../../subscription-grants.js";
 import { recordDesktopUsage, desktopUsageSchema } from "../../ai-metering.js";
 import { assertUserAiQuota } from "../../ai-user-quota.js";
 import {
@@ -230,6 +238,58 @@ export class PersonalWorkspaceController {
     requireAssistant(context(request));
     await recordDesktopUsage(String(request.actor.id), parse(desktopUsageSchema, input));
     return { recorded: true };
+  }
+  @Get("assistant/subscriptions/grants/status")
+  async subscriptionGrantsStatus(
+    @Req() request: AuthRequest,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    requireAssistant(context(request));
+    response.setHeader("Cache-Control", "private, no-store");
+    return readUserDelegatedSubscriptionStatus(String(request.actor.id));
+  }
+  @Get("assistant/subscriptions/grants/candidates")
+  async subscriptionGrantCandidates(
+    @Req() request: AuthRequest,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    requireAssistant(context(request));
+    response.setHeader("Cache-Control", "private, no-store");
+    return { users: await listSubscriptionGrantCandidates(context(request)) };
+  }
+  @Get("assistant/subscriptions/grants")
+  async subscriptionGrantsList(
+    @Req() request: AuthRequest,
+    @Query("profileId") profileId: string | undefined,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    requireAssistant(context(request));
+    response.setHeader("Cache-Control", "private, no-store");
+    return listSubscriptionAccountGrants(context(request), profileId);
+  }
+  @Post("assistant/subscriptions/grants")
+  async subscriptionGrantsSave(
+    @Req() request: AuthRequest,
+    @Body() input: unknown,
+  ) {
+    requireAssistant(context(request));
+    return saveProfileSubscriptionGrants(context(request), input);
+  }
+  @Post("assistant/subscriptions/grants/profile-sync")
+  async subscriptionGrantsProfileSync(
+    @Req() request: AuthRequest,
+    @Body() input: unknown,
+  ) {
+    requireAssistant(context(request));
+    return syncProfileSubscriptionGrants(context(request), input);
+  }
+  @Post("assistant/subscriptions/grants/:id/revoke")
+  async subscriptionGrantsRevoke(
+    @Req() request: AuthRequest,
+    @Param("id") id: string,
+  ) {
+    requireAssistant(context(request));
+    return revokeSubscriptionAccountGrant(context(request), id);
   }
   @Get("assistant/capabilities")
   async agentCapabilities(

@@ -20,20 +20,35 @@ import {
   finishAgent,
   readAgentClaim,
 } from "./subscription-agent-queue.js";
+import { findOnlineDelegatedRoutes } from "./subscription-grants.js";
 
 const client = z.object({
   owner: z.string().regex(/^[1-9]\d{0,18}$/),
   client: z.string().uuid(),
 });
+const capabilitiesSchema = z
+  .object({
+    antigravityVision: z.boolean().optional(),
+    antigravitySearch: z.boolean().optional(),
+  })
+  .strict();
 export const exchangeSchema = z.discriminatedUnion("op", [
   client
     .extend({
       op: z.literal("start"),
       engine: z.enum(["codex", "antigravity"]),
       agentSlots: z.number().int().min(1).max(4).optional(),
+      readyProfiles: z.array(z.string().uuid()).max(32).optional(),
+      capabilities: capabilitiesSchema.optional(),
     })
     .strict(),
-  client.extend({ op: z.literal("poll") }).strict(),
+  client
+    .extend({
+      op: z.literal("poll"),
+      readyProfiles: z.array(z.string().uuid()).max(32).optional(),
+      capabilities: capabilitiesSchema.optional(),
+    })
+    .strict(),
   client.extend({ op: z.literal("stop") }).strict(),
   client
     .extend({
@@ -67,13 +82,16 @@ export async function exchange(
       `DELETE FROM ${table} WHERE online_until < now() - interval '5 minutes'`,
     );
     await db.$executeRawUnsafe(
-      `INSERT INTO ${table}(owner_id,client_id,engine,online_until,agent_slots)
-      VALUES($1::bigint,$2::uuid,$3,now()+interval '12 seconds',$4::int)
+      `INSERT INTO ${table}(owner_id,client_id,engine,online_until,agent_slots,ready_profiles,capabilities)
+      VALUES($1::bigint,$2::uuid,$3,now()+interval '12 seconds',$4::int,$5::uuid[],$6::jsonb)
       ON CONFLICT(owner_id) DO UPDATE SET client_id=excluded.client_id,engine=excluded.engine,
-        agent_slots=excluded.agent_slots,online_until=excluded.online_until,${reset}`,
+        agent_slots=excluded.agent_slots,online_until=excluded.online_until,
+        ready_profiles=excluded.ready_profiles,capabilities=excluded.capabilities,${reset}`,
       ...key,
       input.engine,
       input.agentSlots ?? 0,
+      input.readyProfiles ?? [],
+      JSON.stringify(input.capabilities ?? {}),
     );
     return { active: true };
   }
@@ -106,15 +124,23 @@ export async function exchange(
     );
     return { accepted: count === 1 };
   }
+  const hasReadyProfiles = input.readyProfiles !== undefined;
+  const hasCapabilities = input.capabilities !== undefined;
   const { row, claim } = await db.$transaction(async (tx) => {
     const row = await one(
       tx,
       `WITH claimed AS (
     SELECT owner_id,job_id,request_cipher,deadline FROM ${table} WHERE owner_id=$1::bigint AND client_id=$2::uuid FOR UPDATE
-  ) UPDATE ${table} t SET online_until=now()+interval '12 seconds',request_cipher=NULL
+  ) UPDATE ${table} t SET online_until=now()+interval '12 seconds',request_cipher=NULL,
+      ready_profiles=CASE WHEN $3::boolean THEN $4::uuid[] ELSE t.ready_profiles END,
+      capabilities=CASE WHEN $5::boolean THEN $6::jsonb ELSE t.capabilities END
     FROM claimed c WHERE t.owner_id=c.owner_id AND t.client_id=$2::uuid
     RETURNING c.job_id,c.request_cipher,c.deadline>now() AS valid,t.agent_slots`,
       ...key,
+      hasReadyProfiles,
+      input.readyProfiles ?? [],
+      hasCapabilities,
+      JSON.stringify(input.capabilities ?? {}),
     );
     // Don't send a second large attachment set with an ordinary chat.
     const claim =
@@ -767,11 +793,48 @@ function finalizeReply(
 export async function subscriptionOnline() {
   const owner = getCurrentAiUser()?.userId;
   if (!owner || !encryptionReady()) return false;
-  return !!(await one(
+  const selfOnline = !!(await one(
     db,
     `SELECT 1 FROM ${table} WHERE owner_id=$1::bigint AND online_until>now()`,
     owner,
   ).catch(() => undefined));
+  if (selfOnline) return true;
+  const delegated = await findOnlineDelegatedRoutes(owner).catch(() => []);
+  return delegated.length > 0;
+}
+
+/** 尝试通过超级管理员授权的在线桌面端宿主代执行订阅任务（严格限定白名单 profile 并归属配额/计量至调用者本人）。 */
+async function tryDelegatedSubscription(
+  owner: string,
+  feature: AiFeatureId,
+  body: Row,
+  task: NonNullable<Awaited<ReturnType<typeof prepareSubscriptionTask>>>,
+  signal?: AbortSignal,
+): Promise<SubscriptionAttemptResult | undefined> {
+  const delegatedRoutes = await findOnlineDelegatedRoutes(owner).catch(
+    () => [],
+  );
+  if (!delegatedRoutes.length) return undefined;
+  // 先校验调用者本人配额，超限时直接抛出 429，不占用超管订阅额度。
+  await assertUserAiQuota(owner);
+  for (const route of delegatedRoutes) {
+    if (signal?.aborted) return { outcome: "offline", answerLength: 0 };
+    const delegatedTask = {
+      ...task,
+      parallel: true as const,
+      delegated: { allowedProfiles: route.allowedProfiles },
+    };
+    const result = await dispatchAgent(
+      route.granterUserId,
+      delegatedTask,
+      signal,
+      { callerUserId: owner },
+    );
+    if (result && result !== "legacy") {
+      return finalizeReply(feature, body, result.reply);
+    }
+  }
+  return undefined;
 }
 
 /** 发起订阅主通道推理并返回结构化诊断结果（不打印任何正文内容）。 */
@@ -803,7 +866,16 @@ export async function trySubscriptionWithDiagnostics(
   try {
     if (task.agent || task.parallel) {
       const result = await dispatchAgent(owner, task, signal);
-      if (!result) return { outcome: "offline", answerLength: 0 };
+      if (!result) {
+        const delegatedResult = await tryDelegatedSubscription(
+          owner,
+          feature,
+          body,
+          task,
+          signal,
+        );
+        return delegatedResult ?? { outcome: "offline", answerLength: 0 };
+      }
       if (result !== "legacy") {
         return finalizeReply(feature, body, result.reply);
       }
@@ -820,7 +892,16 @@ export async function trySubscriptionWithDiagnostics(
       encryptSecret(JSON.stringify(task)),
       Boolean(task.agent),
     );
-    if (!lease) return { outcome: "offline", answerLength: 0 };
+    if (!lease) {
+      const delegatedResult = await tryDelegatedSubscription(
+        owner,
+        feature,
+        body,
+        task,
+        signal,
+      );
+      return delegatedResult ?? { outcome: "offline", answerLength: 0 };
+    }
     assigned = true;
     const end = Date.now() + timeout;
     while (Date.now() < end) {
@@ -845,7 +926,14 @@ export async function trySubscriptionWithDiagnostics(
     };
     logSubscriptionRejection(feature, body, timedOut);
     return timedOut;
-  } catch {
+  } catch (error) {
+    // 保留调用者本人的配额超限错误（429），不要吞掉为 offline。
+    if (
+      (error as { status?: number; getStatus?: () => number })?.status === 429 ||
+      (error as { getStatus?: () => number })?.getStatus?.() === 429
+    ) {
+      throw error;
+    }
     signal?.throwIfAborted();
     return { outcome: "offline", answerLength: 0 };
   } finally {

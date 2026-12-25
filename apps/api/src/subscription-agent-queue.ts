@@ -38,11 +38,12 @@ export async function claimAgent(
     claimed = await one(
       tx,
       `WITH item AS (
-        SELECT job_id,request_cipher FROM ${jobs}
+        SELECT job_id,request_cipher,caller_user_id FROM ${jobs}
         WHERE owner_id=$1::bigint AND client_id=$2::uuid AND job_id=$3::uuid
           AND request_cipher IS NOT NULL AND deadline>now() FOR UPDATE
       ) UPDATE ${jobs} j SET request_cipher=NULL,deadline=now()+interval '95 seconds'
-        FROM item WHERE j.job_id=item.job_id RETURNING item.job_id,item.request_cipher`,
+        FROM item WHERE j.job_id=item.job_id
+        RETURNING item.job_id,item.request_cipher,item.caller_user_id::text AS caller_user_id`,
       ...key,
       next.job_id,
     );
@@ -57,8 +58,9 @@ export async function readAgentClaim(
 ) {
   const { current, waiting, claimed } = claim;
   if (!claimed) return { current, waiting };
+  const quotaOwner = claimed.caller_user_id ? String(claimed.caller_user_id) : owner;
   try {
-    await assertUserAiQuota(owner);
+    await assertUserAiQuota(quotaOwner);
     return {
       current,
       waiting,
@@ -106,9 +108,11 @@ export async function dispatchAgent(
   owner: string,
   task: object,
   signal?: AbortSignal,
+  options?: { callerUserId?: string },
 ) {
   const id = randomUUID();
   const cipher = encryptSecret(JSON.stringify(task));
+  const callerUserId = options?.callerUserId ?? null;
   const assigned = await db.$transaction(async (tx) => {
     const desktop = await one(
       tx,
@@ -125,14 +129,15 @@ export async function dispatchAgent(
     );
     return one(
       tx,
-      `INSERT INTO ${jobs}(owner_id,client_id,job_id,request_cipher,deadline)
-       SELECT $1::bigint,$2::uuid,$3::uuid,$4,now()+interval '95 seconds'
+      `INSERT INTO ${jobs}(owner_id,client_id,job_id,request_cipher,deadline,caller_user_id)
+       SELECT $1::bigint,$2::uuid,$3::uuid,$4,now()+interval '95 seconds',$6::bigint
        WHERE (SELECT count(*) FROM ${jobs} WHERE owner_id=$1::bigint)<$5::int
        RETURNING job_id`,
       ...key,
       id,
       cipher,
       maxQueue,
+      callerUserId,
     );
   });
   if (!assigned || assigned === "legacy") return assigned;
