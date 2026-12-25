@@ -276,6 +276,13 @@ static class ChildWorker {
         if(ChildWorkspace.ShouldEnableDisplayInput(false,false))throw new Exception("Display input must stay locked during AI automation");
         if(!ChildWorkspace.ShouldEnableDisplayInput(true,false))throw new Exception("Display input must unlock during manual takeover");
         if(!ChildWorkspace.ShouldEnableDisplayInput(false,true))throw new Exception("Display input must unlock for native allow dialog");
+        if(!ChildWorkspace.IsTransientPipeError(new TimeoutException(),true,false) ||
+            !ChildWorkspace.IsTransientPipeError(new IOException(),true,false) ||
+            !ChildWorkspace.IsTransientPipeError(new ObjectDisposedException("pipe"),true,false) ||
+            ChildWorkspace.IsTransientPipeError(new IOException(),false,false) ||
+            ChildWorkspace.IsTransientPipeError(new TimeoutException(),true,true) ||
+            ChildWorkspace.IsTransientPipeError(new InvalidOperationException(),true,false))
+            throw new Exception("Transient pipe error classification mismatch");
         data.Remove("deviceId");data["code"]=new string('a',32);
         Validate(data,"workspace-child-pair");
         foreach(var key in new[]{"path","command","session","token"}){
@@ -449,15 +456,25 @@ sealed class ChildWorkspace : Form {
         if(disposing){monitor.Dispose();lifetime.Dispose();}
         base.Dispose(disposing);
     }
+    /// <summary>判断子会话管道探测异常是否属于可重试的瞬态错误。</summary>
+    internal static bool IsTransientPipeError(Exception ex,bool connected,bool cancelled){
+        return connected && !cancelled && (ex is TimeoutException || ex is IOException || ex is ObjectDisposedException);
+    }
     static InvalidOperationException Changed(){
         return new InvalidOperationException("AI 桌面连接已变化，未向主桌面派单。请重新连接。");
     }
     async Task StartSession(){
         if(link!=null && Connected())return;
-        if(Visible)throw Changed();
+        if(IsDisposed || !authorized())throw Changed();
+        // 窗口仍可见但底层连接已断开时，先清理残留同步句柄与连接状态再重连
+        if(Visible){
+            if(link!=null){link.Reset();link.Dispose();link=null;}
+            display.End();
+        }
         hint.Text="正在连接 AI 桌面…";
         try{
-            Show();display.Enabled=false;
+            if(!Visible)Show();
+            display.Enabled=false;
             try{display.ConnectLocal();}
             catch(Exception ex){
                 throw new InvalidOperationException("AI 桌面未能建立本地子会话连接（0x"+unchecked((uint)ex.HResult).ToString("X8")+"）。请确认系统远程桌面服务运行正常后重试。");
@@ -493,7 +510,9 @@ sealed class ChildWorkspace : Form {
         var until=DateTime.UtcNow.AddSeconds(28);
         while(Connected() && DateTime.UtcNow<until){
             try{return await ChildWorker.Contact(child,"status",token);}
-            catch(TimeoutException){}
+            catch(Exception ex){
+                if(!IsTransientPipeError(ex,Connected(),token.IsCancellationRequested))throw;
+            }
             if(launchAttempts<3 && DateTime.UtcNow>=nextLaunchAt && !ChildWorker.HasWorker(child)){
                 launchAttempts++;
                 try{
@@ -562,7 +581,12 @@ sealed class ChildWorkspace : Form {
             return new{deviceId=paired,authorized=ready};
         }catch(Exception e){
             run="";
-            var problem=e as InvalidOperationException ?? Changed();
+            InvalidOperationException problem=e as InvalidOperationException;
+            if(problem==null){
+                problem=(!Connected() || !authorized() || IsDisposed)
+                    ? Changed()
+                    : new InvalidOperationException("AI 桌面连接异常（"+e.GetType().Name+"），未向主桌面派单。请重试。");
+            }
             if(!IsDisposed){
                 awaitingAllowDialog=false;
                 SyncInputLock();

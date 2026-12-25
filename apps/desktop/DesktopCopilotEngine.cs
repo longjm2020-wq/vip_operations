@@ -127,8 +127,31 @@ static class SomCollector {
         return list;
     }
 
+    internal const int DefaultCollectBudgetMs = 1800;
+    const string BudgetTruncatedHint = "[部分控件读取已达限时，已保留当前画面与已识别控件，请直接结合画面坐标操作]";
+
+    /// <summary>判断 UIA 控件遍历是否仍有剩余时间预算。</summary>
+    internal static bool HasCollectBudgetRemaining(long elapsedMs, int maxDurationMs) {
+        return maxDurationMs <= 0 || elapsedMs < maxDurationMs;
+    }
+
+    /// <summary>按需在控件摘要末尾追加限时截断提示，并严格限制总长度。</summary>
+    internal static string AppendBudgetHint(string plain, bool truncated, int maxChars) {
+        string text = plain ?? "";
+        if (!truncated) return text.Length > maxChars ? text.Substring(0, maxChars) : text;
+        string suffix = (text.Length > 0 && !text.EndsWith("\n", StringComparison.Ordinal) ? "\n" : "") + BudgetTruncatedHint;
+        if (maxChars <= suffix.Length) return BudgetTruncatedHint.Substring(0, Math.Max(0, maxChars));
+        if (text.Length + suffix.Length > maxChars) text = text.Substring(0, maxChars - suffix.Length);
+        return text + suffix;
+    }
+
     /// <summary>收集窗口内可见非密码的可交互控件并归一化到 0..1000 坐标系。</summary>
     public static List<SomElementSnapshot> Collect(IntPtr targetHandle, Rectangle captureBounds, int maxElements, out string controls) {
+        return Collect(targetHandle, captureBounds, maxElements, DefaultCollectBudgetMs, out controls);
+    }
+
+    /// <summary>在指定时间预算内收集窗口内可见非密码的可交互控件，超限后保留已采集结果与画面。</summary>
+    internal static List<SomElementSnapshot> Collect(IntPtr targetHandle, Rectangle captureBounds, int maxElements, int maxDurationMs, out string controls) {
         var result = new List<SomElementSnapshot>();
         var plain = new StringBuilder();
         controls="";
@@ -145,9 +168,16 @@ static class SomCollector {
         var walker = TreeWalker.ControlViewWalker;
         var queue = new Queue<AutomationElement>();
         queue.Enqueue(root);
+        var budget = Stopwatch.StartNew();
+        bool truncated = false;
         int visited = 0;
 
-        while (queue.Count > 0 && visited++ < 220) {
+        while (queue.Count > 0 && visited < 220) {
+            if (!HasCollectBudgetRemaining(budget.ElapsedMilliseconds, maxDurationMs)) {
+                truncated = true;
+                break;
+            }
+            visited++;
             AutomationElement el = queue.Dequeue();
             try {
                 var snapshot=el.Cached;
@@ -194,18 +224,29 @@ static class SomCollector {
                         }
                     }
                 }
+                if (!HasCollectBudgetRemaining(budget.ElapsedMilliseconds, maxDurationMs)) {
+                    truncated = true;
+                    break;
+                }
                 AutomationElement child = walker.GetFirstChild(el,cache);
                 int sib = 0;
                 while (child != null && sib++ < 40 && queue.Count < 260) {
                     queue.Enqueue(child);
+                    if (!HasCollectBudgetRemaining(budget.ElapsedMilliseconds, maxDurationMs)) {
+                        truncated = true;
+                        break;
+                    }
                     child = walker.GetNextSibling(child,cache);
                 }
+                if (truncated) break;
             } catch (ElementNotAvailableException) {
-                // A changing tree is not a reusable observation.
-                throw new Native.ObservationChanged("窗口控件正在变化，请重新观察后继续。");
+                // 仅根节点失效才需要整窗重扫；动态卸载的子节点直接跳过避免反复超时
+                if (visited == 1) {
+                    throw new Native.ObservationChanged("窗口控件正在变化，请重新观察后继续。");
+                }
             }
         }
-        controls=plain.ToString();
+        controls = AppendBudgetHint(plain.ToString(), truncated, 7500);
         return result;
     }
 
@@ -964,6 +1005,21 @@ static class DesktopCopilotEngine {
                 BackgroundUiaExecutor.MatchesLiveSnapshot(observed,"确定","Edit",new System.Windows.Rect(100,100,80,30)) ||
                 BackgroundUiaExecutor.MatchesLiveSnapshot(observed,"确定","Button",new System.Windows.Rect(300,300,80,30)))
                 throw new Exception("Changed UIA target was accepted");
+
+            // 3.1 慢控件树采集限时预算与提示追加校验
+            if (!SomCollector.HasCollectBudgetRemaining(100, 1800) ||
+                SomCollector.HasCollectBudgetRemaining(1800, 1800) ||
+                SomCollector.HasCollectBudgetRemaining(1950, 1800) ||
+                !SomCollector.HasCollectBudgetRemaining(5000, 0)) {
+                throw new Exception("SoM collect budget check failed");
+            }
+            if (SomCollector.AppendBudgetHint("Button: 播放", false, 200) != "Button: 播放") {
+                throw new Exception("Non-truncated controls text must remain unchanged");
+            }
+            string hinted = SomCollector.AppendBudgetHint("Button: 播放\n", true, 120);
+            if (!hinted.Contains("Button: 播放") || !hinted.Contains("部分控件读取已达限时") || hinted.Length > 120) {
+                throw new Exception("Truncated controls hint formatting failed");
+            }
 
             // 4. 敏感控件判定
             if (!SomCollector.IsSensitiveName("确认付款") || !SomCollector.IsSensitiveName("API Key")) throw new Exception("Sensitive control detection failed");
