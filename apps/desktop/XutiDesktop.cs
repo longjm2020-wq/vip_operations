@@ -20,6 +20,17 @@ using System.Linq;
 
 namespace XutiDesktop {
 static class Program {
+    internal const string WakeEventName = @"Local\XutiDesktopAssistantWake";
+    internal static bool TryWakeExistingInstance() {
+        try {
+            System.Threading.EventWaitHandle existing;
+            if (System.Threading.EventWaitHandle.TryOpenExisting(WakeEventName, out existing)) {
+                using (existing) existing.Set();
+                return true;
+            }
+        } catch {}
+        return false;
+    }
     [STAThread] static int Main(string[] args) {
         ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
         if(args.Length==1 && args[0]=="--environment-check")return MachineSetup.Report();
@@ -37,7 +48,11 @@ static class Program {
         if (args.Length >= 3 && args[0] == "--updated-from") { updatedFromDir = args[1]; updatedVersion = args[2]; }
         bool first;
         using (var mutex = new System.Threading.Mutex(true, "Local\\XutiDesktopAssistant", out first)) {
-            if (!first) { MessageBox.Show("小序已经运行，请切换至已打开的窗口。"); return 1; }
+            if (!first) {
+                if (!IsolatedWindows.Child && TryWakeExistingInstance()) return 0;
+                MessageBox.Show("小序已经运行，请切换至已打开的窗口。");
+                return 1;
+            }
             Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
             using(var pulse=new System.Windows.Forms.Timer{Interval=500}) {
                 pulse.Tick+=(s,e)=>{ if(!IsolatedWindows.Alive)Application.Exit(); };

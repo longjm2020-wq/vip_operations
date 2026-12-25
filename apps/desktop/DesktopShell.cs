@@ -13,6 +13,7 @@ using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
+using Microsoft.Win32;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
@@ -250,6 +251,13 @@ static partial class ShellPolicy {
             if(DesktopShell.HitTestResizeBorder(new Point(2,2),new Size(1200,900),false)!=13)throw new Exception("Top-left corner hit test failed");
             if(DesktopShell.HitTestResizeBorder(new Point(1198,2),new Size(1200,900),false)!=14)throw new Exception("Top-right corner hit test failed");
             if(DesktopShell.HitTestResizeBorder(new Point(2,2),new Size(1200,900),true)!=0)throw new Exception("Maximized window should not hit resize border");
+            if(!DesktopShell.ShouldHideToTrayOnClose(true,false,CloseReason.UserClosing))throw new Exception("Main window user close should hide to tray");
+            if(DesktopShell.ShouldHideToTrayOnClose(false,false,CloseReason.UserClosing))throw new Exception("Child/guest session must not hide to tray");
+            if(DesktopShell.ShouldHideToTrayOnClose(true,true,CloseReason.UserClosing))throw new Exception("Explicit exit or update should close directly");
+            if(DesktopShell.ShouldHideToTrayOnClose(true,false,CloseReason.WindowsShutDown))throw new Exception("Windows shutdown must not be blocked by tray");
+            if(DesktopShell.ShouldHideToTrayOnClose(true,false,CloseReason.ApplicationExitCall))throw new Exception("ApplicationExitCall must not be blocked by tray");
+            if(!DesktopShell.WebViewBackgroundArguments.Contains("--disable-background-timer-throttling") ||
+               !DesktopShell.WebViewBackgroundArguments.Contains("--disable-renderer-backgrounding"))throw new Exception("WebView2 background throttling flags missing");
             using(var probe=new TitleBarStrip(new Form())) {
                 using(var bmp=probe.RenderSurface(1200,34)) {
                     if(bmp.Width!=1200 || bmp.Height!=34)throw new Exception("Invalid title bar surface");
@@ -437,6 +445,7 @@ sealed class TitleBarStrip : Panel {
     public event Action<string> ManualRequested;
     public event Action CheckUpdateRequested;
     public event Action UpgradeRequested;
+    public event Action ExitRequested;
 
     public TitleBarStrip(Form host) {
         owner=host;
@@ -471,6 +480,8 @@ sealed class TitleBarStrip : Panel {
         quickMenu.Items.Add(new ToolStripSeparator{Margin=new Padding(0,4,0,4)});
         quickMenu.Items.Add(versionItem);
         quickMenu.Items.Add(checkUpdateItem);
+        quickMenu.Items.Add(new ToolStripSeparator{Margin=new Padding(0,4,0,4)});
+        quickMenu.Items.Add(CreateItem("退出小序工作台",()=>{if(ExitRequested!=null)ExitRequested();},216));
 
         ApplyTheme(true);
     }
@@ -942,6 +953,27 @@ static class WindowCaption {
 }
 
 sealed class DesktopShell : Form {
+    internal const string WebViewBackgroundArguments =
+        "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows";
+
+    /// <summary>判断是否将关闭窗口操作转为收起到任务栏系统托盘后台运行。</summary>
+    internal static bool ShouldHideToTrayOnClose(bool trayEnabled,bool allowExit,CloseReason reason) {
+        if(!trayEnabled || allowExit)return false;
+        return reason==CloseReason.UserClosing;
+    }
+
+    bool TrayEnabled { get { return !IsolatedWindows.Child && !IsolatedWindows.Guest; } }
+    NotifyIcon trayIcon;
+    ContextMenuStrip trayMenu;
+    ToolStripMenuItem trayUpdateItem;
+    EventWaitHandle wakeHandle;
+    RegisteredWaitHandle wakeRegistration;
+    bool allowExit;
+    bool hiddenToTray;
+    bool wasMaximizedBeforeHide;
+    bool trayHintShown;
+    bool powerEventsSubscribed;
+
     readonly WebView2 workspace=new WebView2{Dock=DockStyle.Fill,DefaultBackgroundColor=Color.FromArgb(4,8,20)};
     readonly AssistantForm assistant=new AssistantForm{TopLevel=false,FormBorderStyle=FormBorderStyle.None,Dock=DockStyle.Fill};
     readonly Panel workPanel=new Panel{Dock=DockStyle.Fill,BackColor=Color.FromArgb(4,8,20)};
@@ -1015,6 +1047,11 @@ sealed class DesktopShell : Form {
             e.Handled=true;e.SuppressKeyPress=true;BeginInvoke(action);
         };
         try{Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);}catch{}
+        if(TrayEnabled) {
+            InitializeTray();
+            InitializeWakeListener();
+            SubscribePowerEvents();
+        }
         embeddedBrowser.PopoutRequested+=url=>OpenBrowser(url ?? ShellPolicy.Origin);
         embeddedBrowser.WindowActionRequested+=action=>{
             if(ready && !exiting && ShellPolicy.Trusted(workspace.CoreWebView2.Source) && (action=="toggle-fullscreen" || action=="close")) {
@@ -1052,6 +1089,7 @@ sealed class DesktopShell : Form {
         titleBar.ManualRequested+=path=>ShowWorkspace(path);
         titleBar.CheckUpdateRequested+=()=>{var ignored=CheckForReleaseAsync(true);};
         titleBar.UpgradeRequested+=()=>{var ignored=TriggerSmoothUpdateAsync();};
+        titleBar.ExitRequested+=RequestFullExit;
         workPanel.Controls.Add(embeddedBrowser);workPanel.Controls.Add(workspace);workPanel.Controls.Add(splash);
         embeddedBrowser.BringToFront();
         splash.ShowLoading(!String.IsNullOrEmpty(updatedNoticeVersion)?"已升级至 v"+updatedNoticeVersion+"…":"正在初始化桌面引擎…",12f,false);
@@ -1084,6 +1122,11 @@ sealed class DesktopShell : Form {
         Shown+=async(s,e)=>{updateTimer.Start();localSessions.StartKeepaliveScheduler();await CheckForReleaseAsync(false);};
         FormClosing+=async(s,e)=>{
             if(exiting)return;
+            if(ShouldHideToTrayOnClose(TrayEnabled,allowExit,e.CloseReason)) {
+                e.Cancel=true;
+                HideToTray();
+                return;
+            }
             e.Cancel=true;if(closePending)return;closePending=true;
             updateTimer.Stop();releaseLifetime.Cancel();
             await Task.WhenAny(assistant.EndSession(),Task.Delay(3000));
@@ -1096,7 +1139,7 @@ sealed class DesktopShell : Form {
             }
             exiting=true;BeginInvoke(new Action(Close));
         };
-        FormClosed+=(s,e)=>{if(voiceCopilotHotKey!=null){voiceCopilotHotKey.Dispose();voiceCopilotHotKey=null;}SkydiveHud.Shutdown();DesktopGuideOverlay.Clear();SubscriptionEngines.StopAll();StopIndependent();if(tools!=null)tools.Dispose();if(independent!=null)independent.Dispose();foreach(var b in browsers.ToArray())b.Close();localSessions.Dispose();embeddedBrowser.Dispose();ClearLocalMedia();mediaLifetime.Dispose();mediaExpiry.Dispose();splash.Dispose();assistant.Dispose();workspace.Dispose();};
+        FormClosed+=(s,e)=>{CleanupTrayAndSystemHooks();if(voiceCopilotHotKey!=null){voiceCopilotHotKey.Dispose();voiceCopilotHotKey=null;}SkydiveHud.Shutdown();DesktopGuideOverlay.Clear();SubscriptionEngines.StopAll();StopIndependent();if(tools!=null)tools.Dispose();if(independent!=null)independent.Dispose();foreach(var b in browsers.ToArray())b.Close();localSessions.Dispose();embeddedBrowser.Dispose();ClearLocalMedia();mediaLifetime.Dispose();mediaExpiry.Dispose();splash.Dispose();assistant.Dispose();workspace.Dispose();};
         ShellStyle.Apply(this,false);
         BackColor=Color.FromArgb(4,8,20);
         workPanel.BackColor=Color.FromArgb(4,8,20);
@@ -1105,9 +1148,146 @@ sealed class DesktopShell : Form {
         try{Console.WriteLine("WebView2 runtime: "+CoreWebView2Environment.GetAvailableBrowserVersionString());return 0;}
         catch{Console.WriteLine("WebView2 runtime missing");return 1;}
     }
+    void InitializeTray() {
+        trayMenu=new ContextMenuStrip {
+            ShowImageMargin=false,
+            Font=new Font("Microsoft YaHei UI",9.5f)
+        };
+        var openItem=new ToolStripMenuItem("打开小序工作台");
+        openItem.Font=new Font(trayMenu.Font,FontStyle.Bold);
+        openItem.Click+=(s,e)=>RestoreFromTray();
+
+        var newChatItem=new ToolStripMenuItem("新建会话");
+        newChatItem.Click+=(s,e)=>{
+            RestoreFromTray();
+            var ignored=TriggerWorkspaceQuickActionAsync("new-chat","/my-workspace?newChat=1");
+        };
+
+        trayUpdateItem=new ToolStripMenuItem("检查更新");
+        trayUpdateItem.Click+=(s,e)=>{
+            RestoreFromTray();
+            if(availablePackage!=null) { var ignored=TriggerSmoothUpdateAsync(); }
+            else { var ignored=CheckForReleaseAsync(true); }
+        };
+
+        var exitItem=new ToolStripMenuItem("退出小序工作台");
+        exitItem.Click+=(s,e)=>RequestFullExit();
+
+        trayMenu.Items.Add(openItem);
+        trayMenu.Items.Add(newChatItem);
+        trayMenu.Items.Add(trayUpdateItem);
+        trayMenu.Items.Add(new ToolStripSeparator());
+        trayMenu.Items.Add(exitItem);
+
+        trayIcon=new NotifyIcon {
+            Icon=Icon ?? SystemIcons.Application,
+            Text="小序工作台",
+            ContextMenuStrip=trayMenu,
+            Visible=true
+        };
+        trayIcon.MouseClick+=(s,e)=>{ if(e.Button==MouseButtons.Left) RestoreFromTray(); };
+        trayIcon.MouseDoubleClick+=(s,e)=>{ if(e.Button==MouseButtons.Left) RestoreFromTray(); };
+    }
+
+    void InitializeWakeListener() {
+        try {
+            wakeHandle=new EventWaitHandle(false,EventResetMode.AutoReset,Program.WakeEventName);
+            wakeRegistration=ThreadPool.RegisterWaitForSingleObject(wakeHandle,OnWakeSignal,null,-1,false);
+        } catch {}
+    }
+
+    void OnWakeSignal(object state,bool timedOut) {
+        if(timedOut || exiting || IsDisposed || !IsHandleCreated)return;
+        try { BeginInvoke(new Action(RestoreFromTray)); } catch {}
+    }
+
+    void SubscribePowerEvents() {
+        if(powerEventsSubscribed)return;
+        try {
+            SystemEvents.PowerModeChanged+=OnPowerModeChanged;
+            powerEventsSubscribed=true;
+        } catch {}
+    }
+
+    void OnPowerModeChanged(object sender,PowerModeChangedEventArgs e) {
+        if(e.Mode!=PowerModes.Resume || exiting || IsDisposed || !IsHandleCreated)return;
+        try {
+            BeginInvoke(new Action(()=>{
+                if(ready && !exiting && workspace.CoreWebView2!=null && ShellPolicy.Trusted(workspace.CoreWebView2.Source)) {
+                    var ignored=workspace.CoreWebView2.ExecuteScriptAsync("window.dispatchEvent(new Event('online'));");
+                }
+            }));
+        } catch {}
+    }
+
+    void HideToTray() {
+        if(!TrayEnabled || exiting || closePending)return;
+        wasMaximizedBeforeHide=(WindowState==FormWindowState.Maximized);
+        hiddenToTray=true;
+        ShowInTaskbar=false;
+        Hide();
+        if(!trayHintShown && trayIcon!=null) {
+            trayHintShown=true;
+            try {
+                trayIcon.ShowBalloonTip(3000,"小序工作台","已收起到任务栏托盘，后台持续运行（点击图标恢复，右键可彻底退出）",ToolTipIcon.None);
+            } catch {}
+        }
+    }
+
+    void RestoreFromTray() {
+        if(exiting || IsDisposed)return;
+        bool wasHidden=hiddenToTray;
+        hiddenToTray=false;
+        ShowInTaskbar=true;
+        if(wasHidden || !Visible) Show();
+        if(WindowState==FormWindowState.Minimized) {
+            WindowState=wasMaximizedBeforeHide?FormWindowState.Maximized:FormWindowState.Normal;
+        } else if(wasMaximizedBeforeHide && WindowState!=FormWindowState.Maximized) {
+            WindowState=FormWindowState.Maximized;
+        }
+        Activate();
+        BringToFront();
+        try {
+            bool prevTop=TopMost;
+            TopMost=true;
+            TopMost=prevTop;
+        } catch {}
+        if(titleBar!=null) titleBar.SyncWindowState(IsHandleCreated?IsZoomed(Handle):WindowState==FormWindowState.Maximized);
+    }
+
+    void RequestFullExit() {
+        if(exiting || closePending)return;
+        allowExit=true;
+        Close();
+    }
+
+    void CleanupTrayAndSystemHooks() {
+        if(powerEventsSubscribed) {
+            try { SystemEvents.PowerModeChanged-=OnPowerModeChanged; } catch {}
+            powerEventsSubscribed=false;
+        }
+        if(wakeRegistration!=null) {
+            try { wakeRegistration.Unregister(null); } catch {}
+            wakeRegistration=null;
+        }
+        if(wakeHandle!=null) {
+            try { wakeHandle.Dispose(); } catch {}
+            wakeHandle=null;
+        }
+        if(trayIcon!=null) {
+            try { trayIcon.Visible=false; trayIcon.Dispose(); } catch {}
+            trayIcon=null;
+        }
+        if(trayMenu!=null) {
+            try { trayMenu.Dispose(); } catch {}
+            trayMenu=null;
+        }
+    }
+
     protected override void Dispose(bool disposing) {
         if(disposing && !releaseDisposed) {
             releaseDisposed=true;
+            CleanupTrayAndSystemHooks();
             updateTimer.Dispose();releaseLifetime.Cancel();releaseClient.Dispose();updateDownloadClient.Dispose();releaseLifetime.Dispose();
             actionError.Dispose();
         }
@@ -1166,6 +1346,11 @@ sealed class DesktopShell : Form {
         RefreshUpdateNotice();
     }
     void SyncTitleBarUpdateState() {
+        if(trayUpdateItem!=null) {
+            trayUpdateItem.Text=availablePackage!=null
+                ?"立即升级 v"+availablePackage.VersionText
+                :"检查更新";
+        }
         if(titleBar==null || IsDisposed)return;
         if(availablePackage==null || applyUpdateOnExit) {
             titleBar.SetUpdateState("",false,false,0);
@@ -1273,6 +1458,7 @@ sealed class DesktopShell : Form {
         }
         applyUpdateOnExit=true;
         relaunchAfterUpdate=true;
+        allowExit=true;
         Close();
     }
     void ScheduleUpdateOnExit() {
@@ -1536,7 +1722,8 @@ sealed class DesktopShell : Form {
             }
             // Dedicated local browser profile. Never read or copy an existing browser's cookies.
             string profile=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),IsolatedWindows.PathName,"WebProfile");
-            environment=await CoreWebView2Environment.CreateAsync(null,profile);
+            var envOptions=new CoreWebView2EnvironmentOptions(WebViewBackgroundArguments);
+            environment=await CoreWebView2Environment.CreateAsync(null,profile,envOptions);
             splash.UpdateStage("正在准备网页运行环境…",46f);
             await workspace.EnsureCoreWebView2Async(environment);
             var core=workspace.CoreWebView2;
@@ -1596,7 +1783,7 @@ sealed class DesktopShell : Form {
             // No native object, token, filesystem or execution API is injected into any page.
             await core.AddScriptToExecuteOnDocumentCreatedAsync(@"(() => {
                 if (window !== window.top || location.origin !== 'https://vip-web-production.up.railway.app') return;
-                Object.defineProperty(window, 'xutiDesktop', {value: Object.freeze({version:'" + ShellPolicy.Version + @"',localBrowser:true,embeddedBrowser:true,embeddedBrowserChromeless:true,nativeUpdates:true,smoothUpdates:true,independentWork:true,smartApps:true,autoChild:" + (IsolatedWindows.Child||IsolatedWindows.Guest?"false":"true") + @",subscriptionEngines:true,subscriptionStreaming:true,subscriptionOptions:true,subscriptionQuota:true,subscriptionModels:true,subscriptionGlobal:true,antigravityVision:true,antigravitySearch:true,employeeAgents:true,localSessionHub:true,localMediaIndex:true,localDetailStudio:true,localFaceLock:true,localFolderPicker:true,competitorCollector:true,desktopCopilot:true,skydiveHud:true,guideOverlay:true,voiceHotkey:true,mcpBridge:true,titleBarUpdate:true,fileSystemPermission:true}), writable:false});
+                Object.defineProperty(window, 'xutiDesktop', {value: Object.freeze({version:'" + ShellPolicy.Version + @"',localBrowser:true,embeddedBrowser:true,embeddedBrowserChromeless:true,nativeUpdates:true,smoothUpdates:true,independentWork:true,smartApps:true,autoChild:" + (IsolatedWindows.Child||IsolatedWindows.Guest?"false":"true") + @",subscriptionEngines:true,subscriptionStreaming:true,subscriptionOptions:true,subscriptionQuota:true,subscriptionModels:true,subscriptionGlobal:true,antigravityVision:true,antigravitySearch:true,employeeAgents:true,localSessionHub:true,localMediaIndex:true,localDetailStudio:true,localFaceLock:true,localFolderPicker:true,competitorCollector:true,desktopCopilot:true,skydiveHud:true,guideOverlay:true,voiceHotkey:true,mcpBridge:true,titleBarUpdate:true,fileSystemPermission:true,trayResident:true}), writable:false});
                 let lastTheme;
                 const theme = () => {
                     const value=document.documentElement.dataset.theme;
