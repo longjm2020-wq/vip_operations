@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { ExportDownloadDock } from "./detail-studio/ExportDownloadDock";
 import {
   Alert,
   App,
@@ -906,6 +907,7 @@ function AigcStudio() {
           }}
         />
       </Drawer>
+      <ExportDownloadDock />
     </div>
   );
 }

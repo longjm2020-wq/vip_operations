@@ -1,10 +1,43 @@
 /**
  * 详情页工作室安全文件下载工具：
- * 使用同源 fetch + Blob + <a download> 触发下载，避免在 Windows WebView2 桌面端
- * 中通过顶层导航直链下载附件时触发 NavigationCompleted 中止错误与全屏断连遮罩。
+ * 使用同源 fetch + 流式读取 + Blob + <a download> 触发下载，避免在 Windows WebView2 桌面端
+ * 中通过异步 window.open 或顶层导航直链下载附件时丢失用户手势或触发断连遮罩。
  */
 
 const BLOB_REVOKE_DELAY_MS = 60_000;
+const PROGRESS_THROTTLE_MS = 120;
+
+export type DownloadProgressInfo = {
+  phase: "waiting" | "downloading" | "saving";
+  loadedBytes: number;
+  totalBytes: number;
+  percent: number | null;
+  fileName?: string;
+};
+
+export type DownloadBlobOptions = {
+  signal?: AbortSignal;
+  onProgress?: (info: DownloadProgressInfo) => void;
+  /** 为 true 时不自动销毁 blobUrl，由调用方在合适时机调用 URL.revokeObjectURL 释放内存。 */
+  keepBlobUrl?: boolean;
+};
+
+export type DownloadBlobResult = {
+  fileName: string;
+  sizeBytes: number;
+  blobUrl?: string;
+};
+
+/**
+ * 将字节数格式化为人类可读的 B / KB / MB / GB 字符串。
+ */
+export function formatDownloadBytes(bytes: number): string {
+  const safe = Number.isFinite(bytes) && bytes > 0 ? bytes : 0;
+  if (safe < 1024) return `${Math.round(safe)} B`;
+  if (safe < 1024 * 1024) return `${(safe / 1024).toFixed(1)} KB`;
+  if (safe < 1024 * 1024 * 1024) return `${(safe / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(safe / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
 
 /**
  * 清理下载文件名中的路径分隔符与控制字符，避免非法字符导致保存失败。
@@ -85,24 +118,12 @@ async function readErrorMessage(res: Response): Promise<string> {
 }
 
 /**
- * 通过同源 fetch 读取文件字节并使用 Blob URL 触发浏览器或桌面端另存为下载。
- * 延迟释放 Blob URL，避免 WebView2 弹出系统保存对话框期间提前失效导致保存失败。
+ * 使用隐藏 <a download> 触发浏览器或小序桌面端系统「另存为」面板。
  */
-export async function downloadFileViaBlob(
-  url: string,
-  fallbackName: string,
-): Promise<string> {
-  const res = await fetch(url, { credentials: "same-origin" });
-  if (!res.ok) {
-    throw new Error(await readErrorMessage(res));
-  }
-
-  const blob = await res.blob();
-  const fileName = extractDownloadFileName(
-    res.headers.get("content-disposition"),
-    fallbackName,
-  );
-  const blobUrl = URL.createObjectURL(blob);
+export function triggerBlobAnchorDownload(
+  blobUrl: string,
+  fileName: string,
+): void {
   const anchor = document.createElement("a");
   anchor.href = blobUrl;
   anchor.download = fileName;
@@ -112,8 +133,117 @@ export async function downloadFileViaBlob(
     anchor.click();
   } finally {
     anchor.remove();
-    // 保留足够时间窗口供桌面端保存对话框完成读取
-    window.setTimeout(() => URL.revokeObjectURL(blobUrl), BLOB_REVOKE_DELAY_MS);
   }
-  return fileName;
+}
+
+/**
+ * 通过同源 fetch 流式读取文件字节、实时上报下载进度，并使用 Blob URL 触发保存对话框。
+ */
+export async function downloadFileViaBlobWithProgress(
+  url: string,
+  fallbackName: string,
+  options?: DownloadBlobOptions,
+): Promise<DownloadBlobResult> {
+  const onProgress = options?.onProgress;
+  onProgress?.({
+    phase: "waiting",
+    loadedBytes: 0,
+    totalBytes: 0,
+    percent: null,
+  });
+
+  const res = await fetch(url, {
+    credentials: "same-origin",
+    signal: options?.signal,
+  });
+  if (!res.ok) {
+    throw new Error(await readErrorMessage(res));
+  }
+
+  const fileName = extractDownloadFileName(
+    res.headers.get("content-disposition"),
+    fallbackName,
+  );
+  const rawLength = Number(res.headers.get("content-length") || 0);
+  const totalBytes = Number.isFinite(rawLength) && rawLength > 0 ? rawLength : 0;
+  const contentType = res.headers.get("content-type") || "application/octet-stream";
+
+  let blob: Blob;
+  if (res.body && typeof res.body.getReader === "function") {
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let loadedBytes = 0;
+    let lastEmitAt = 0;
+    try {
+      while (true) {
+        if (options?.signal?.aborted) {
+          throw new DOMException("下载已取消", "AbortError");
+        }
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value && value.byteLength > 0) {
+          chunks.push(value);
+          loadedBytes += value.byteLength;
+          const now = Date.now();
+          if (now - lastEmitAt >= PROGRESS_THROTTLE_MS || loadedBytes >= totalBytes) {
+            lastEmitAt = now;
+            onProgress?.({
+              phase: "downloading",
+              loadedBytes,
+              totalBytes,
+              percent:
+                totalBytes > 0
+                  ? Math.min(99, Math.round((loadedBytes / totalBytes) * 100))
+                  : null,
+              fileName,
+            });
+          }
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    blob = new Blob(chunks as BlobPart[], { type: contentType });
+  } else {
+    blob = await res.blob();
+  }
+
+  const finalTotal = totalBytes || blob.size;
+  onProgress?.({
+    phase: "saving",
+    loadedBytes: blob.size,
+    totalBytes: finalTotal,
+    percent: 100,
+    fileName,
+  });
+
+  const blobUrl = URL.createObjectURL(blob);
+  triggerBlobAnchorDownload(blobUrl, fileName);
+
+  if (options?.keepBlobUrl) {
+    return {
+      fileName,
+      sizeBytes: blob.size,
+      blobUrl,
+    };
+  }
+
+  // 保留足够时间窗口供桌面端保存对话框完成读取
+  window.setTimeout(() => URL.revokeObjectURL(blobUrl), BLOB_REVOKE_DELAY_MS);
+  return {
+    fileName,
+    sizeBytes: blob.size,
+  };
+}
+
+/**
+ * 通过同源 fetch 读取文件字节并使用 Blob URL 触发浏览器或桌面端另存为下载。
+ * 延迟释放 Blob URL，避免 WebView2 弹出系统保存对话框期间提前失效导致保存失败。
+ */
+export async function downloadFileViaBlob(
+  url: string,
+  fallbackName: string,
+): Promise<string> {
+  const result = await downloadFileViaBlobWithProgress(url, fallbackName);
+  return result.fileName;
 }

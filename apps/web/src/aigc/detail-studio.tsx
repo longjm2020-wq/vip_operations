@@ -60,7 +60,10 @@ import {
 } from "../../../../packages/aigc-engine/vendor/shared/detail-overlay-layout.mjs";
 import { SetupStep } from "./detail-studio/SetupStep";
 import { StudioWorkspaceStep } from "./detail-studio/StudioWorkspaceStep";
-import { downloadFileViaBlob } from "./detail-studio/download-utils";
+import {
+  startBackgroundExportTask,
+  useExportDownloads,
+} from "./detail-studio/export-download-manager";
 import { computeAutoContrastForUrl } from "./detail-studio/InteractiveOverlayCanvas";
 import { LibraryModals } from "./detail-studio/LibraryModals";
 import {
@@ -81,6 +84,19 @@ import {
   type StudioStep,
 } from "./detail-studio/types";
 import "./detail-studio.css";
+
+const EXPORT_PLATFORM_LABELS: Record<string, string> = {
+  taobao: "天猫 / 淘宝切片包",
+  jd: "京东切片包",
+  vipshop: "唯品会切片包",
+  douyin: "抖音电商切片包",
+  xiaohongshu: "小红书图组包",
+  pdd: "拼多多切片包",
+  wechat: "微信小店切片包",
+  dewu: "得物切片包",
+  overseas: "Amazon / Shopify 切片包",
+  original: "透明分层 PNG + PSD 图层包",
+};
 
 export interface DetailStudioProps {
   initial: Item;
@@ -1994,66 +2010,84 @@ export function DetailStudio({
     }
   };
 
-  const downloadScopedPsd = async (scope: "detail_merged" | "detail_zip" | "main_zip") => {
-    setBusy("export");
-    try {
-      const saved = await save();
-      const gap = Math.max(0, Math.min(120, Math.round(Number(saved.editorialConfig?.screenGapPx ?? 0))));
-      const gapColor = String(saved.editorialConfig?.screenGapColor || "").trim();
-      const params = new URLSearchParams({ scope });
-      if (scope === "detail_merged") {
-        if (gap > 0) params.set("gap", String(gap));
-        if (/^#[0-9a-fA-F]{6}$/.test(gapColor)) params.set("gapColor", gapColor);
-      }
-      const fallbackName =
-        scope === "detail_merged"
-          ? "整套详情页-合并长图.psd"
-          : scope === "main_zip"
-            ? "整套主图-PSD包.zip"
-            : "整套详情页-PSD包.zip";
-      const fileName = await downloadFileViaBlob(
-        `/api/v1/aigc/detail-projects/${encodeURIComponent(saved.id)}/export-psd?${params.toString()}`,
-        fallbackName,
-      );
-      message.success(`已开始下载 ${fileName}（含原生可编辑文字层）`);
-    } catch (e: unknown) {
-      message.error(e instanceof Error ? e.message : "导出 PSD 失败");
-    } finally {
-      setBusy("");
+  const exportDownloads = useExportDownloads();
+
+  const downloadScopedPsd = (scope: "detail_merged" | "detail_zip" | "main_zip") => {
+    const scopeTitle =
+      scope === "detail_merged"
+        ? "整套详情页 · 合并长图 PSD"
+        : scope === "main_zip"
+          ? "整套商品主图 · 分图 PSD 包"
+          : "整套详情页 · 分屏 PSD 包";
+    const fallbackName =
+      scope === "detail_merged"
+        ? "整套详情页-合并长图.psd"
+        : scope === "main_zip"
+          ? "整套主图-PSD包.zip"
+          : "整套详情页-PSD包.zip";
+    const res = startBackgroundExportTask({
+      dedupeKey: `psd:${draft.id}:${scope}`,
+      title: scopeTitle,
+      projectName: draft.name || "详情页项目",
+      fallbackName,
+      prepare: async () => {
+        const saved = await save();
+        const gap = Math.max(0, Math.min(120, Math.round(Number(saved.editorialConfig?.screenGapPx ?? 0))));
+        const gapColor = String(saved.editorialConfig?.screenGapColor || "").trim();
+        const params = new URLSearchParams({ scope });
+        if (scope === "detail_merged") {
+          if (gap > 0) params.set("gap", String(gap));
+          if (/^#[0-9a-fA-F]{6}$/.test(gapColor)) params.set("gapColor", gapColor);
+        }
+        return `/api/v1/aigc/detail-projects/${encodeURIComponent(saved.id)}/export-psd?${params.toString()}`;
+      },
+      onDone: (fileName) => message.success(`导出完成：${fileName}，已弹出保存面板`),
+      onError: (msg) => message.error(msg || "导出 PSD 失败"),
+    });
+    if (res.duplicate) {
+      message.info("该 PSD 正在后台导出下载中，可在右下角查看进度");
+    } else {
+      message.info("已加入后台下载队列，可在右下角查看进度或收起静默下载");
     }
   };
 
-  const exportZip = async (platform: string) => {
-    setBusy("export");
-    try {
-      const saved = await save();
-      const hasCustomElements = (saved.modules || []).some(
-        (m: Item) => m.enabled !== false && m.type !== "parse_sheet" && Array.isArray(m.overlay?.elements),
-      );
-      if (hasCustomElements) {
-        const composedRes = await studioApi(`/detail-projects/${saved.id}/compose`, "POST", {
-          theme: globalTheme,
-          autoRetouch: isModelRetouch ? autoRetouch : false,
-        });
-        if (composedRes?.project) {
-          setDraft(composedRes.project);
-          setOutputs(composedRes.project.jobs || []);
+  const exportZip = (platform: string) => {
+    const label = EXPORT_PLATFORM_LABELS[platform] || `${platform} 切片包`;
+    const safeProjectName = (draft.name || "detail").replace(/[\\/:*?"<>|]+/g, "_");
+    const res = startBackgroundExportTask({
+      dedupeKey: `zip:${draft.id}:${platform}`,
+      title: label,
+      projectName: draft.name || "详情页项目",
+      fallbackName: `${safeProjectName}-${platform}.zip`,
+      prepare: async () => {
+        const saved = await save();
+        const hasCustomElements = (saved.modules || []).some(
+          (m: Item) => m.enabled !== false && m.type !== "parse_sheet" && Array.isArray(m.overlay?.elements),
+        );
+        if (hasCustomElements) {
+          const composedRes = await studioApi(`/detail-projects/${saved.id}/compose`, "POST", {
+            theme: globalTheme,
+            autoRetouch: isModelRetouch ? autoRetouch : false,
+          });
+          if (composedRes?.project) {
+            setDraft(composedRes.project);
+            setOutputs(composedRes.project.jobs || []);
+          }
         }
-      }
-      const gap = Math.max(0, Math.min(120, Math.round(Number(saved.editorialConfig?.screenGapPx ?? 0))));
-      const gapColor = String(saved.editorialConfig?.screenGapColor || "").trim();
-      const params = new URLSearchParams({ platform });
-      if (gap > 0) params.set("gap", String(gap));
-      if (/^#[0-9a-fA-F]{6}$/.test(gapColor)) params.set("gapColor", gapColor);
-      window.open(
-        `/api/v1/aigc/detail-projects/${encodeURIComponent(saved.id)}/export-zip?${params.toString()}`,
-        "_blank",
-        "noopener,noreferrer",
-      );
-    } catch (e: unknown) {
-      message.error(e instanceof Error ? e.message : "导出准备失败");
-    } finally {
-      setBusy("");
+        const gap = Math.max(0, Math.min(120, Math.round(Number(saved.editorialConfig?.screenGapPx ?? 0))));
+        const gapColor = String(saved.editorialConfig?.screenGapColor || "").trim();
+        const params = new URLSearchParams({ platform });
+        if (gap > 0) params.set("gap", String(gap));
+        if (/^#[0-9a-fA-F]{6}$/.test(gapColor)) params.set("gapColor", gapColor);
+        return `/api/v1/aigc/detail-projects/${encodeURIComponent(saved.id)}/export-zip?${params.toString()}`;
+      },
+      onDone: (fileName) => message.success(`导出完成：${fileName}，已弹出保存面板`),
+      onError: (msg) => message.error(msg || "导出切片包失败"),
+    });
+    if (res.duplicate) {
+      message.info("该平台切片包正在后台导出下载中，可在右下角查看进度");
+    } else {
+      message.info("已加入后台下载队列，可在右下角查看进度或收起静默下载");
     }
   };
 
@@ -2326,9 +2360,10 @@ export function DetailStudio({
             size="small"
             type="primary"
             icon={<DownloadOutlined />}
-            loading={busy === "export"}
           >
-            导出切片包
+            {exportDownloads.activeCount > 0
+              ? `导出切片包 (${exportDownloads.activeCount})`
+              : "导出切片包"}
           </Button>
         </Dropdown>
         <Dropdown menu={{ items: moreMenuItems }} trigger={["click"]} placement="bottomRight">
@@ -2644,7 +2679,9 @@ export function DetailStudio({
           canLocalFaceLock={localFaceLockSupported}
           regenerateOtherModelModules={regenerateOtherModelModules}
           optimizeModuleContrast={optimizeModuleContrast}
-          downloadScopedPsd={downloadScopedPsd}
+          downloadScopedPsd={async (scope) => {
+            downloadScopedPsd(scope);
+          }}
           runAction={runAction}
           onSuccess={(msg) => message.success(msg)}
           onError={(msg) => message.error(msg)}
