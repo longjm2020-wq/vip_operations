@@ -6,7 +6,9 @@ using System.IO;
 using System.Linq;
 using System.Management;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -40,7 +42,13 @@ static class IsolatedWindows {
     }
     public static EventWaitHandle ParentLink(int session){
         if(session<=0 || session!=ChildId())throw new InvalidOperationException("请重新核对 AI 桌面连接。");
-        return new EventWaitHandle(true,EventResetMode.ManualReset,Link((uint)session));
+        string name=Link((uint)session);
+        var security=new EventWaitHandleSecurity();
+        security.AddAccessRule(new EventWaitHandleAccessRule(WindowsIdentity.GetCurrent().User,EventWaitHandleRights.FullControl,AccessControlType.Allow));
+        bool createdNew;
+        var handle=new EventWaitHandle(true,EventResetMode.ManualReset,name,out createdNew,security);
+        if(!createdNew)handle.Set();
+        return handle;
     }
     public static bool Guest { get; private set; }
     public static bool Configure(string[] args) {

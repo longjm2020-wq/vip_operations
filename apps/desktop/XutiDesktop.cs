@@ -224,6 +224,21 @@ sealed class AssistantForm : Form {
     WindowChoice selected;
     bool polling, working, armed, closing, captureBlocked, allowing;
     bool manualPauseSent, manualPausePending;
+    bool explicitTakeoverOnly = true;
+    bool manualTakeoverActive;
+    public Func<bool> ExternalAutomationActiveCheck;
+    public event Action ExternalEscStopRequested;
+    public bool IsAutomationRunning {
+        get { return !closing && taskId.Length > 0 && (state == "RUNNING" || (state == "WAITING" && (allowing || armed))); }
+    }
+    public bool IsManualTakeover {
+        get { return !closing && manualTakeoverActive && taskId.Length > 0 && (state == "PAUSED" || state == "NEEDS_USER"); }
+    }
+    public string GetAutomationPipeState() {
+        if (IsAutomationRunning) return "running";
+        if (IsManualTakeover) return "takeover";
+        return "idle";
+    }
     bool observingForeground;
     DateTime foregroundInputAt;
     sealed class ForegroundInUse : Exception {}
@@ -295,7 +310,7 @@ sealed class AssistantForm : Form {
         layout.Controls.Add(instruction); layout.Controls.Add(status);
         var controls = new FlowLayoutPanel { AutoSize = true };
         controls.Controls.Add(allow); controls.Controls.Add(pause); controls.Controls.Add(stop); layout.Controls.Add(controls);
-        layout.Controls.Add(new Label { AutoSize = true, MaximumSize = new Size(570, 0), Margin = new Padding(0, 10, 0, 8), Text = "点击鼠标、滚轮或按键会暂停；仅移动鼠标不会中断。登录、付款、发送和删除仍由你接手。" });
+        layout.Controls.Add(new Label { AutoSize = true, MaximumSize = new Size(570, 0), Margin = new Padding(0, 10, 0, 8), Text = "AI 桌面运行期间不会因主屏操作中断；如需手动处理请点击顶部「人工接管」，按 Esc 键可随时退出 AI 操作。" });
         var advancedToggle = new Button { Text = "高级设置 ▸", AutoSize = true, Margin = new Padding(0, 12, 0, 5) };
         var advanced = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Visible = false, MaximumSize = new Size(580, 0) };
         advancedPanel=advanced;
@@ -495,24 +510,15 @@ sealed class AssistantForm : Form {
     async Task HandleHudControl(string action) {
         if (closing) return;
         if (action == "stop") {
-            await StopTask();
+            await ExitAutomationByEscAsync();
             return;
         }
         if (action == "pause") {
-            LocalPause();
-            RestoreSelfAfterTask();
-            await Safe(async delegate() {
-                await Control("pause", "你已从悬浮条暂停操作");
-                status.Text = "已暂停";
-                SyncSkydiveHud(false);
-            });
+            await RequestManualTakeoverAsync("你已从悬浮条暂停操作");
             return;
         }
         if (action == "resume") {
-            await Safe(async delegate() {
-                await Control("resume", "你已从悬浮条继续操作");
-                if (!polling) await Poll();
-            });
+            await ResumeFromTakeoverAsync("你已从悬浮条继续操作");
         }
     }
     public void StartEngine() {
@@ -529,14 +535,27 @@ sealed class AssistantForm : Form {
     void StartProtection() {
         if(closing || EngineReady) return;
         try {
-            stopKey=new Native.StopKey(()=>{if(IndependentStop!=null)IndependentStop();LocalPause();BeginInvoke(new Action(async()=>await StopTask()));});
-            inputHook=new Native.Hook(ManualInput, () => {
+            stopKey=new Native.StopKey(()=>{
                 if(IndependentStop!=null)IndependentStop();
                 LocalPause();
-                BeginInvoke(new Action(async()=>await StopTask()));
-            }, escDoubleTap, deadbandGuard);
+                BeginInvoke(new Action(async()=>await ExitAutomationByEscAsync()));
+            });
+            inputHook=new Native.Hook(null, () => {
+                if (IsAutomationRunning || IsManualTakeover) {
+                    LocalPause();
+                    if (IsHandleCreated && !closing) {
+                        BeginInvoke(new Action(async () => await ExitAutomationByEscAsync()));
+                    }
+                } else if (ExternalAutomationActiveCheck != null && ExternalAutomationActiveCheck()) {
+                    if (IsHandleCreated && !closing) {
+                        BeginInvoke(new Action(() => {
+                            if (ExternalEscStopRequested != null) ExternalEscStopRequested();
+                        }));
+                    }
+                }
+            }, () => IsAutomationRunning || IsManualTakeover || (ExternalAutomationActiveCheck != null && ExternalAutomationActiveCheck()));
             EngineError="";
-            stop.Text="停止 ("+StopShortcut+")";
+            stop.Text="退出 (Esc / "+StopShortcut+")";
             status.Text=Connected?"正在接收电脑任务。":"连接后等待网站发送任务。";
         } catch(Exception ex) {
             ReleaseProtection();
@@ -883,13 +902,75 @@ sealed class AssistantForm : Form {
             return mode == "dry_run" || mode == "guide" || mode == "background";
         }
     }
+    void TriggerExplicitPause(string note) {
+        if (closing || manualPauseSent) return;
+        manualPauseSent = true;
+        manualPausePending = true;
+        string id = taskId, connectionToken = token;
+        manualPauseNote = note;
+        if (allowing) startFailureNote = manualPauseNote;
+        LocalPause();
+        long version = epoch;
+        manualPauseVersion = version;
+        status.Text = note;
+        Action send = async () => await Safe(async () => await ReportManualPause(id, connectionToken, version, note));
+        if (manualPauseDispatch != null) manualPauseDispatch(send);
+        else if (IsHandleCreated && !closing) BeginInvoke(send);
+    }
+    public async Task RequestManualTakeoverAsync(string note = null) {
+        if (closing || taskId.Length == 0) return;
+        manualTakeoverActive = true;
+        RestoreSelfAfterTask();
+        string msg = String.IsNullOrEmpty(note) ? "你已点击人工接管，当前由你控制桌面" : note;
+        TriggerExplicitPause(msg);
+        if (manualPauseDispatch == null && state == "RUNNING") {
+            state = "PAUSED";
+        }
+        SyncSkydiveHud(false);
+        ShowTaskControls();
+        if (Changed != null) Changed();
+        await Task.FromResult(0);
+    }
+    public async Task ResumeFromTakeoverAsync(string note = null) {
+        manualTakeoverActive = false;
+        if (closing || taskId.Length == 0) {
+            if (Changed != null) Changed();
+            return;
+        }
+        string msg = String.IsNullOrEmpty(note) ? "已交回 AI 桌面自动运行" : note;
+        await Safe(async () => {
+            await Control("resume", msg);
+            if (!polling) await Poll();
+        });
+        SyncSkydiveHud(false);
+        ShowTaskControls();
+        if (Changed != null) Changed();
+    }
+    public async Task ExitAutomationByEscAsync() {
+        manualTakeoverActive = false;
+        if (closing) return;
+        LocalPause();
+        RestoreSelfAfterTask();
+        if (taskId.Length > 0 && token.Length > 0) {
+            await Safe(async () => {
+                await Control("stop", "你已按 Esc 退出 AI 桌面操作");
+                state = "CANCELED";
+                status.Text = "已按 Esc 退出 AI 桌面操作";
+            });
+        }
+        SyncSkydiveHud(false);
+        ShowTaskControls();
+        if (Changed != null) Changed();
+    }
     void ManualInput(string reason) {
         lastPhysicalInput=DateTime.UtcNow;
+        // 显式人工接管模式下：只要人工不主动点「人工接管」，主屏普通键鼠操作不再让路或中断 AI 自动运行
+        if(explicitTakeoverOnly) return;
         if(locatingWeCom) return; // No desktop input is sent while locating. Check idle and the current claim before focusing.
-        if(SkydiveHud.ContainsScreenPoint(Cursor.Position) || SkydiveHud.IsHudWindow(Native.ForegroundWindowHandle())) return;
+        if(SkydiveHud.ContainsScreenPoint(Cursor.Position) || SkydiveHud.IsHudWindow(Native.ForegroundWindowHandle()) || AiAutomationBanner.ContainsScreenPoint(Cursor.Position) || AiAutomationBanner.IsBannerWindow(Native.ForegroundWindowHandle())) return;
         if(backgroundAttemptId.Length>0 || (fileCopy!=null && fileCopy.PasteIssued && working))return;
         if((!armed && !allowing) || closing || manualPauseSent) return;
-        // 预演 / 画圈引导 / 后台无鼠标模式不独占用户键鼠，普通键鼠操作不触发自动暂停（Esc×2 与停止热键仍随时急停）
+        // 预演 / 画圈引导 / 后台无鼠标模式不独占用户键鼠，普通键鼠操作不触发自动暂停（Esc 与停止热键仍随时退出）
         if(IsNonIntrusiveMode) return;
         // 用户刚发完指令在小序桌面端窗口内轻滑滚轮浏览消息时（尚未真正发送键鼠动作），不误杀任务
         if(reason=="检测到你滚动鼠标" && String.IsNullOrEmpty(executingKind) && Native.IsSelfForeground()) return;
@@ -898,14 +979,8 @@ sealed class AssistantForm : Form {
             status.Text=WaitingForForeground;
             return;
         }
-        manualPauseSent=true;manualPausePending=true;
-        string id=taskId, connectionToken=token;
-        manualPauseNote=reason+(executingKind=="type" ? "；文字输入已暂停，请核对已输入部分后继续" : "，已暂停");
-        if(allowing) startFailureNote=manualPauseNote;
-        LocalPause();long version=epoch;manualPauseVersion=version;string note=manualPauseNote;
-        status.Text=note;
-        Action send=async()=>await Safe(async()=>await ReportManualPause(id,connectionToken,version,note));
-        if(manualPauseDispatch!=null)manualPauseDispatch(send);else BeginInvoke(send);
+        string note=reason+(executingKind=="type" ? "；文字输入已暂停，请核对已输入部分后继续" : "，已暂停");
+        TriggerExplicitPause(note);
     }
     async Task ReportManualPause(string id,string connectionToken,long version,string note) {
         try {
@@ -1176,9 +1251,10 @@ sealed class AssistantForm : Form {
                 }
             }
             task = D(result.ContainsKey("task") ? result["task"] : null);
-            if (task.Count == 0) { taskId = ""; state = ""; allow.Enabled = false; LocalPause(); RestoreSelfAfterTask(); SyncSkydiveHud(false); if (!working && !HasActiveLocalScripts && !localPythonSetupRunning) status.Text = "暂无进行中的电脑任务；结果可在网站查看。"; return; }
+            if (task.Count == 0) { taskId = ""; state = ""; manualTakeoverActive = false; allow.Enabled = false; LocalPause(); RestoreSelfAfterTask(); SyncSkydiveHud(false); if (!working && !HasActiveLocalScripts && !localPythonSetupRunning) status.Text = "暂无进行中的电脑任务；结果可在网站查看。"; return; }
             string id = S(task,"id"); state = S(task,"status");
-            if (taskId != id) { LocalPause(); approvedId = ""; autoAttemptedId="";startFailureNote="";nativeAttemptId="";manualPauseSent=false;manualPausePending=false; if(BrowserOnly)RefreshWindows(); }
+            if (taskId != id) { LocalPause(); approvedId = ""; autoAttemptedId="";startFailureNote="";nativeAttemptId="";manualPauseSent=false;manualPausePending=false;manualTakeoverActive=false; if(BrowserOnly)RefreshWindows(); }
+            if (state == "DONE" || state == "CANCELED" || state == "FAILED" || state == "RUNNING") { manualTakeoverActive = false; }
             taskId = id; instruction.Text = S(task,"instruction"); if(!manualPausePending || !new[]{"WAITING","RUNNING"}.Contains(state))status.Text = TaskStage(task);
             allow.Enabled = !captureBlocked && !working && new[]{"WAITING","PAUSED","NEEDS_USER"}.Contains(state);
             if (state != "RUNNING" && armed) { LocalPause(); RestoreSelfAfterTask(); }
@@ -1224,7 +1300,7 @@ sealed class AssistantForm : Form {
         }
         finally { polling = false; if(!closing) { ShowTaskControls(); if(Changed!=null) Changed(); } }
     }
-    bool CanYieldForeground { get { return armed && !allowing && selected!=null && fileCopy==null && activeAuthorizationId.Length>0 && activeAuthorizationId==authorizationId; } }
+    bool CanYieldForeground { get { return !explicitTakeoverOnly && armed && !allowing && selected!=null && fileCopy==null && activeAuthorizationId.Length>0 && activeAuthorizationId==authorizationId; } }
     static bool WaitingForWindow(bool foreground,DateTime inputAt,DateTime now) {
         return !foreground || now-inputAt<TimeSpan.FromSeconds(3);
     }
@@ -1380,6 +1456,11 @@ sealed class AssistantForm : Form {
                 throw new ForegroundInUse();
             }
             observingForeground=false;
+            if(!allowBackgroundAction && !nonIntrusiveMode && !Native.IsForeground(selected)) {
+                // 显式人工接管模式下，主屏短暂切窗不主动中断任务，执行输入前自动将目标窗口拉回前台
+                Native.SetForegroundWindow(selected.Handle);
+                await Task.Delay(120);
+            }
             if(allowBackgroundAction) checkObserve(); else checkInput();
             if(S(command,"requestId")!=requestId) throw new Exception("待执行步骤来自旧画面，请核对窗口后继续");
             Native.ValidateAction(action);
@@ -1955,11 +2036,16 @@ sealed class AssistantForm : Form {
                 }
                 newTask();int calls=0;string firstTask=form.taskId,firstToken=form.token;
                 var queued=new List<Action>();form.manualPauseDispatch=queued.Add;form.allowing=true;form.executingKind="type";
+                if(!form.explicitTakeoverOnly || form.CanYieldForeground)throw new Exception("Explicit takeover mode must be enabled by default without passive yielding");
                 form.ManualInput(Native.KeyInputReason(0x0100,0));
-                long pauseVersion=form.manualPauseVersion;
                 form.ManualInput(Native.MouseInputReason(0x0201,0));
-                if(queued.Count!=1||form.armed||!form.manualPauseNote.Contains("文字输入已暂停"))throw new Exception("Manual takeover was not deduplicated or type reason missing");
-                fake.Reply=req=>{calls++;if(!req.RequestUri.AbsolutePath.EndsWith("/"+firstTask+"/control"))throw new Exception("Pause targeted another task");return TestResponse(200,"{\"data\":{\"status\":\"PAUSED\",\"stage\":\"manual key\"}}");};
+                form.ManualInput(Native.MouseInputReason(0x020A,0));
+                if(queued.Count!=0||form.manualPausePending||form.foregroundInputAt!=DateTime.MinValue)throw new Exception("Physical input must not auto-pause or yield AI automation in explicit takeover mode");
+                form.TriggerExplicitPause("你已点击人工接管，当前由你控制桌面");
+                long pauseVersion=form.manualPauseVersion;
+                form.TriggerExplicitPause("duplicate takeover");
+                if(queued.Count!=1||form.armed||!form.manualPauseNote.Contains("人工接管"))throw new Exception("Explicit manual takeover was not deduplicated");
+                fake.Reply=req=>{calls++;if(!req.RequestUri.AbsolutePath.EndsWith("/"+firstTask+"/control"))throw new Exception("Pause targeted another task");return TestResponse(200,"{\"data\":{\"status\":\"PAUSED\",\"stage\":\"manual takeover\"}}");};
                 form.ReportManualPause(firstTask,firstToken,pauseVersion,form.manualPauseNote).GetAwaiter().GetResult();
                 if(calls!=1||form.state!="PAUSED"||form.manualPausePending)throw new Exception("Manual pause was not reported once");
                 form.taskId=Guid.NewGuid().ToString();
@@ -1967,12 +2053,12 @@ sealed class AssistantForm : Form {
                 form.ReportManualPause(form.taskId,new string('b',64),form.epoch,"old token").GetAwaiter().GetResult();
                 form.ReportManualPause(form.taskId,form.token,form.epoch-1,"old epoch").GetAwaiter().GetResult();
                 if(calls!=1)throw new Exception("Stale pause reached the API");
-                newTask();form.allowing=true;form.executingKind="";form.ManualInput(Native.MouseInputReason(0x020A,0));
+                newTask();form.allowing=true;form.executingKind="";form.TriggerExplicitPause("你已点击人工接管");
                 pauseVersion=form.manualPauseVersion;firstTask=form.taskId;firstToken=form.token;
                 fake.Reply=req=>{form.LocalPause();throw new HttpRequestException("pause network failure");};
                 try{form.ReportManualPause(firstTask,firstToken,pauseVersion,form.manualPauseNote).GetAwaiter().GetResult();}catch(HttpRequestException){}
                 if(form.manualPausePending)throw new Exception("Failed pause retained a pending flag after epoch changed");
-                newTask();form.armed=true;form.working=true;form.observingForeground=true;
+                newTask();form.armed=true;form.working=true;form.observingForeground=true;form.explicitTakeoverOnly=false;
                 form.selected=new WindowChoice();form.activeAuthorizationId=form.authorizationId;
                 int previousPauseCount=queued.Count;long activeEpoch=form.epoch;
                 form.ManualInput(Native.KeyInputReason(0x0100,0));
@@ -1980,7 +2066,7 @@ sealed class AssistantForm : Form {
                 if(inputAt==DateTime.MinValue || !form.armed || form.epoch!=activeEpoch || queued.Count!=previousPauseCount ||
                    !WaitingForWindow(true,inputAt,inputAt.AddSeconds(1)) || !WaitingForWindow(false,inputAt,inputAt.AddMinutes(1)) ||
                    WaitingForWindow(true,inputAt,inputAt.AddSeconds(4)))throw new Exception("User input during observation must yield until the original window is idle");
-                form.LocalPause();form.selected=null;form.activeAuthorizationId="";
+                form.LocalPause();form.selected=null;form.activeAuthorizationId="";form.explicitTakeoverOnly=true;
                 if(form.foregroundInputAt!=DateTime.MinValue || form.CanYieldForeground)throw new Exception("Explicit pause retained an automatic continuation");
                 newTask();int starts=0;form.startWindowOverride=()=>{starts++;return null;};calls=0;
                 fake.Reply=req=>{calls++;var body=D(form.json.DeserializeObject(req.Content.ReadAsStringAsync().GetAwaiter().GetResult()));if(S(body,"action")!="handoff"||!body.ContainsKey("startupFailure")||!Convert.ToBoolean(body["startupFailure"]))throw new Exception("Startup failure was not marked");return TestResponse(200,"{\"data\":{\"status\":\"NEEDS_USER\",\"stage\":\"Open an application then continue\"}}");};
@@ -3267,15 +3353,22 @@ static partial class Native {
             if(Handle!=IntPtr.Zero) { UnregisterHotKey(Handle,Id);DestroyHandle(); }
         }
     }
+    public static bool ShouldTriggerSingleEscStop(int message,uint flags,uint vk,bool automationActive) {
+        if(!automationActive)return false;
+        if((flags&0x12)!=0)return false; // 排除 SendInput / 低完整性注入按键，避免误停 AI 模拟按 Esc
+        return (message==0x0100||message==0x0104) && vk==0x1B;
+    }
     public sealed class Hook : IDisposable {
         readonly HookProc mouseProc,keyProc;readonly IntPtr mouse,key;
-        public Hook(Action<string> pause) : this(pause, null, null, null) {}
-        public Hook(Action<string> pause, Action emergencyStop, EscDoubleTapDetector escDetector, MouseDeadbandGuard deadband) {
+        public Hook(Action<string> pause) : this(pause, null, null, null, null) {}
+        public Hook(Action<string> pause, Action emergencyStop, EscDoubleTapDetector escDetector, MouseDeadbandGuard deadband) : this(pause, emergencyStop, escDetector, deadband, null) {}
+        public Hook(Action<string> pause, Action emergencyStop, Func<bool> isAutomationActiveForEsc) : this(pause, emergencyStop, null, null, isAutomationActiveForEsc) {}
+        Hook(Action<string> pause, Action emergencyStop, EscDoubleTapDetector escDetector, MouseDeadbandGuard deadband, Func<bool> isAutomationActiveForEsc) {
             mouseProc=(n,w,l)=>{
-                if(n>=0){
+                if(n>=0 && pause!=null){
                     var info=(MouseHook)Marshal.PtrToStructure(l,typeof(MouseHook));
                     int msg=w.ToInt32();
-                    if((info.flags&3)==0 && msg==0x0200 && deadband!=null && !SkydiveHud.ContainsScreenPoint(new Point(info.point.X, info.point.Y)) && !SkydiveHud.IsHudWindow(ForegroundWindowHandle()) && deadband.CheckExceeded(info.point.X, info.point.Y)) {
+                    if((info.flags&3)==0 && msg==0x0200 && deadband!=null && !SkydiveHud.ContainsScreenPoint(new Point(info.point.X, info.point.Y)) && !SkydiveHud.IsHudWindow(ForegroundWindowHandle()) && !AiAutomationBanner.ContainsScreenPoint(new Point(info.point.X, info.point.Y)) && !AiAutomationBanner.IsBannerWindow(ForegroundWindowHandle()) && deadband.CheckExceeded(info.point.X, info.point.Y)) {
                         pause("检测到你大幅移动鼠标，已交还控制权");
                     } else {
                         string reason=MouseInputReason(msg,info.flags);
@@ -3288,14 +3381,21 @@ static partial class Native {
                 if(n>=0){
                     var info=(KeyHook)Marshal.PtrToStructure(l,typeof(KeyHook));
                     int msg=w.ToInt32();
-                    if((info.flags&0x12)==0 && (msg==0x0100||msg==0x0104) && info.vk==0x1B && escDetector!=null && emergencyStop!=null) {
-                        if(escDetector.RegisterEscDown(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())) {
+                    if(emergencyStop!=null) {
+                        if(escDetector!=null) {
+                            if((info.flags&0x12)==0 && (msg==0x0100||msg==0x0104) && info.vk==0x1B && escDetector.RegisterEscDown(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())) {
+                                emergencyStop();
+                                return CallNextHookEx(IntPtr.Zero,n,w,l);
+                            }
+                        } else if(ShouldTriggerSingleEscStop(msg,info.flags,info.vk,isAutomationActiveForEsc==null || isAutomationActiveForEsc())) {
                             emergencyStop();
                             return CallNextHookEx(IntPtr.Zero,n,w,l);
                         }
                     }
-                    string reason=KeyInputReason(msg,info.flags);
-                    if(reason!=null)pause(reason);
+                    if(pause!=null) {
+                        string reason=KeyInputReason(msg,info.flags);
+                        if(reason!=null)pause(reason);
+                    }
                 }
                 return CallNextHookEx(IntPtr.Zero,n,w,l);
             };
@@ -3331,6 +3431,10 @@ static partial class Native {
             }
             foreach(int message in new[]{0x0101,0x0105})if(KeyInputReason(message,0)!=null)throw new Exception("Key release incorrectly took over");
             foreach(int message in new[]{0x0100,0x0104})if(KeyInputReason(message,0)==null||KeyInputReason(message,0x10)!=null||KeyInputReason(message,2)!=null)throw new Exception("Physical/injected key classification incorrect");
+            if(!ShouldTriggerSingleEscStop(0x0100,0,0x1B,true))throw new Exception("Physical Esc during active automation must trigger exit");
+            if(ShouldTriggerSingleEscStop(0x0100,0,0x1B,false))throw new Exception("Physical Esc while idle must not trigger exit");
+            if(ShouldTriggerSingleEscStop(0x0100,0x10,0x1B,true))throw new Exception("Injected Esc must not stop AI automation");
+            if(ShouldTriggerSingleEscStop(0x0100,0,0x41,true))throw new Exception("Non-Esc key must not trigger Esc exit");
             var j=new JavaScriptSerializer();Action<string> valid=s=>ValidateAction(AssistantForm.D(j.DeserializeObject(s)));
             valid("{\"kind\":\"type\",\"text\":\"整理成三项：你好\"}");
             valid("{\"kind\":\"click\",\"x\":500,\"y\":1000,\"button\":\"left\"}");

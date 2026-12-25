@@ -23,16 +23,73 @@ static class ChildWorker {
     static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe,out uint process);
     [DllImport("kernel32.dll",SetLastError=true)]
     static extern bool GetNamedPipeClientProcessId(SafePipeHandle pipe,out uint process);
+    [DllImport("kernel32.dll",SetLastError=true)]
+    static extern IntPtr OpenProcess(uint desiredAccess,bool inheritHandle,uint processId);
+    [DllImport("kernel32.dll",SetLastError=true,CharSet=CharSet.Unicode)]
+    static extern bool QueryFullProcessImageName(IntPtr hProcess,uint flags,StringBuilder exeName,ref uint size);
+    [DllImport("kernel32.dll",SetLastError=true)]
+    static extern bool CloseHandle(IntPtr hObject);
+    [DllImport("wtsapi32.dll",SetLastError=true)]
+    static extern bool WTSQuerySessionInformation(IntPtr hServer,int sessionId,int infoClass,out IntPtr buffer,out uint bytesReturned);
+    [DllImport("wtsapi32.dll",SetLastError=true)]
+    static extern void WTSFreeMemory(IntPtr memory);
 
+    const uint ProcessQueryLimitedInformation=0x1000;
+    const int WtsConnectState=8;
     static readonly int Here=Process.GetCurrentProcess().SessionId;
     static string PipeName(int child){return "Xuti.Child.Setup."+WindowsIdentity.GetCurrent().User.Value+"."+child;}
+
+    /// <summary>安全读取跨会话进程可执行文件完整路径，规避不同权限下访问 MainModule 失败的问题。</summary>
+    static string GetProcessImagePath(int pid){
+        IntPtr handle=OpenProcess(ProcessQueryLimitedInformation,false,(uint)pid);
+        if(handle!=IntPtr.Zero){
+            try{
+                uint size=1024;
+                var buffer=new StringBuilder((int)size);
+                if(QueryFullProcessImageName(handle,0,buffer,ref size))return buffer.ToString();
+            }finally{
+                CloseHandle(handle);
+            }
+        }
+        try{
+            using(var process=Process.GetProcessById(pid))return process.MainModule.FileName;
+        }catch{
+            return "";
+        }
+    }
+
+    static bool IsCurrentProcessElevated(){
+        try{
+            var identity=WindowsIdentity.GetCurrent();
+            return identity!=null && new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+        }catch{
+            return false;
+        }
+    }
+
+    /// <summary>检查目标 Windows 子会话是否处于 WTSActive 就绪态（查询失败时不阻断）。</summary>
+    internal static bool IsSessionActive(int sessionId){
+        IntPtr buffer=IntPtr.Zero;
+        uint bytes=0;
+        try{
+            if(!WTSQuerySessionInformation(IntPtr.Zero,sessionId,WtsConnectState,out buffer,out bytes) || buffer==IntPtr.Zero || bytes<4)return true;
+            return Marshal.ReadInt32(buffer)==0; // WTSActive
+        }catch{
+            return true;
+        }finally{
+            if(buffer!=IntPtr.Zero)WTSFreeMemory(buffer);
+        }
+    }
+
     static bool SameClient(PipeStream pipe,int expected,bool server){
         uint pid;
         if(!(server?GetNamedPipeServerProcessId(pipe.SafePipeHandle,out pid):GetNamedPipeClientProcessId(pipe.SafePipeHandle,out pid)))return false;
         using(var process=Process.GetProcessById((int)pid)){
             int session=process.SessionId;
+            string imagePath=GetProcessImagePath((int)pid);
             return session>0 && session!=Here && (expected==0||session==expected) &&
-                String.Equals(process.MainModule.FileName,Application.ExecutablePath,StringComparison.OrdinalIgnoreCase);
+                imagePath.Length>0 &&
+                String.Equals(imagePath,Application.ExecutablePath,StringComparison.OrdinalIgnoreCase);
         }
     }
     public static void Validate(Dictionary<string,object> data,string action){
@@ -61,6 +118,21 @@ static class ChildWorker {
     }
     static async Task<string> Handle(AssistantForm form,string command){
         if(!IsolatedWindows.Child || !IsolatedWindows.Alive || !form.EngineReady)return "not-ready";
+        if(command=="state"){
+            return form.GetAutomationPipeState();
+        }
+        if(command=="takeover"){
+            await form.RequestManualTakeoverAsync("已切换为人工接管 AI 桌面");
+            return form.GetAutomationPipeState();
+        }
+        if(command=="resume"){
+            await form.ResumeFromTakeoverAsync("已交回 AI 桌面自动运行");
+            return form.GetAutomationPipeState();
+        }
+        if(command=="stop"){
+            await form.ExitAutomationByEscAsync();
+            return "idle";
+        }
         if(command=="status"){
             await form.RefreshStatus();
         }else if(Regex.IsMatch(command,@"\Apair [0-9a-f]{32}\z")){
@@ -123,8 +195,13 @@ static class ChildWorker {
     }
 
     // Windows supports targeting an interactive session with RunEx. No triggers,
-    // passwords, highest privileges or startup entries, and no caller-supplied arguments.
+    // passwords or startup entries, and no caller-supplied arguments.
     public static void Launch(int child,CancellationToken stop){
+        string diag;
+        Launch(child,stop,out diag);
+    }
+    internal static void Launch(int child,CancellationToken stop,out string diagnostic){
+        diagnostic="";
         if(child<=0 || Here==child || IsolatedWindows.Child || IsolatedWindows.Guest || IsolatedWindows.ChildId()!=child)throw Invalid();
         string name="Xuti-Child-"+Guid.NewGuid().ToString("N");
         dynamic scheduler=Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service",true));
@@ -135,32 +212,54 @@ static class ChildWorker {
         def.RegistrationInfo.Description="小序 · 仅此次连接，在本机 Windows 子会话启动接单窗口";
         def.Principal.UserId=user;
         def.Principal.LogonType=3; // interactive token
-        def.Principal.RunLevel=0;
+        def.Principal.RunLevel=IsCurrentProcessElevated()?1:0;
         def.Settings.AllowDemandStart=true;
         def.Settings.DisallowStartIfOnBatteries=false;
         def.Settings.StopIfGoingOnBatteries=false;
         def.Settings.ExecutionTimeLimit="PT0S";
+        def.Settings.MultipleInstances=0;
         dynamic exe=def.Actions.Create(0);
         exe.Path=Application.ExecutablePath;
         exe.Arguments="--child-worker";
         exe.WorkingDirectory=Application.StartupPath;
         stop.ThrowIfCancellationRequested();
-        dynamic task=folder.RegisterTaskDefinition(name,def,2,user,null,3,null);
+        dynamic task=folder.RegisterTaskDefinition(name,def,6,user,null,3,null);
         try{
             if(IsolatedWindows.ChildId()!=child)throw Invalid();
             stop.ThrowIfCancellationRequested();
-            dynamic running=task.RunEx(null,4,child,user);
+            Exception runErr=null;
+            try{
+                dynamic running=task.RunEx(null,4,child,null);
+            }catch(Exception ex1){
+                runErr=ex1;
+                try{
+                    dynamic running=task.RunEx(null,4,child,user);
+                    runErr=null;
+                }catch(Exception ex2){
+                    runErr=ex2;
+                }
+            }
+            if(runErr!=null){
+                diagnostic=runErr.GetType().Name+" 0x"+unchecked((uint)runErr.HResult).ToString("X8");
+                throw runErr;
+            }
             for(int i=0;i<80 && !stop.IsCancellationRequested;i++){
                 if(HasWorker(child))return;
                 Thread.Sleep(125);
             }
-        }finally{folder.DeleteTask(name,0);}
+            diagnostic="WAIT_WORKER_TIMEOUT";
+        }finally{
+            try{folder.DeleteTask(name,0);}catch{}
+        }
     }
     public static bool HasWorker(int target){
         bool found=false;
         foreach(var p in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(Application.ExecutablePath)))using(p){
-            try{if(p.SessionId==target && String.Equals(p.MainModule.FileName,Application.ExecutablePath,StringComparison.OrdinalIgnoreCase))found=true;}
-            catch(InvalidOperationException){}catch(System.ComponentModel.Win32Exception){}
+            try{
+                if(p.SessionId!=target)continue;
+                string imagePath=GetProcessImagePath(p.Id);
+                if(imagePath.Length>0 && String.Equals(imagePath,Application.ExecutablePath,StringComparison.OrdinalIgnoreCase))found=true;
+            }catch(InvalidOperationException){}catch(System.ComponentModel.Win32Exception){}
         }
         return found;
     }
@@ -171,9 +270,12 @@ static class ChildWorker {
         data["deviceId"]=id;
         Validate(data,"workspace-child-allow");
         Validate(data,"workspace-child-check");
-        foreach(string bad in new[]{"workspace-child-pair","workspace-child-start","workspace-child-exec"}){
+        foreach(string bad in new[]{"workspace-child-pair","workspace-child-start","workspace-child-exec","workspace-child-takeover"}){
             try{Validate(data,bad);throw new Exception("Unsafe child operation accepted");}catch(InvalidOperationException){}
         }
+        if(ChildWorkspace.ShouldEnableDisplayInput(false,false))throw new Exception("Display input must stay locked during AI automation");
+        if(!ChildWorkspace.ShouldEnableDisplayInput(true,false))throw new Exception("Display input must unlock during manual takeover");
+        if(!ChildWorkspace.ShouldEnableDisplayInput(false,true))throw new Exception("Display input must unlock for native allow dialog");
         data.Remove("deviceId");data["code"]=new string('a',32);
         Validate(data,"workspace-child-pair");
         foreach(var key in new[]{"path","command","session","token"}){
@@ -188,26 +290,147 @@ static class ChildWorker {
 
 sealed class ChildWorkspace : Form {
     readonly ChildDisplay display=new ChildDisplay();
-    readonly CheckBox viewOnly=new CheckBox{Dock=DockStyle.Top,Height=34,Text="仅查看，不向 AI 桌面转发键鼠",Checked=true};
-    readonly Label hint=new Label{Dock=DockStyle.Top,Height=34,Padding=new Padding(8,6,0,0)};
+    readonly Panel controlBar=new Panel{Dock=DockStyle.Top,Height=42,BackColor=Color.FromArgb(15,23,42),Padding=new Padding(10,6,10,6)};
+    readonly Label modeLabel=new Label{Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,ForeColor=Color.FromArgb(226,232,240),Font=new Font("Microsoft YaHei UI",9.2f,FontStyle.Bold)};
+    readonly Button takeoverButton=new Button{Dock=DockStyle.Right,Width=146,FlatStyle=FlatStyle.Flat,BackColor=Color.FromArgb(37,99,235),ForeColor=Color.White,Cursor=Cursors.Hand,Margin=new Padding(8,0,0,0)};
+    readonly Button exitButton=new Button{Dock=DockStyle.Right,Width=142,FlatStyle=FlatStyle.Flat,BackColor=Color.FromArgb(153,27,27),ForeColor=Color.White,Cursor=Cursors.Hand,Text="退出 AI 操作 (Esc)",Enabled=false};
+    readonly Label hint=new Label{Dock=DockStyle.Top,Height=34,Padding=new Padding(10,7,10,0),BackColor=Color.FromArgb(23,33,56),ForeColor=Color.FromArgb(203,213,225)};
     readonly CancellationTokenSource lifetime=new CancellationTokenSource();
     readonly System.Windows.Forms.Timer monitor=new System.Windows.Forms.Timer{Interval=600};
     readonly Func<bool> authorized;
     EventWaitHandle link;
     int child;
+    int monitorTicks;
     bool busy;
+    bool statePolling;
+    bool manualTakeover;
+    bool awaitingAllowDialog;
+    string childAutomationState="idle";
     string run="",paired="";
     DateTime deadline;
+
+    public bool IsAutomationRunning { get { return childAutomationState=="running"; } }
+    public bool IsManualTakeover { get { return manualTakeover || childAutomationState=="takeover"; } }
+    public bool HasActiveAutomation { get { return IsAutomationRunning || IsManualTakeover; } }
+    public event Action AutomationStateChanged;
+
+    internal static bool ShouldEnableDisplayInput(bool isManualTakeover,bool isAwaitingAllowDialog){
+        return isManualTakeover || isAwaitingAllowDialog;
+    }
+
     public ChildWorkspace(Func<bool> authorized){
         this.authorized=authorized;
         Text="小序 · AI 桌面";Font=new Font("Microsoft YaHei UI",10);
-        ClientSize=new Size(1280,868);AutoScroll=true;
-        Controls.Add(display);Controls.Add(viewOnly);Controls.Add(hint);
-        viewOnly.CheckedChanged+=(s,e)=>display.Enabled=!viewOnly.Checked;
+        ClientSize=new Size(1280,876);AutoScroll=true;
+        takeoverButton.FlatAppearance.BorderSize=0;
+        exitButton.FlatAppearance.BorderSize=0;
+        takeoverButton.Click+=async(s,e)=>{
+            if(manualTakeover) await ReturnToAiAsync();
+            else await EnterManualTakeoverAsync();
+        };
+        exitButton.Click+=async(s,e)=>await StopChildAutomationAsync();
+        var spacer=new Panel{Dock=DockStyle.Right,Width=8,BackColor=Color.Transparent};
+        controlBar.Controls.Add(modeLabel);
+        controlBar.Controls.Add(exitButton);
+        controlBar.Controls.Add(spacer);
+        controlBar.Controls.Add(takeoverButton);
+        Controls.Add(display);Controls.Add(controlBar);Controls.Add(hint);
+        SyncInputLock();
         monitor.Tick+=(s,e)=>{
-            if(!authorized() || (link!=null&&!Connected()))Close();
+            if(!authorized() || (link!=null&&!Connected())){Close();return;}
+            monitorTicks++;
+            if(monitorTicks%2==0 && !busy && !statePolling && Connected()){
+                var ignored=PollChildAutomationStateAsync();
+            }
         };
     }
+
+    void SyncInputLock(){
+        bool allowInput=ShouldEnableDisplayInput(manualTakeover,awaitingAllowDialog);
+        display.Enabled=allowInput;
+        if(manualTakeover){
+            modeLabel.Text="人工接管中 · 主屏键鼠已解锁，可直接操作下方 AI 桌面";
+            modeLabel.ForeColor=Color.FromArgb(253,230,138);
+            takeoverButton.Text="交回 AI 自动运行";
+            takeoverButton.BackColor=Color.FromArgb(13,148,136);
+        }else if(awaitingAllowDialog){
+            modeLabel.Text="请确认首次操作授权 · 授权完成后将自动锁定键鼠隔离";
+            modeLabel.ForeColor=Color.FromArgb(191,219,254);
+            takeoverButton.Text="人工接管 AI 桌面";
+            takeoverButton.BackColor=Color.FromArgb(37,99,235);
+        }else{
+            modeLabel.Text=childAutomationState=="running"
+                ?"AI 自动运行中 · 已隔离主屏键鼠（按 Esc 退出）"
+                :"AI 桌面待命 · 已隔离主屏键鼠，主屏操作不会中断 AI";
+            modeLabel.ForeColor=Color.FromArgb(186,230,253);
+            takeoverButton.Text="人工接管 AI 桌面";
+            takeoverButton.BackColor=Color.FromArgb(37,99,235);
+        }
+        exitButton.Enabled=HasActiveAutomation;
+    }
+
+    void ApplyChildState(string nextState){
+        if(nextState!="running" && nextState!="takeover" && nextState!="idle")return;
+        bool changed=childAutomationState!=nextState;
+        childAutomationState=nextState;
+        if(!IsDisposed)SyncInputLock();
+        if(changed && AutomationStateChanged!=null)AutomationStateChanged();
+    }
+
+    async Task PollChildAutomationStateAsync(){
+        statePolling=true;
+        try{
+            string res=await ChildWorker.Contact(child,"state",lifetime.Token);
+            if(!IsDisposed && Connected())ApplyChildState(res);
+        }catch{}
+        finally{statePolling=false;}
+    }
+
+    public async Task EnterManualTakeoverAsync(){
+        if(IsDisposed)return;
+        manualTakeover=true;
+        SyncInputLock();
+        Activate();
+        if(Connected()){
+            try{
+                string res=await ChildWorker.Contact(child,"takeover",lifetime.Token);
+                if(!IsDisposed)ApplyChildState(res);
+            }catch{
+                hint.Text="已解锁 AI 桌面键鼠，可手动操作。";
+            }
+        }
+        if(AutomationStateChanged!=null)AutomationStateChanged();
+    }
+
+    public async Task ReturnToAiAsync(){
+        if(IsDisposed)return;
+        manualTakeover=false;
+        SyncInputLock();
+        if(Connected()){
+            try{
+                string res=await ChildWorker.Contact(child,"resume",lifetime.Token);
+                if(!IsDisposed)ApplyChildState(res);
+            }catch{
+                hint.Text="已锁定主屏键鼠隔离。";
+            }
+        }
+        if(AutomationStateChanged!=null)AutomationStateChanged();
+    }
+
+    public async Task StopChildAutomationAsync(){
+        if(IsDisposed)return;
+        manualTakeover=false;
+        SyncInputLock();
+        if(Connected()){
+            try{
+                await ChildWorker.Contact(child,"stop",lifetime.Token);
+            }catch{}
+        }
+        ApplyChildState("idle");
+        hint.Text="已退出 AI 桌面当前操作。";
+        if(AutomationStateChanged!=null)AutomationStateChanged();
+    }
+
     protected override bool ShowWithoutActivation {get{return true;}}
     bool Connected(){
         return !IsDisposed && !lifetime.IsCancellationRequested && child>0 && child==IsolatedWindows.ChildId() && display.Connected;
@@ -217,6 +440,9 @@ sealed class ChildWorkspace : Form {
         lifetime.Cancel();
         if(link!=null){link.Reset();link.Dispose();link=null;}
         display.End();
+        childAutomationState="idle";
+        manualTakeover=false;
+        if(AutomationStateChanged!=null)AutomationStateChanged();
         base.OnFormClosing(e);
     }
     protected override void Dispose(bool disposing){
@@ -246,37 +472,50 @@ sealed class ChildWorkspace : Form {
             if(!Connected())throw new InvalidOperationException("AI 桌面未能连接。请重试，仍无法连接时请联系管理员检查远程桌面设置。");
             link=IsolatedWindows.ParentLink(child);
             link.Set();monitor.Start();
-            display.Enabled=!viewOnly.Checked;
+            SyncInputLock();
         }catch{
             if(!IsDisposed)Close();
             throw;
         }
     }
-    bool manualStartup;
     async Task<string> StartWorker(){
         await StartSession();
         hint.Text="AI 桌面已连接，正在准备工作环境…";
         var token=lifetime.Token;
-        bool attempted=false;
-        var until=DateTime.UtcNow.AddSeconds(24);
+        var activeWaitUntil=DateTime.UtcNow.AddSeconds(6);
+        while(Connected() && DateTime.UtcNow<activeWaitUntil){
+            if(ChildWorker.IsSessionActive(child))break;
+            await Task.Delay(300,token);
+        }
+        int launchAttempts=0;
+        DateTime nextLaunchAt=DateTime.MinValue;
+        string lastLaunchError="";
+        var until=DateTime.UtcNow.AddSeconds(28);
         while(Connected() && DateTime.UtcNow<until){
             try{return await ChildWorker.Contact(child,"status",token);}
             catch(TimeoutException){}
-            if(!attempted && !ChildWorker.HasWorker(child)){
-                attempted=true;
-                try{await Task.Run(()=>ChildWorker.Launch(child,token));}
-                catch(Exception){if(!Connected())throw Changed();break;}
+            if(launchAttempts<3 && DateTime.UtcNow>=nextLaunchAt && !ChildWorker.HasWorker(child)){
+                launchAttempts++;
+                try{
+                    string diag="";
+                    await Task.Run(()=>ChildWorker.Launch(child,token,out diag));
+                    if(diag.Length>0)lastLaunchError=diag;
+                }catch(Exception ex){
+                    if(!Connected())throw Changed();
+                    lastLaunchError=ex.GetType().Name+" 0x"+unchecked((uint)ex.HResult).ToString("X8");
+                }
+                nextLaunchAt=DateTime.UtcNow.AddMilliseconds(1500);
             }
             await Task.Delay(300,token);
         }
         if(!Connected())throw Changed();
-        manualStartup=true;
-        throw new InvalidOperationException("AI 桌面未能自动启动小序。请重新连接，仍无法启动时请查看帮助中的手动启动步骤。");
+        string detail=lastLaunchError.Length>0?("（"+lastLaunchError+"）"):"";
+        throw new InvalidOperationException("AI 桌面未能自动启动小序"+detail+"。请重新连接，或点击上方「人工接管 AI 桌面」后手动启动。");
     }
     public async Task<object> Execute(string action,Dictionary<string,object> data){
         if(busy)throw new InvalidOperationException("正在连接 AI 桌面，请稍候。");
         if(!authorized() || IsolatedWindows.Child || IsolatedWindows.Guest)throw Changed();
-        busy=true;manualStartup=false;
+        busy=true;
         try{
             string ticket=AssistantForm.S(data,"run"),device=AssistantForm.S(data,"deviceId");
             string response;
@@ -290,7 +529,7 @@ sealed class ChildWorkspace : Form {
                     hint.Text="正在连接你的工作台…";
                     message="pair "+AssistantForm.S(data,"code");
                 }else if(action=="workspace-child-allow" && paired==device && device!=""){
-                    viewOnly.Checked=false;Activate();
+                    awaitingAllowDialog=true;SyncInputLock();Activate();
                     hint.Text="请在下方核对账号并确认 AI 桌面的操作授权。";
                     message="allow "+device;
                 }else if(action=="workspace-child-check" && paired==device && device!=""){
@@ -316,7 +555,8 @@ sealed class ChildWorkspace : Form {
                 run="";
                 if(!ready)throw Changed();
             }
-            viewOnly.Checked=true;
+            awaitingAllowDialog=false;
+            SyncInputLock();
             hint.Text=action=="workspace-child-check"?"AI 桌面已授权。请回工作台查看任务，关闭此窗口会断开连接。":
                 ready?"正在核对本机和工作台账号…":"已连接，请确认操作授权。";
             return new{deviceId=paired,authorized=ready};
@@ -324,7 +564,8 @@ sealed class ChildWorkspace : Form {
             run="";
             var problem=e as InvalidOperationException ?? Changed();
             if(!IsDisposed){
-                viewOnly.Checked=!manualStartup;
+                awaitingAllowDialog=false;
+                SyncInputLock();
                 hint.Text=problem.Message;
             }
             throw problem;

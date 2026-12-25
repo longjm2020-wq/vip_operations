@@ -155,7 +155,7 @@ sealed class SkydiveHudForm : Form {
             if (onControl != null) onControl(cmd);
         };
 
-        stopButton = MakePillButton(466, 14, 72, 24, "停止 Esc×2", Color.FromArgb(127, 29, 29), Color.FromArgb(254, 202, 202));
+        stopButton = MakePillButton(466, 14, 72, 24, "退出 Esc", Color.FromArgb(127, 29, 29), Color.FromArgb(254, 202, 202));
         stopButton.Click += delegate {
             if (onControl != null) onControl("stop");
         };
@@ -689,12 +689,374 @@ static class SkydiveHud {
             if (BuildSpeakText("NEEDS_USER", "请亲自确认付款", ref ls, ref lt) != "请亲自确认付款") {
                 throw new Exception("SkydiveHud.BuildSpeakText transition emission mismatch");
             }
-            Console.WriteLine("Xuti live copilot HUD self-test: passed (mode cycle, steer normalize, speak dedupe)");
+            string runMainText = AiAutomationBanner.BuildBannerText(false, false);
+            string runChildText = AiAutomationBanner.BuildBannerText(false, true);
+            string takeoverMainText = AiAutomationBanner.BuildBannerText(true, false);
+            string takeoverChildText = AiAutomationBanner.BuildBannerText(true, true);
+            if (!runMainText.Contains("AI 桌面正在操作您的桌面") || !runMainText.Contains("按 Esc 键退出 AI 桌面操作")) {
+                throw new Exception("AiAutomationBanner running main text mismatch");
+            }
+            if (!runChildText.Contains("AI 桌面正在操作您的桌面") || !runChildText.Contains("按 Esc 键退出 AI 桌面操作")) {
+                throw new Exception("AiAutomationBanner running child text mismatch");
+            }
+            if (!takeoverMainText.Contains("人工接管") || !takeoverMainText.Contains("Esc") ||
+                !takeoverChildText.Contains("人工接管") || !takeoverChildText.Contains("Esc")) {
+                throw new Exception("AiAutomationBanner takeover text mismatch");
+            }
+            Console.WriteLine("Xuti live copilot HUD self-test: passed (mode cycle, steer normalize, speak dedupe, top banner)");
             return 0;
         } catch (Exception ex) {
             Console.WriteLine(ex.Message);
             return 1;
         }
+    }
+}
+
+/// <summary>主屏顶部正中置顶的 AI 桌面运行状态条：不抢焦点、对截屏隐身、支持显式人工接管与 Esc 退出提示。</summary>
+sealed class AiAutomationBannerForm : Form {
+    const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
+    const int BannerHeight = 40;
+    const int BannerWidth = 612;
+
+    [DllImport("user32.dll")]
+    static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
+
+    [DllImport("gdi32.dll")]
+    static extern IntPtr CreateRoundRectRgn(int left, int top, int right, int bottom, int widthEllipse, int heightEllipse);
+
+    [DllImport("user32.dll")]
+    static extern int SetWindowRgn(IntPtr hWnd, IntPtr hRgn, bool bRedraw);
+
+    readonly System.Windows.Forms.Timer pulseTimer;
+    readonly Label statusLabel;
+    readonly Button takeoverButton;
+    readonly Button resumeButton;
+    readonly Button exitButton;
+
+    Action onTakeover;
+    Action onResume;
+    Action onExit;
+    bool takenOver;
+    bool childSession;
+    bool pulseUp = true;
+    int pulseAlpha = 180;
+
+    protected override bool ShowWithoutActivation { get { return true; } }
+
+    protected override CreateParams CreateParams {
+        get {
+            CreateParams cp = base.CreateParams;
+            // WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
+            cp.ExStyle |= 0x00000008 | 0x00000080 | 0x08000000;
+            return cp;
+        }
+    }
+
+    public AiAutomationBannerForm() {
+        FormBorderStyle = FormBorderStyle.None;
+        StartPosition = FormStartPosition.Manual;
+        ShowInTaskbar = false;
+        TopMost = true;
+        DoubleBuffered = true;
+        BackColor = Color.FromArgb(11, 18, 36);
+        ForeColor = Color.FromArgb(248, 250, 252);
+        Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold);
+
+        Rectangle area = Screen.PrimaryScreen != null ? Screen.PrimaryScreen.WorkingArea : new Rectangle(0, 0, 1280, 720);
+        Width = Math.Min(BannerWidth, Math.Max(360, area.Width - 24));
+        Height = BannerHeight;
+        RepositionTopCenter();
+
+        statusLabel = new Label {
+            Left = 32,
+            Top = 8,
+            Width = Width - 140,
+            Height = 24,
+            TextAlign = ContentAlignment.MiddleLeft,
+            AutoEllipsis = true,
+            ForeColor = Color.FromArgb(248, 250, 252),
+            BackColor = Color.Transparent,
+            Font = new Font("Microsoft YaHei UI", 9.2f, FontStyle.Bold),
+            Text = AiAutomationBanner.BuildBannerText(false, false)
+        };
+
+        takeoverButton = MakePillButton(Width - 96, 7, 82, 26, "人工接管", Color.FromArgb(37, 99, 235), Color.White);
+        takeoverButton.Click += delegate { if (onTakeover != null) onTakeover(); };
+
+        resumeButton = MakePillButton(Width - 154, 7, 78, 26, "交回 AI", Color.FromArgb(13, 148, 136), Color.White);
+        resumeButton.Visible = false;
+        resumeButton.Click += delegate { if (onResume != null) onResume(); };
+
+        exitButton = MakePillButton(Width - 70, 7, 56, 26, "退出", Color.FromArgb(153, 27, 27), Color.FromArgb(254, 226, 226));
+        exitButton.Visible = false;
+        exitButton.Click += delegate { if (onExit != null) onExit(); };
+
+        Controls.Add(statusLabel);
+        Controls.Add(takeoverButton);
+        Controls.Add(resumeButton);
+        Controls.Add(exitButton);
+
+        pulseTimer = new System.Windows.Forms.Timer { Interval = 90 };
+        pulseTimer.Tick += delegate {
+            if (!Visible) return;
+            if (pulseUp) {
+                pulseAlpha += 14;
+                if (pulseAlpha >= 255) { pulseAlpha = 255; pulseUp = false; }
+            } else {
+                pulseAlpha -= 14;
+                if (pulseAlpha <= 115) { pulseAlpha = 115; pulseUp = true; }
+            }
+            Invalidate(new Rectangle(0, 0, 32, Height));
+        };
+    }
+
+    static Button MakePillButton(int left, int top, int width, int height, string text, Color bg, Color fg) {
+        var btn = new Button {
+            Left = left,
+            Top = top,
+            Width = width,
+            Height = height,
+            Text = text,
+            FlatStyle = FlatStyle.Flat,
+            BackColor = bg,
+            ForeColor = fg,
+            Cursor = Cursors.Hand,
+            TabStop = false,
+            Font = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Bold)
+        };
+        btn.FlatAppearance.BorderSize = 0;
+        btn.HandleCreated += delegate {
+            try {
+                IntPtr rgn = CreateRoundRectRgn(0, 0, btn.Width, btn.Height, 12, 12);
+                SetWindowRgn(btn.Handle, rgn, true);
+            } catch { }
+        };
+        return btn;
+    }
+
+    void ApplyChromeAndExcludeCapture() {
+        try {
+            SetWindowDisplayAffinity(Handle, WDA_EXCLUDEFROMCAPTURE);
+        } catch { }
+        try {
+            IntPtr rgn = CreateRoundRectRgn(0, 0, Width, Height, 18, 18);
+            SetWindowRgn(Handle, rgn, true);
+        } catch { }
+    }
+
+    void RepositionTopCenter() {
+        Rectangle area = Screen.PrimaryScreen != null ? Screen.PrimaryScreen.WorkingArea : new Rectangle(0, 0, 1280, 720);
+        int targetW = Math.Min(BannerWidth, Math.Max(360, area.Width - 24));
+        if (Width != targetW) {
+            Width = targetW;
+            if (takeoverButton != null) takeoverButton.Left = Width - 96;
+            if (resumeButton != null) resumeButton.Left = Width - 154;
+            if (exitButton != null) exitButton.Left = Width - 70;
+            if (statusLabel != null) statusLabel.Width = takenOver ? Math.Max(120, Width - 198) : Math.Max(120, Width - 140);
+            ApplyChromeAndExcludeCapture();
+        }
+        Left = area.Left + (area.Width - Width) / 2;
+        Top = area.Top + 10;
+    }
+
+    protected override void OnHandleCreated(EventArgs e) {
+        base.OnHandleCreated(e);
+        ApplyChromeAndExcludeCapture();
+    }
+
+    protected override void OnShown(EventArgs e) {
+        base.OnShown(e);
+        ApplyChromeAndExcludeCapture();
+    }
+
+    public void BindHandlers(Action takeover, Action resume, Action exit) {
+        onTakeover = takeover;
+        onResume = resume;
+        onExit = exit;
+    }
+
+    public void ApplyState(bool visible, bool isTakenOver, bool isChildSession) {
+        takenOver = isTakenOver;
+        childSession = isChildSession;
+        statusLabel.Text = AiAutomationBanner.BuildBannerText(takenOver, childSession);
+        takeoverButton.Visible = !takenOver;
+        resumeButton.Visible = takenOver;
+        exitButton.Visible = takenOver;
+        statusLabel.Width = takenOver ? Math.Max(120, Width - 198) : Math.Max(120, Width - 140);
+        if (visible) {
+            RepositionTopCenter();
+            if (!Visible) Show();
+            ApplyChromeAndExcludeCapture();
+            if (!pulseTimer.Enabled) pulseTimer.Start();
+            Invalidate();
+        } else {
+            pulseTimer.Stop();
+            if (Visible) Hide();
+        }
+    }
+
+    protected override void OnPaint(PaintEventArgs e) {
+        base.OnPaint(e);
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        Color accent = takenOver ? Color.FromArgb(245, 158, 11) : Color.FromArgb(56, 189, 248);
+        using (var bg = new LinearGradientBrush(new Rectangle(0, 0, Width, Height),
+            Color.FromArgb(14, 24, 48), Color.FromArgb(9, 15, 32), LinearGradientMode.Horizontal)) {
+            g.FillRectangle(bg, 0, 0, Width, Height);
+        }
+        using (var borderPen = new Pen(Color.FromArgb(takenOver ? 170 : 140, accent), 1.5f))
+        using (var path = new GraphicsPath()) {
+            int d = 18;
+            path.AddArc(1, 1, d, d, 180, 90);
+            path.AddArc(Width - d - 2, 1, d, d, 270, 90);
+            path.AddArc(Width - d - 2, Height - d - 2, d, d, 0, 90);
+            path.AddArc(1, Height - d - 2, d, d, 90, 90);
+            path.CloseFigure();
+            g.DrawPath(borderPen, path);
+        }
+        using (var haloBrush = new SolidBrush(Color.FromArgb(Math.Max(30, pulseAlpha / 3), accent))) {
+            g.FillEllipse(haloBrush, 10, 12, 16, 16);
+        }
+        using (var dotBrush = new SolidBrush(Color.FromArgb(pulseAlpha, accent))) {
+            g.FillEllipse(dotBrush, 13, 15, 10, 10);
+        }
+    }
+
+    protected override void Dispose(bool disposing) {
+        if (disposing) {
+            pulseTimer.Stop();
+            pulseTimer.Dispose();
+        }
+        base.Dispose(disposing);
+    }
+}
+
+/// <summary>线程安全的主屏顶部正中 AI 自动化运行状态条调度器（独立 STA 线程）。</summary>
+static class AiAutomationBanner {
+    static readonly object sync = new object();
+    static Thread uiThread;
+    static AiAutomationBannerForm bannerForm;
+    static readonly ManualResetEvent ready = new ManualResetEvent(false);
+
+    static volatile bool cachedVisible;
+    static volatile IntPtr cachedHandle;
+    static Rectangle cachedBounds = Rectangle.Empty;
+
+    static Action savedTakeover;
+    static Action savedResume;
+    static Action savedExit;
+
+    public static string BuildBannerText(bool takenOver, bool childSession) {
+        if (takenOver) {
+            return childSession
+                ? "已人工接管 AI 桌面 · 已暂停（按 Esc 退出）"
+                : "已人工接管 · AI 桌面已暂停（按 Esc 退出）";
+        }
+        return "AI 桌面正在操作您的桌面，按 Esc 键退出 AI 桌面操作";
+    }
+
+    static void RefreshBoundsCache() {
+        try {
+            if (bannerForm == null || bannerForm.IsDisposed || !bannerForm.IsHandleCreated) {
+                cachedVisible = false;
+                cachedBounds = Rectangle.Empty;
+                cachedHandle = IntPtr.Zero;
+                return;
+            }
+            cachedHandle = bannerForm.Handle;
+            cachedVisible = bannerForm.Visible;
+            cachedBounds = cachedVisible ? bannerForm.Bounds : Rectangle.Empty;
+        } catch {
+            cachedVisible = false;
+            cachedBounds = Rectangle.Empty;
+        }
+    }
+
+    static void EnsureStarted() {
+        lock (sync) {
+            if (uiThread != null && uiThread.IsAlive && bannerForm != null && !bannerForm.IsDisposed) return;
+            ready.Reset();
+            uiThread = new Thread(delegate() {
+                try {
+                    Application.EnableVisualStyles();
+                    bannerForm = new AiAutomationBannerForm();
+                    bannerForm.BindHandlers(savedTakeover, savedResume, savedExit);
+                    IntPtr h = bannerForm.Handle;
+                    cachedHandle = h;
+                    if (h != IntPtr.Zero) ready.Set();
+                    Application.Run();
+                } catch {
+                    ready.Set();
+                }
+            });
+            uiThread.IsBackground = true;
+            uiThread.SetApartmentState(ApartmentState.STA);
+            uiThread.Start();
+            ready.WaitOne(1500);
+        }
+    }
+
+    public static void SetHandlers(Action onTakeover, Action onResume, Action onExit) {
+        savedTakeover = onTakeover;
+        savedResume = onResume;
+        savedExit = onExit;
+        if (bannerForm != null && bannerForm.IsHandleCreated && !bannerForm.IsDisposed) {
+            try {
+                bannerForm.BeginInvoke(new Action(delegate() {
+                    bannerForm.BindHandlers(onTakeover, onResume, onExit);
+                }));
+            } catch { }
+        }
+    }
+
+    public static void UpdateState(bool visible, bool takenOver, bool childSession) {
+        try {
+            if (visible) EnsureStarted();
+            if (bannerForm != null && bannerForm.IsHandleCreated && !bannerForm.IsDisposed) {
+                bannerForm.BeginInvoke(new Action(delegate() {
+                    bannerForm.ApplyState(visible, takenOver, childSession);
+                    RefreshBoundsCache();
+                }));
+            } else if (!visible) {
+                cachedVisible = false;
+                cachedBounds = Rectangle.Empty;
+            }
+        } catch { }
+    }
+
+    public static void Hide() {
+        UpdateState(false, false, false);
+    }
+
+    public static bool IsVisible() {
+        return cachedVisible;
+    }
+
+    public static bool IsBannerWindow(IntPtr hwnd) {
+        return hwnd != IntPtr.Zero && cachedHandle != IntPtr.Zero && hwnd == cachedHandle;
+    }
+
+    public static bool ContainsScreenPoint(Point pt) {
+        if (!cachedVisible) return false;
+        Rectangle b = cachedBounds;
+        return !b.IsEmpty && Rectangle.Inflate(b, 8, 8).Contains(pt);
+    }
+
+    public static void Shutdown() {
+        try {
+            if (bannerForm != null && bannerForm.IsHandleCreated && !bannerForm.IsDisposed) {
+                bannerForm.BeginInvoke(new Action(delegate() {
+                    try {
+                        bannerForm.Close();
+                        bannerForm.Dispose();
+                        Application.ExitThread();
+                    } catch { }
+                }));
+            }
+        } catch { }
+        cachedVisible = false;
+        cachedBounds = Rectangle.Empty;
+        cachedHandle = IntPtr.Zero;
     }
 }
 

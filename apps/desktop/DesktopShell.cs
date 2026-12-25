@@ -1257,6 +1257,35 @@ sealed class DesktopShell : Form {
         ClientSizeChanged+=(s,e)=>{titleBar.SyncWindowState(IsHandleCreated?IsZoomed(Handle):WindowState==FormWindowState.Maximized);};
         Resize+=(s,e)=>{if(titleBar!=null)titleBar.SyncWindowState(IsHandleCreated?IsZoomed(Handle):WindowState==FormWindowState.Maximized);};
         assistant.Changed+=RefreshUpdateNotice;
+        assistant.Changed+=RefreshAutomationBanner;
+        assistant.ExternalAutomationActiveCheck=()=>childWorkspace!=null && !childWorkspace.IsDisposed && childWorkspace.HasActiveAutomation;
+        assistant.ExternalEscStopRequested+=()=>{
+            if(childWorkspace!=null && !childWorkspace.IsDisposed) {
+                var ignored=childWorkspace.StopChildAutomationAsync();
+            }
+        };
+        if(!IsolatedWindows.Child && !IsolatedWindows.Guest) {
+            AiAutomationBanner.SetHandlers(
+                ()=>{
+                    if(!exiting && !IsDisposed && IsHandleCreated) BeginInvoke(new Action(async()=>{
+                        if(assistant.IsAutomationRunning) await assistant.RequestManualTakeoverAsync();
+                        else if(childWorkspace!=null && !childWorkspace.IsDisposed && childWorkspace.IsAutomationRunning) await childWorkspace.EnterManualTakeoverAsync();
+                    }));
+                },
+                ()=>{
+                    if(!exiting && !IsDisposed && IsHandleCreated) BeginInvoke(new Action(async()=>{
+                        if(assistant.IsManualTakeover) await assistant.ResumeFromTakeoverAsync();
+                        else if(childWorkspace!=null && !childWorkspace.IsDisposed && childWorkspace.IsManualTakeover) await childWorkspace.ReturnToAiAsync();
+                    }));
+                },
+                ()=>{
+                    if(!exiting && !IsDisposed && IsHandleCreated) BeginInvoke(new Action(async()=>{
+                        if(assistant.IsAutomationRunning || assistant.IsManualTakeover) await assistant.ExitAutomationByEscAsync();
+                        else if(childWorkspace!=null && !childWorkspace.IsDisposed && childWorkspace.HasActiveAutomation) await childWorkspace.StopChildAutomationAsync();
+                    }));
+                }
+            );
+        }
         updateTimer.Tick+=async(s,e)=>await CheckForReleaseAsync(false);
         mediaExpiry.Tick+=(s,e)=>PurgeMediaDeliveries();
         assistant.SetupRequested+=()=>{var ignored=RequestSetup();};
@@ -1285,7 +1314,7 @@ sealed class DesktopShell : Form {
             }
             exiting=true;BeginInvoke(new Action(Close));
         };
-        FormClosed+=(s,e)=>{CleanupTrayAndSystemHooks();if(voiceCopilotHotKey!=null){voiceCopilotHotKey.Dispose();voiceCopilotHotKey=null;}SkydiveHud.Shutdown();DesktopGuideOverlay.Clear();SubscriptionEngines.StopAll();StopIndependent();if(tools!=null)tools.Dispose();if(independent!=null)independent.Dispose();foreach(var b in browsers.ToArray())b.Close();localSessions.Dispose();embeddedBrowser.Dispose();ClearLocalMedia();mediaLifetime.Dispose();mediaExpiry.Dispose();splash.Dispose();assistant.Dispose();workspace.Dispose();};
+        FormClosed+=(s,e)=>{CleanupTrayAndSystemHooks();if(voiceCopilotHotKey!=null){voiceCopilotHotKey.Dispose();voiceCopilotHotKey=null;}AiAutomationBanner.Shutdown();SkydiveHud.Shutdown();DesktopGuideOverlay.Clear();SubscriptionEngines.StopAll();StopIndependent();if(tools!=null)tools.Dispose();if(independent!=null)independent.Dispose();foreach(var b in browsers.ToArray())b.Close();localSessions.Dispose();embeddedBrowser.Dispose();ClearLocalMedia();mediaLifetime.Dispose();mediaExpiry.Dispose();splash.Dispose();assistant.Dispose();workspace.Dispose();};
         ShellStyle.Apply(this,false);
         BackColor=Color.FromArgb(4,8,20);
         workPanel.BackColor=Color.FromArgb(4,8,20);
@@ -1736,6 +1765,23 @@ sealed class DesktopShell : Form {
         localSessions.ApplyTheme(dark);
         foreach(var b in browsers)b.Theme(dark);
     }
+    void RefreshAutomationBanner() {
+        if(exiting || IsDisposed || IsolatedWindows.Child || IsolatedWindows.Guest) {
+            AiAutomationBanner.Hide();
+            return;
+        }
+        if(assistant.IsAutomationRunning) {
+            AiAutomationBanner.UpdateState(true,false,false);
+        } else if(assistant.IsManualTakeover) {
+            AiAutomationBanner.UpdateState(true,true,false);
+        } else if(childWorkspace!=null && !childWorkspace.IsDisposed && childWorkspace.IsAutomationRunning) {
+            AiAutomationBanner.UpdateState(true,false,true);
+        } else if(childWorkspace!=null && !childWorkspace.IsDisposed && childWorkspace.IsManualTakeover) {
+            AiAutomationBanner.UpdateState(true,true,true);
+        } else {
+            AiAutomationBanner.Hide();
+        }
+    }
     ChildWorkspace childWorkspace;
     VoiceCopilotHotKey voiceCopilotHotKey;
     async Task RequestChild(){
@@ -1754,8 +1800,11 @@ sealed class DesktopShell : Form {
                 WorkPanel("child");
                 throw new InvalidOperationException("请在弹出的窗口点「连接 AI 桌面」并确认授权。任务已保留，准备好后请重新发送。");
             }
-            if(childWorkspace==null||childWorkspace.IsDisposed)
+            if(childWorkspace==null||childWorkspace.IsDisposed) {
                 childWorkspace=new ChildWorkspace(()=>CanWork() && version==navigation && assistant.DeviceId==host);
+                childWorkspace.AutomationStateChanged+=RefreshAutomationBanner;
+                childWorkspace.FormClosed+=(s,e)=>RefreshAutomationBanner();
+            }
         }
         if(childWorkspace==null || childWorkspace.IsDisposed)throw new InvalidOperationException("AI 桌面已关闭，请重新连接。");
         return await childWorkspace.Execute(action,data);
