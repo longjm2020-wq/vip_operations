@@ -225,6 +225,8 @@ sealed class AssistantForm : Form {
     bool polling, working, armed, closing, allowing;
     bool manualPauseSent, manualPausePending;
     bool explicitTakeoverOnly = true;
+    string followApp="";
+    bool desktopOpenSent;
     bool manualTakeoverActive;
     public Func<bool> ExternalAutomationActiveCheck;
     public event Action ExternalEscStopRequested;
@@ -833,7 +835,7 @@ sealed class AssistantForm : Form {
             else Native.ShowWindowAsync(Handle, 4); // SW_SHOWNOACTIVATE：恢复窗口但不抢占主桌面用户焦点
         }
     }
-    void LocalPause() { nextStepTimer.Stop(); armed = false; fileCopy=null; foregroundInputAt=DateTime.MinValue; observingForeground=false; deadbandGuard.Disarm(); escDoubleTap.Reset(); DesktopGuideOverlay.Clear(); epoch++; if(folderPlanStop!=null)folderPlanStop.Cancel(); }
+    void LocalPause() { nextStepTimer.Stop(); armed = false; followApp=""; desktopOpenSent=false; fileCopy=null; foregroundInputAt=DateTime.MinValue; observingForeground=false; deadbandGuard.Disarm(); escDoubleTap.Reset(); DesktopGuideOverlay.Clear(); epoch++; if(folderPlanStop!=null)folderPlanStop.Cancel(); }
     bool CurrentOperation(string id,string connectionToken,long version) {
         return !closing && id.Length>0 && id==taskId && token==connectionToken && version==epoch;
     }
@@ -852,6 +854,7 @@ sealed class AssistantForm : Form {
         string nextState=S(receipt,"status");
         if(nextState.Length==0)return false;
         task=receipt;state=nextState;status.Text=TaskStage(receipt);
+        followApp=S(receipt,"followApp");
         if(state!="RUNNING") { LocalPause(); RestoreSelfAfterTask(); }
         SyncSkydiveHud(false);
         return state=="RUNNING";
@@ -1316,6 +1319,36 @@ sealed class AssistantForm : Form {
         if (!IsolatedWindows.Alive || !armed || id != approvedId || id != taskId || version != epoch || closing) throw new Exception("操作已暂停");
         if(activeAuthorizationId.Length>0 && activeAuthorizationId!=authorizationId) throw new Exception("跨窗口授权已撤销");
     }
+    async Task<WindowChoice> AwaitLaunchedWindow(string app,string id,long version) {
+        status.Text="正在等待「"+Native.WhitelistAppLabel(app)+"」就绪，随后自动继续";
+        var elapsed=Stopwatch.StartNew();
+        WindowChoice previous=null;
+        while(elapsed.ElapsedMilliseconds<15000) {
+            CheckTaskActive(id,version);
+            var match=Native.LaunchCandidate(Native.Windows(Handle),selected,app,Native.IsForeground);
+            // Ignore transient splash windows. Re-enumeration assigns new IDs, so
+            // match the actual window and process instance across samples.
+            if(match!=null && previous!=null && match.Handle==previous.Handle &&
+               match.Pid==previous.Pid && match.Started==previous.Started) {
+                Native.ValidateWindow(match,false);
+                return match;
+            }
+            previous=match;
+            await Task.Delay(300);
+        }
+        throw new Native.InputNotSent("未能确认「"+Native.WhitelistAppLabel(app)+"」的唯一操作窗口。请打开目标窗口后继续，不会重复启动应用。");
+    }
+    async Task ActivateTarget(WindowChoice target,string id,long version) {
+        for(int i=0;i<10;i++) {
+            CheckTaskActive(id,version);
+            Native.ValidateWindow(target,false);
+            if(Native.IsForeground(target))return;
+            if(i==0 || i==5)Native.SetForegroundWindow(target.Handle);
+            await Task.Delay(150);
+        }
+        CheckTaskActive(id,version);
+        Native.ValidateWindow(target,true);
+    }
     async void RunStep(string id, long version) {
         string commandId = "",connectionToken=token;
         Shot shot=null;
@@ -1332,8 +1365,17 @@ sealed class AssistantForm : Form {
             var copy=fileCopy;
             bool desktopLaunchedForeground=false;
             WindowChoice launchedForeground=null;
+            // A launch receipt authorizes *looking for* the named app. Retain
+            // the source binding until a separate switch_window permit arrives.
+            WindowChoice follow=null;
+            if(followApp.Length>0 && crossWindow && copy==null && (executionMode=="drive" || executionMode=="background")) {
+                follow=await AwaitLaunchedWindow(followApp,id,version);
+                CheckTaskActive(id,version);
+                desktopLaunchedForeground=true;
+            }
             observingForeground=CanYieldForeground && !nonIntrusiveMode;
-            if(observingForeground) {
+            bool checkDesktopLaunch=desktopOpenSent && crossWindow && copy==null && !nonIntrusiveMode && Native.IsDesktopWindow(selected);
+            if(follow==null && (observingForeground || checkDesktopLaunch)) {
                 Native.ValidateWindow(selected,false,true);
                 bool fgMatch=Native.IsForeground(selected);
                 if(!fgMatch && crossWindow && copy==null && Native.IsDesktopWindow(selected) && foregroundInputAt==DateTime.MinValue) {
@@ -1343,9 +1385,14 @@ sealed class AssistantForm : Form {
                         desktopLaunchedForeground=true;
                     }
                 }
-                if(!desktopLaunchedForeground && WaitingForWindow(fgMatch,foregroundInputAt,DateTime.UtcNow))throw new ForegroundInUse();
+                if(observingForeground && !desktopLaunchedForeground && WaitingForWindow(fgMatch,foregroundInputAt,DateTime.UtcNow))throw new ForegroundInUse();
                 foregroundInputAt=DateTime.MinValue;
             }
+            // If only the workbench took focus between steps, restore the exact
+            // authorized app before a fresh observation, never replay old input.
+            if(!desktopLaunchedForeground && explicitTakeoverOnly && crossWindow && copy==null &&
+                executionMode=="drive" && !Native.IsDesktopWindow(selected) && Native.IsSelfForeground())
+                await ActivateTarget(selected,id,version);
             Check(id, version, desktopLaunchedForeground || nonIntrusiveMode);
             Native.RefreshTitle(selected);
             BrowserWindow localBrowser=browserOnly?Native.LocalBrowser(selected):null;
@@ -1362,22 +1409,27 @@ sealed class AssistantForm : Form {
             };
             Rectangle? contentBounds=localBrowser==null?(Rectangle?)null:localBrowser.ContentBounds();
             if(copy!=null)await copy.CheckLocation(selected);
-            var available = copy!=null ? copy.Windows(selected) : crossWindow ? Native.ObservationWindows(Handle,selected) : new List<WindowChoice>();
+            var available = follow!=null ? new List<WindowChoice>{selected,follow} :
+                copy!=null ? copy.Windows(selected) : crossWindow ? Native.ObservationWindows(Handle,selected) : new List<WindowChoice>();
             WindowChoice observedForeground = desktopLaunchedForeground && launchedForeground!=null
                 ? available.FirstOrDefault(w=>w.Handle==launchedForeground.Handle)
                 : null;
-            if(desktopLaunchedForeground && observedForeground==null) {
+            if(follow==null && desktopLaunchedForeground && observedForeground==null) {
                 desktopLaunchedForeground=false;
                 if(WaitingForWindow(Native.IsForeground(selected),foregroundInputAt,DateTime.UtcNow))throw new ForegroundInUse();
             }
-            string explorerFolder=crossWindow && desktopExplorerTaskId==id ? await Native.DesktopExplorerListLocation(selected) : null;
+            string explorerFolder=follow==null && crossWindow && desktopExplorerTaskId==id ? await Native.DesktopExplorerListLocation(selected) : null;
             checkObserve();
-            shot = await Native.ObserveWindow(selected,contentBounds,copy!=null,!desktopLaunchedForeground && !nonIntrusiveMode);
+            shot = follow!=null ? new Shot() : await Native.ObserveWindow(selected,contentBounds,copy!=null,!desktopLaunchedForeground && !nonIntrusiveMode);
             checkObserve();
             if(copy!=null && shot.Popup!=null)throw new Native.InputNotSent("请关闭资源管理器中的菜单，核对文件列表后继续。");
             string requestId=Guid.NewGuid().ToString();
             var observation=new Dictionary<string,object>{{"requestId",requestId},{"window",selected.Title},{"application",selected.App},{"windowId",selected.Id},{"executionMode",executionMode}};
-            if(copy!=null)observation["fileCopy"]=true;
+            if(follow!=null) {
+                observation.Remove("executionMode");
+                observation["followWindowId"]=follow.Id;
+            }
+            else if(copy!=null)observation["fileCopy"]=true;
             else {
                 observation["image"]=shot.Image;observation["width"]=shot.Width;
                 observation["height"]=shot.Height;observation["controls"]=shot.Controls;
@@ -1433,6 +1485,8 @@ sealed class AssistantForm : Form {
             }
             var action = D(command.ContainsKey("action") ? command["action"] : null);
             string actionKind = S(action,"kind");
+            if(follow!=null && (actionKind!="switch_window" || S(action,"windowId")!=follow.Id))
+                throw new Native.InputNotSent("窗口切换指令与刚启动的应用不一致。");
             status.Text="正在执行 · "+S(action,"description");
             bool allowBackgroundAction = (desktopLaunchedForeground && (actionKind=="switch_window" || actionKind=="wait")) || nonIntrusiveMode || actionKind=="launch_app";
             if(observingForeground && S(command,"requestId")==requestId && (foregroundInputAt!=DateTime.MinValue || (!allowBackgroundAction && !Native.IsForeground(selected)))) {
@@ -1480,7 +1534,7 @@ sealed class AssistantForm : Form {
             Record(commandId,"uncertain"); // Write-ahead record must succeed before any input.
             if(target!=null) {
                 Check(id,version,allowBackgroundAction); Native.ValidateWindow(target,false);
-                if(!nonIntrusiveMode && !Native.IsForeground(target) && !Native.SetForegroundWindow(target.Handle)) throw new Exception("无法切换目标窗口，请手动切换后继续。");
+                if(!nonIntrusiveMode)await ActivateTarget(target,id,version);
                 selected=target;
                 await Task.Delay(500);
                 Check(id,version,nonIntrusiveMode);
@@ -1501,33 +1555,11 @@ sealed class AssistantForm : Form {
                         executionMode == "guide" ? 3500 : 2200
                     );
                 } else {
-                    var existingWin = Native.FindRunningWhitelistWindow(available, appKey);
-                    if (existingWin != null) {
-                        if (!nonIntrusiveMode && !Native.IsForeground(existingWin)) {
-                            Native.SetForegroundWindow(existingWin.Handle);
-                        }
-                        selected = existingWin;
-                        desktopLaunchedForeground = true;
-                        await Task.Delay(450);
-                    } else {
+                    var existingWin = Native.FindRunningWhitelistWindow(available.Where(w=>!Native.IsDesktopWindow(w)), appKey);
+                    if (existingWin == null) {
                         string resolvedTarget;
                         if (!Native.TryLaunchWhitelistApp(appKey, out resolvedTarget)) {
                             throw new Native.InputNotSent("未在本机找到可启动的「" + appLabel + "」，请先打开该应用后再试。");
-                        }
-                        desktopLaunchedForeground = true;
-                        // 最多等待 3.5 秒探测新窗口出现，随后交回下一轮观察切换窗口
-                        for (int waitIdx = 0; waitIdx < 10; waitIdx++) {
-                            await Task.Delay(350);
-                            if (closing || version != epoch || taskId != id) break;
-                            var refreshed = Native.Windows(Handle);
-                            var spawned = Native.FindRunningWhitelistWindow(refreshed, appKey);
-                            if (spawned != null) {
-                                if (!nonIntrusiveMode && !Native.IsForeground(spawned)) {
-                                    Native.SetForegroundWindow(spawned.Handle);
-                                }
-                                selected = spawned;
-                                break;
-                            }
                         }
                     }
                 }
@@ -1549,7 +1581,10 @@ sealed class AssistantForm : Form {
             observingForeground=CanYieldForeground && !nonIntrusiveMode;
             var receipt=await Ack(id,commandId,"ok",S(action,"description"));
             advance=ApplyStepReceipt(id,connectionToken,version,receipt);
-            if(advance) await WaitForFrameSettleAsync(selected, shot != null ? shot.FrameHash : "", executionMode, id, connectionToken, version);
+            if(advance && actionKind!="wait")
+                desktopOpenSent=crossWindow && copy==null && executionMode=="drive" && Native.IsDesktopWindow(selected) &&
+                    (((actionKind=="click" || actionKind=="click_element") && S(action,"button")=="double") || key=="ENTER");
+            if(advance && followApp.Length==0) await WaitForFrameSettleAsync(selected, shot != null ? shot.FrameHash : "", executionMode, id, connectionToken, version);
         } catch(ForegroundInUse) {
             if(CurrentOperation(id,connectionToken,version))status.Text=WaitingForForeground;
             return;
@@ -1940,12 +1975,16 @@ sealed class AssistantForm : Form {
                 if(!form.CanContinueStep(form.taskId,form.token,currentEpoch))throw new Exception("Acknowledged running step cannot continue");
                 form.QueueNextStep(form.taskId,form.token,currentEpoch);
                 if(!form.nextStepTimer.Enabled)throw new Exception("Acknowledged step was not scheduled immediately");
+                var launchReceipt=new Dictionary<string,object>{{"id",form.taskId},{"status","RUNNING"},{"stage","Opening"},{"followApp","qishui"}};
+                if(!form.ApplyStepReceipt(form.taskId,form.token,currentEpoch,launchReceipt) || form.followApp!="qishui" ||
+                   !form.CanContinueStep(form.taskId,form.token,currentEpoch))
+                    throw new Exception("Explicit takeover interrupted a permitted app launch");
                 var terminalReceipt=new Dictionary<string,object>{{"id",form.taskId},{"status","DONE"},{"stage","Completed"}};
                 if(form.ApplyStepReceipt(form.taskId,form.token,currentEpoch-1,terminalReceipt)||!form.armed)
                     throw new Exception("Stale receipt changed active task state");
                 if(form.ApplyStepReceipt(form.taskId,form.token,currentEpoch,terminalReceipt)||form.armed||form.state!="DONE")
                     throw new Exception("Terminal receipt did not immediately stop continuation");
-                if(form.nextStepTimer.Enabled||form.CanContinueStep(form.taskId,form.token,currentEpoch))throw new Exception("A stale continuation survived pause");
+                if(form.followApp.Length!=0||form.nextStepTimer.Enabled||form.CanContinueStep(form.taskId,form.token,currentEpoch))throw new Exception("A stale continuation survived pause");
                 form.taskId="";form.approvedId="";form.activeAuthorizationId="";form.state="";
                 fake.Reply=req=>{var body=D(form.json.DeserializeObject(req.Content.ReadAsStringAsync().GetAwaiter().GetResult()));if(!req.RequestUri.AbsolutePath.EndsWith("/poll")||!Object.Equals(body["statusOnly"],true)||body.ContainsKey("localBrowser"))throw new Exception("Status refresh advertised a working engine");return TestResponse(200,"{\"data\":{\"authorizationId\":\""+grant+"\",\"task\":{\"status\":\"WAITING\"}}}");};
                 form.RefreshStatus().GetAwaiter().GetResult();
@@ -2378,6 +2417,15 @@ static partial class Native {
         var fallback = InitialWindow(new[] { desktop });
         if (fallback != desktop) throw new Exception("InitialWindow should fall back to desktop when no app is open");
         var notes = new WindowChoice { Handle = new IntPtr(3003), Title = "Document", App = "notepad", Pid = 89 };
+        var otherMusic = new WindowChoice { Handle = new IntPtr(3004), Title = "汽水音乐", App = "SodaMusic", Pid = 90 };
+        var candidates = new[] {desktop,notes,music,otherMusic};
+        if(LaunchCandidate(new[]{desktop,notes,music},desktop,"qishui",w=>w==notes)!=music ||
+           LaunchCandidate(candidates,desktop,"qishui",w=>w==notes)!=null ||
+           LaunchCandidate(candidates,desktop,"qishui",w=>w==otherMusic)!=otherMusic ||
+           LaunchCandidate(candidates,notes,"explorer",w=>true)!=null ||
+           LaunchCandidate(candidates,desktop,"unknown",w=>true)!=null)
+            throw new Exception("Launch transition must match the expected process and reject ambiguous windows");
+        Console.WriteLine("Desktop launch transition: explicit target, foreground, ambiguity and wrong app checks passed.");
         if(InitialWindow(new[]{music,notes},"在我的电脑上打开记事本并输入测试")!=notes ||
             InitialWindow(new[]{music,notes},"输入「打开记事本」")!=music)
             throw new Exception("Computer Use selected an unrelated window");
@@ -3004,16 +3052,19 @@ static partial class Native {
         string[] spec;
         return appKey != null && WhitelistAppSpecs.TryGetValue(appKey, out spec) ? spec[0] : (appKey ?? "");
     }
+    public static WindowChoice LaunchCandidate(IEnumerable<WindowChoice> windows,WindowChoice source,string appKey,Func<WindowChoice,bool> foreground) {
+        var matching=windows.Where(w=>w.Handle!=source.Handle && !IsDesktopWindow(w) && MatchesApp(w,appKey)).ToList();
+        return matching.Count==1?matching[0]:matching.FirstOrDefault(foreground);
+    }
+    static bool MatchesApp(WindowChoice window,string appKey) {
+        string[] spec;
+        if(window==null || String.IsNullOrEmpty(appKey) || !WhitelistAppSpecs.TryGetValue(appKey,out spec))return false;
+        return spec[2].Split('|').Contains(Regex.Replace(window.App??"", @"\.exe$", "", RegexOptions.IgnoreCase),StringComparer.OrdinalIgnoreCase);
+    }
     public static WindowChoice FindRunningWhitelistWindow(IEnumerable<WindowChoice> list, string appKey) {
         string[] spec;
         if (list == null || appKey == null || !WhitelistAppSpecs.TryGetValue(appKey, out spec)) return null;
-        string pattern = spec[2];
-        foreach (var w in list) {
-            if (w == null) continue;
-            string appName = (w.App ?? "").Replace(".exe", "");
-            if (Regex.IsMatch(appName, "^(?:" + pattern + ")$", RegexOptions.IgnoreCase)) return w;
-        }
-        return null;
+        return list.FirstOrDefault(w=>MatchesApp(w,appKey));
     }
     static string ResolveWhitelistAppPath(string appKey, string exeName) {
         string sysDir = Environment.GetFolderPath(Environment.SpecialFolder.System);

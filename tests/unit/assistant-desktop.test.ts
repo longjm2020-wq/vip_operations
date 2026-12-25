@@ -3051,6 +3051,69 @@ describe("paired desktop task execution", () => {
     expect(afterRevoke.devices.map((d) => d.name)).toEqual(["WIN-20210729NJX"]);
   });
 
+  it.each(["double", "launch_app", "wrong-process", "no-permit", "stop"] as const)(
+    "continues a verified desktop launch without exposing the previous screen (%s)", async (scenario) => {
+      const d = await paired();
+      const auth = await setDesktopAuthorization(actor(), d.deviceId, true);
+      const task = await queueDesktopTask(actor(), {
+        deviceId: d.deviceId, requestId: randomUUID(), executionMode: "drive",
+        instruction: "打开汽水音乐，播放爱你",
+      });
+      const source = { id: randomUUID(), title: "Program Manager", application: "explorer" };
+      const target = { id: randomUUID(), title: "汽水音乐", application: scenario === "wrong-process" ? "notepad" : "SodaMusic" };
+      await desktopControl(actor(), task.id, {
+        action: "allow", window: source.title, application: source.application,
+        windowId: source.id, authorizationId: auth.authorizationId!,
+      }, d.deviceId);
+      const image = await shot();
+      const frame = (w: typeof source) => ({
+        requestId: randomUUID(), application: w.application, window: w.title, windowId: w.id,
+        windows: [w === source ? source : target, w === source ? target : source],
+      });
+      const plan = (data: unknown) => planDesktop(actor(), d.deviceId, task.id, data);
+      const ack = async (commandId: string, note: string) => {
+        if (scenario !== "no-permit")
+          expect(await permitDesktop(actor(), d.deviceId, task.id, { commandId })).toMatchObject({ allowed: true });
+        return acknowledgeDesktop(actor(), d.deviceId, task.id, { commandId, outcome: "ok", note });
+      };
+      const run = vi.fn()
+        .mockImplementationOnce(() => model(scenario === "launch_app"
+          ? {kind:"launch_app",app:"qishui",description:"打开汽水音乐"}
+          : {kind:"click",button:"double",x:150,y:300,description:"双击汽水音乐"}))
+        .mockImplementationOnce(() => model({kind:"click",button:"left",x:350,y:300,description:"点选搜索框"}))
+        .mockImplementationOnce(() => model({kind:"type",text:"爱你",description:"输入歌名"}))
+        .mockImplementationOnce(() => model({kind:"key",key:"ENTER",description:"搜索曲目"}))
+        .mockImplementationOnce(() => model({kind:"click",button:"left",x:330,y:600,description:"点击目标曲目的播放按钮"}))
+        .mockImplementationOnce(() => model({kind:"done",description:"已核对歌名和播放状态"}));
+      vi.stubGlobal("fetch", run);
+      const first = await plan({ ...image, ...frame(source), windows: [source] });
+      const receipt = await ack(first.command!.id, "已启动");
+      const transition = { ...frame(source), followWindowId: target.id };
+      if (scenario === "stop") {
+        await desktopControl(actor(), task.id, { action: "stop" });
+        expect(await plan(transition)).toMatchObject({ command: null, task: { status: "CANCELED" } });
+        return;
+      }
+      if (scenario === "wrong-process" || scenario === "no-permit") {
+        await expect(plan(transition)).rejects.toMatchObject({ response: { error: { code: "WINDOW_CHANGED" } } });
+        expect(run).toHaveBeenCalledTimes(1);
+        return;
+      }
+      expect(receipt).toMatchObject({ status:"RUNNING", followApp:"qishui" });
+      const switched = await plan(transition);
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(switched.command?.action).toMatchObject({ kind:"switch_window", windowId:target.id });
+      expect(await ack(switched.command!.id, "已切换")).toMatchObject({ status:"RUNNING", window:"汽水音乐" });
+      for (const kind of ["click","type","key","click"]) {
+        const next = await plan({ ...image, ...frame(target) });
+        expect(next.command?.action.kind).toBe(kind);
+        expect(await ack(next.command!.id, kind)).toMatchObject({ status:"RUNNING" });
+      }
+      expect(await plan({ ...image, ...frame(target) })).toMatchObject({
+        command:null, task:{status:"DONE", confirmedSteps:6},
+      });
+    },
+  );
   it("allows double-clicking installed desktop apps from Program Manager, guides switch_window via foregroundWindowId, and only triggers sensitive hook on real actions", async () => {
     const d = await paired("AI子会话 · WIN-TEST");
     const auth = await setDesktopAuthorization(actor(), d.deviceId, true);

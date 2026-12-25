@@ -308,9 +308,14 @@ const visualObservationSchema = z
       .optional(),
   })
   .strict();
-/** The client needs only locally verified identities for a deterministic file copy. */
+/** A verified app transition or file copy needs identities only, no desktop bitmap. */
 export const desktopObservationSchema = z.union([
   visualObservationSchema,
+  visualObservationSchema
+    .pick({ requestId: true, window: true, application: true, windows: true, windowId: true })
+    .required()
+    .extend({ followWindowId: z.string().uuid() })
+    .strict(),
   visualObservationSchema
     .pick({
       requestId: true,
@@ -397,7 +402,7 @@ export type DesktopTask = {
   confirmedSteps?: number;
   recentSteps?: {
     step: number;
-    action: "click" | "click_element" | "scroll" | "type" | "type_element" | "key" | "switch_window" | "wait" | "guide_highlight" | "batch" | "file_copy" | "locate_wecom" | "create_folders" | "create_notes" | "create_folders_and_notes" | "create_desktop_entries" | "copy_attachment" | "copy_attachments";
+    action: "click" | "click_element" | "scroll" | "type" | "type_element" | "key" | "switch_window" | "launch_app" | "wait" | "guide_highlight" | "batch" | "file_copy" | "locate_wecom" | "create_folders" | "create_notes" | "create_folders_and_notes" | "create_desktop_entries" | "copy_attachment" | "copy_attachments";
     result: "ok" | "blocked" | "uncertain";
     fileShortcut?: "copy" | "paste";
     verifiedAfterPaste?: true;

@@ -26,6 +26,9 @@ import {
   desktopExecutionModeLabels,
   desktopExecutionModes,
   desktopLiveAskSchema,
+  desktopLaunchableApps,
+  desktopLaunchableAppLabels,
+  type DesktopLaunchableApp,
   desktopObservationSchema,
   desktopMissingAttachmentDirectory,
   desktopTaskSchema,
@@ -422,6 +425,7 @@ const stepReceipt = z.object({
     "type_element",
     "key",
     "switch_window",
+    "launch_app",
     "wait",
     "guide_highlight",
     "batch",
@@ -2969,6 +2973,41 @@ export async function controlBackgroundCopy(
   });
 }
 
+const launchProcesses: Record<DesktopLaunchableApp, string[]> = {
+  notepad: ["notepad"], explorer: ["explorer"], calc: ["calc", "calculator"],
+  mspaint: ["mspaint"], excel: ["excel"], word: ["winword", "word"],
+  powerpoint: ["powerpnt", "powerpoint"], edge: ["msedge"], chrome: ["chrome"],
+  wechat: ["wechat", "weixin"], wecom: ["wxwork"], jianying: ["jianyingpro"],
+  qishui: ["sodamusic"], cloudmusic: ["cloudmusic"], qqmusic: ["qqmusic"],
+};
+
+function matchesLaunchProcess(app: DesktopLaunchableApp, process: string) {
+  return launchProcesses[app].includes(process.toLowerCase().replace(/\.exe$/u, ""));
+}
+
+// Bind a successful, permitted launch to one process family. Neither window
+// titles, model descriptions nor an arbitrary new foreground grant authority.
+function expectedLaunch(t: Row): DesktopLaunchableApp | undefined {
+  if (!t.authorization_id || !t.window_id || t.pending?.permitIssued !== true ||
+      t.previous_task_id || t.browser_only || t.file_copy_flow || t.wecom_attempt_id ||
+      t.native_action || !["drive", "background"].includes(t.execution_mode ?? "drive")) return;
+  const action: DesktopAction = t.pending.action;
+  const desktop = t.window_name === "Program Manager" && matchesLaunchProcess("explorer", t.application);
+  if (action.kind === "launch_app") {
+    if (desktop || !matchesLaunchProcess(action.app, t.application)) return action.app;
+    return;
+  }
+  const opensIcon = ((action.kind === "click" || action.kind === "click_element") && action.button === "double") ||
+    (action.kind === "key" && action.key === "ENTER");
+  if (!desktop || t.execution_mode === "background" || !opensIcon) return;
+  const name = /^(?:请|帮我|麻烦|小序|在我的电脑上?|在本机上?|[\s，,：:])*(?:打开|启动|进入|切换到|双击(?:打开)?)\s*[「“"]?(.+)/u
+    .exec(t.instruction)?.[1]?.toLowerCase();
+  if (!name) return;
+  return desktopLaunchableApps.find(app =>
+    [app, desktopLaunchableAppLabels[app].toLowerCase()].some(label =>
+      name.startsWith(label) && !/[a-z0-9_]/iu.test(name.charAt(label.length))));
+}
+
 export async function acknowledgeDesktop(
   c: Context,
   deviceId: string,
@@ -3045,11 +3084,13 @@ export async function acknowledgeDesktop(
             : "RUNNING"
           : "NEEDS_USER";
     const confirmedBefore = desktopStepReceipts(t).confirmedSteps;
+    const followApp = status === "RUNNING" && b.outcome === "ok" ? expectedLaunch(t) : undefined;
     const history = [
       ...t.history,
       {
         step: t.step + 1,
         action: t.pending.action.kind,
+        ...(followApp ? { followApp, sourceWindowId: t.window_id } : {}),
         ...(t.file_copy_flow && (key === "COPY" || key === "PASTE")
           ? { fileShortcut: key.toLowerCase() }
           : {}),
@@ -3085,7 +3126,7 @@ export async function acknowledgeDesktop(
       phase,
       drafted,
     );
-    return desktopTaskView(row!);
+    return { ...desktopTaskView(row!), ...(followApp ? { followApp } : {}) };
   });
 }
 async function saveDesktopPlan(
@@ -3272,7 +3313,7 @@ async function planDesktopWithUserContext(
         409,
       );
     if (
-      (b.fileShortcut && !old.file_copy_flow) ||
+      ("fileShortcut" in b && b.fileShortcut && !old.file_copy_flow) ||
       (old.file_copy_flow && !windowsFileCopy(old))
     )
       fail("FORBIDDEN", "文件快捷键只能用于受支持的本机资源管理器任务", 403);
@@ -3333,6 +3374,29 @@ async function planDesktopWithUserContext(
       old.file_copy_phase,
     );
     if (!claimed) fail("DESKTOP_PLANNING", "正在分析窗口，请稍候", 409);
+    if ("followWindowId" in b) {
+      const last = old.history?.at(-1);
+      const app: DesktopLaunchableApp | undefined = last?.followApp;
+      const target = b.windows.find(w => w.id === b.followWindowId && w.id !== b.windowId);
+      if (!canSwitchWindow || old.file_copy_flow || !["drive", "background"].includes(old.execution_mode ?? "drive") ||
+          !app || !desktopLaunchableApps.includes(app) || last.result !== "ok" ||
+          last.step !== old.step || last.sourceWindowId !== old.window_id ||
+          b.windows.length !== 2 || !target || !matchesLaunchProcess(app, target.application) ||
+          (app === "explorer" && target.title === "Program Manager"))
+        fail("WINDOW_CHANGED", "启动回执与目标窗口不一致，请核对应用后继续", 409);
+      const description = "切换到已打开的" + desktopLaunchableAppLabels[app] + "窗口";
+      const hook = evaluatePluginHooks(pluginSettings, {
+        plugin: "computer_use", event: "before_action",
+        application: target.application, actionSummary: description,
+      });
+      if (hook.decision === "block" || hook.decision === "require_confirmation")
+        return await saveDesktopPlan(c, deviceId, id, lease, b.requestId, {
+          kind: "handoff", description: hook.reason || "请核对目标应用授权。",
+        });
+      return await saveDesktopPlan(c, deviceId, id, lease, b.requestId, {
+        kind: "switch_window", windowId: target.id, description,
+      }, target);
+    }
     if (old.file_copy_flow) {
       const windows = b.windows;
       if (
@@ -3527,6 +3591,7 @@ ${modePrompt}
             (canSwitchWindow && isDesktopSurface
               ? "当前画面是 Windows 桌面（Program Manager）。若目标应用已在 windows 列表中出现（尤其是 foregroundWindowId 指向它时），请立即返回 switch_window 切换到该应用窗口继续操作，不要重复双击图标。若上一轮刚成功双击了桌面图标且目标应用暂未出现在 windows 列表中，先返回 wait 等待应用冷启动，不要立即重复双击或无故 handoff。"
               : "") +
+            "每次收到成功回执后，核对新画面与原任务还有哪些差距，直接继续下一项常规操作。打开或切换软件只是中间步骤。多步任务只有最后的目标已得到画面或控件验证时才返回 done。应用仍在启动、加载或搜索时先短暂 wait 再观察，不要重复启动、输入或切换同一开关。播放任务要核对目标名称及实际播放状态，不能只凭播放器打开或搜索结果出现就报告完成。" +
             (fileCreation
               ? "开始或继续时，先从当前画面核对目标路径及已有文件夹和文本文件；同名内容不确定时请求接手，不覆盖。最近步骤的成功仅表示已发送对应输入，blocked 表示被拦截，uncertain 需先检查。文件是否已创建，须以画面可核验的目录、文件及内容为准。缺少证据时明确指出待核对部分。优先使用可见的资源管理器工具栏。"
               : "") +

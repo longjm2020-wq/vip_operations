@@ -58,6 +58,7 @@ const actionLabels: Record<StepReceipt["action"], string> = {
   type_element: "控件精准写入",
   key: "按键",
   switch_window: "切换窗口",
+  launch_app: "启动应用",
   wait: "等待",
   guide_highlight: "屏幕画圈引导",
   batch: "多步连续动作",

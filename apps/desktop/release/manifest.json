@@ -1,10 +1,10 @@
 {
-  "version": "1.22.4",
+  "version": "1.22.5",
   "platform": "win-x64",
-  "sha256": "7b4a1d5aa54703b558f3ab3aaf203bdfd56d2ad76fcf71485bafa1729fe755a6",
-  "setupSha256": "4ae29fdaa20f4985f1685a5ccccafdf3baa04025cb795d5a7cdf4c06bb0252af",
+  "sha256": "b26c294811b2095bd0cece5782a8786205eb3609730aeb578d2aab794a61e22a",
+  "setupSha256": "17b644b17070dc1538db7e01668ef0a7d067d66314a4e170b99c57b4d3ea961e",
   "sources": {
-    "apps/desktop/XutiDesktop.cs": "a6923a4a877e79612fa072e8d78e891bfdee7c6055354d8c29b8df78dc76894a",
+    "apps/desktop/XutiDesktop.cs": "c3fb5b86d40d7ce683e1398082bcdafacc805adae0cbf7b72e80cc2b4158a260",
     "apps/desktop/DesktopCopilotEngine.cs": "3e03c7130a8f8375609c4674c2f7174c0684d2de3212616e786b8db73d88fced",
     "apps/desktop/SkydiveHud.cs": "50368c094a8b69975e7e8cc4681793926895584f781ca7e3827976d2c845ecfa",
     "apps/desktop/SubscriptionEngines.cs": "e9010ea67b7c7b5da4f757f700252924cfc4c46f6cae315fbd3b5a02f4da46f4",
@@ -50,8 +50,8 @@
     "apps/desktop/xuti-icon.png": "a625b3aafc51428ff8af23a3352ecb859b3ea9ab164915eaf40757a704884fc5",
     "apps/desktop/app.manifest": "c58b06b9ed978a75dddc988e2e2fcde120675c3ac0554cc1e45b20076f3ee68d",
     "apps/desktop/启动小序.cmd": "4ea0d09b231966f86284ea78560ef38fa6ad7eb56d3312ba7f391fe3795e75ef",
-    "apps/desktop/README.txt": "72b1c82993dcb121ea6c09865790b66e67397196d3d43a641b042c4f7899b7da",
-    "apps/desktop/version.json": "893d60b87dc0c42bc6f0ec2326bf7daac0135ca94cc2e38c04ce751ccdfcbac5",
+    "apps/desktop/README.txt": "7c9a01ee95d84485e6a132524f442a6c5d730e060e08762e3efa683f12c617d3",
+    "apps/desktop/version.json": "b5824dac5b08722b97c51cb581811e7a218bc0126ef5b11d7550d3ede38be628",
     "scripts/build-desktop.mjs": "c0b815deb95ac3d2c1eb44461293e5762bc775fe55579c21c9cab18b433717b6",
     "scripts/desktop-artifact.mjs": "c7e481f826d8b4ccab68617763c51bd05e68395da259ef77007799794bcea9d8"
   }
