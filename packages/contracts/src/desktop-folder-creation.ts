@@ -457,6 +457,13 @@ const textStart = new RegExp(
 const codePrefix =
   /^(?:(?:优先|直接)?(?:使用|用|通过|走)(?:命令行(?:代码)?|代码|本地脚本|脚本)(?:模式)?(?:执行|处理)?[，,：:\s]*)/u;
 
+// A computer by itself is not a path. Only infer the desktop for a new
+// named folder, never for existing paths, bare documents or app launches.
+const computerFolderPrefix = new RegExp(
+  String.raw`^((?:在\s*)?(?:我的电脑|这台电脑|本机|电脑)(?:上|中|里)?\s*[，,：:\s]*)(?=(?:先\s*)?${create}\s*(?:(?:一|[1１])?个\s*)?(?:新(?:的)?\s*)?(?:${parentFolder}|(?:${nameAs}\s*)?${nameToken}\s*的?\s*${parentFolder}))`,
+  "u",
+);
+
 function desktopEntryName(token: string) {
   const name = unquote(token);
   if (
@@ -475,14 +482,16 @@ function desktopEntryName(token: string) {
 export function desktopEntryIntent(
   text: string,
 ): DesktopEntryRequest | "invalid" | undefined {
-  if (!/桌面/u.test(text) || text.length > 4000) return;
-  const scope = desktopCommand(
-    text
-      .trim()
-      .replace(politePrefix, "")
-      .replace(codePrefix, "")
-      .replace(/^在我的电脑上(?=在(?:电脑|我的电脑|本机)?桌面)/u, ""),
-  );
+  if (text.length > 4000) return;
+  const input = text
+    .trim()
+    .replace(politePrefix, "")
+    .replace(codePrefix, "")
+    .replace(/^在我的电脑上(?=在(?:电脑|我的电脑|本机)?桌面)/u, "");
+  const normalized = input.replace(computerFolderPrefix, "在桌面");
+  const implicitDesktop = normalized !== input;
+  if (!normalized.includes("桌面")) return;
+  const scope = desktopCommand(normalized);
   if (!scope) return;
   const command = scope.command.replace(codePrefix, "");
   const outside = command.replace(quotation, "");
@@ -504,7 +513,7 @@ export function desktopEntryIntent(
   });
   // Keep the existing subdirectory, per-child note, and attachment workflows distinct.
   if (
-    readBatchCommand(text) ||
+    readBatchCommand(normalized) ||
     /(?:每个|每一个|各个|所有)(?:子文件夹|子目录)/u.test(outside)
   )
     return;
@@ -535,7 +544,7 @@ export function desktopEntryIntent(
     parentName = name;
     createParent = true;
     rest = command.slice(split[0].length);
-  } else {
+  } else if (!implicitDesktop) {
     const existing = underParent.exec(command);
     if (existing) {
       const name = desktopEntryName(existing[1] ?? existing[2]);
@@ -546,6 +555,7 @@ export function desktopEntryIntent(
   }
   const match = textStart.exec(rest);
   if (!match) {
+    if (implicitDesktop && /(?:记事本|文本|txt)/iu.test(outside)) return "invalid";
     if (
       /^(?:先\s*)?(?:新建|创建|建立|建|生成|批量)/u.test(command) &&
       /(?:新建|创建|建立|生成|建)\s*(?:[0-9０-９一二两三四五六七八九十百]+(?:个|份)?\s*)?(?:空白的?)?(?:记事本文件|文本(?:文档|文件)|\.?txt)/iu.test(

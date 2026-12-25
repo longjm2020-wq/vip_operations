@@ -5,6 +5,7 @@ import {
   shouldSearchAssistantPublicWeb,
 } from "../../packages/contracts/src/assistant-execution.js";
 import { planWork } from "../../apps/web/src/assistant-work-mode.js";
+import { canInterpret } from "../../apps/web/src/assistant-work-intent.js";
 
 const instruction =
   "在电脑桌面新建一个叫操作电脑测试文件夹，在目录下新建10个记事本文件";
@@ -24,6 +25,27 @@ const base = {
   enabled: true,
 };
 describe("desktop entry plans", () => {
+  it("routes a named computer folder to a verified desktop plan without observing a window", () => {
+    const text = "在我的电脑新建文件夹自动化测试1225，然后在目录下新建100个记事本";
+    expect(classifyAssistantExecution(text)).toEqual({ kind: "desktop" });
+    expect(shouldSearchAssistantPublicWeb(text)).toBe(false);
+    expect(desktopEntryIntent(text)).toMatchObject({
+      plan: {
+        parentName: "自动化测试1225",
+        createParent: true,
+        textFileNames: Array.from({ length: 100 }, (_, i) =>
+          "记事本" + String(i + 1).padStart(3, "0") + ".txt"),
+      },
+    });
+    for (const mode of ["smart", "assist", "independent"] as const) {
+      const plan = planWork(text, mode, base);
+      expect(plan).toMatchObject({
+        kind: "files", id: here.id, instruction: text,
+        summary: "桌面 / 自动化测试1225 · 100 个文本文件（记事本001.txt 至 记事本100.txt）",
+      });
+      expect(canInterpret(text, plan, base)).toBe(false);
+    }
+  });
   it("compiles the single-parent example without inserting any subdirectories", () => {
     expect(desktopEntryIntent(instruction)).toEqual({
       plan: {
@@ -65,6 +87,8 @@ describe("desktop entry plans", () => {
     },
   );
   it.each([
+    ["请在本机上创建一个名为样品的文件夹", "样品", true, []],
+    ["在这台电脑上新建文件夹「库存」，然后在里面新建两个文本文件", "库存", true, ["记事本01.txt", "记事本02.txt"]],
     ["在桌面新建一个名为样品的文件夹", "样品", true, []],
     [
       "在电脑桌面新建文件夹测试并在其内新建两个记事本",
@@ -128,6 +152,10 @@ describe("desktop entry plans", () => {
   });
   it.each([
     "在桌面新建0个记事本文件",
+    "在我的电脑新建文件夹样品，然后在目录下新建101个记事本",
+    "在我的电脑新建文件夹样品，然后在目录下新建两百个记事本",
+    "在我的电脑新建文件夹样品，然后在目录下新建100个记事本并删除原文件",
+    "在本机上新建文件夹「../库存」，然后在里面新建两个文本文件",
     "在桌面新建101个记事本文件",
     "在桌面新建 10 个文件夹",
     "在桌面新建一个文件夹",
@@ -141,12 +169,19 @@ describe("desktop entry plans", () => {
   ])("requires correction before any write for %s", (message) => {
     expect(desktopEntryIntent(message)).toBe("invalid");
     expect(planWork(message, "smart", base)).toMatchObject({ kind: "blocked" });
+    expect(canInterpret(message, planWork(message, "smart", base), base)).toBe(false);
   });
   it.each([
     "怎么在桌面新建10个记事本文件？",
     "不要在桌面新建10个记事本文件",
     "在桌面右键点击新建文本文件",
     "打开记事本",
+    "在我的电脑上打开记事本",
+    "在我的电脑上新建两个记事本",
+    "在我的电脑下载目录下新建一个叫库存的文件夹",
+    "在本机上进入文件夹样品，然后在目录下新建100个记事本",
+    "如何在我的电脑新建文件夹样品？",
+    "不要在我的电脑新建文件夹样品",
     "在桌面新建文件夹“样品”，在里面新建2个子文件夹，命名为A01至A02",
     "在桌面新建文件夹“样品”，在里面新建2个子文件夹，命名为A01至A02，然后在每个子文件夹内新建一个同名文本文件",
   ])("leaves other workflows alone for %s", (message) => {

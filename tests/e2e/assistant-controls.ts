@@ -108,6 +108,13 @@ export async function selectAssistantPanel(page: Page, name: string) {
     }
     const browser = page.locator(".assistant-browser-panel");
     if (name === "独立浏览器" && (await browser.isVisible())) return;
+    if (name === "我的电脑") {
+      if (await page.locator(".assistant-desktop-panel").isVisible()) return;
+      await page.getByRole("button", { name: /^AI 工作模式/ }).first().click();
+      await page.locator(".work-mode-menu:visible").getByText("我的电脑", { exact: true }).click();
+      await expect(page.locator(".assistant-desktop-panel")).toBeVisible();
+      return;
+    }
     const rail = page.getByRole("navigation", { name: "工作台工具入口" });
     if (!(await rail.isVisible())) {
       await collapseWorkspaceTools(page);
@@ -115,7 +122,6 @@ export async function selectAssistantPanel(page: Page, name: string) {
     await expect(rail).toBeVisible();
     const shortcuts: Record<string, string> = {
       独立浏览器: "展开独立浏览器",
-      我的电脑: "展开我的电脑",
       "AI 员工": "展开 AI 员工",
     };
     const shortcut = shortcuts[name];

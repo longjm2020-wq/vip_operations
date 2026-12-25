@@ -2974,7 +2974,7 @@ export function PersonalAssistantProvider({
                 {playback && <p>不占用当前鼠标和键盘。播放器可能需要登录，声音取决于独立桌面的音频设置。</p>}
                 <p>
                   {playback ? (isolated.kind === "child" ? "首次连接需授权，两个桌面共享文件。连接失败会停止。" : "连接失败会停止。") : foreground
-                    ? "全自动驾驶操作期间请暂时不要移动鼠标或打字（按 Esc × 2 可随时急停）；如需边用电脑边执行，请切换「预演 / 画圈引导 / 后台无鼠标」或独立 AI 桌面。"
+                    ? "全自动驾驶期间请暂时不要移动鼠标或打字。Windows 1.22.3 起按一次 Esc 即可退出。需要同时使用电脑时，可选择「后台无鼠标」或独立 AI 桌面。"
                     : isolated.kind === "child"
                       ? "你可以继续使用电脑。首次连接需要你授权，两个桌面可以访问相同的文件。连接失败时任务会停止。"
                       : "你可以继续使用当前电脑。"}
@@ -3070,8 +3070,14 @@ export function PersonalAssistantProvider({
           if (isolated.kind === "files") {
             append(
               "assistant",
-              "已提交给「" + target.name + "」在后台处理。你可以继续使用电脑。" + (isolated.numberedFolders ? "\n" + isolated.summary : ""),
+              "已提交给「" + target.name + "」在后台处理。你可以继续使用电脑。\n" + isolated.summary,
               response.data?.id,
+            );
+          } else if (isolated.kind === "assist" && response.data?.id) {
+            append(
+              "assistant",
+              "已提交给「" + target.name + "」。可在下方任务卡查看进度、暂停或停止操作。",
+              response.data.id,
             );
           } else {
             append(
@@ -3087,12 +3093,13 @@ export function PersonalAssistantProvider({
               (isolated.kind === "files" && workMode === "assist")
             )
               setWorkMode("smart");
-            if (isolated.kind !== "files" && !playback) setSection("desktop");
+            if (isolated.kind !== "files" && !(isolated.kind === "assist" && response.data?.id) && !playback)
+              setSection("desktop");
             void desktop.refetch();
           }
         }
       } catch (e) {
-        if (live() && (isolated.kind === "files" || isolated.kind === "child"))
+        if (live() && (isolated.kind === "files" || isolated.kind === "child" || isolated.kind === "assist"))
           setText((prev) => prev || value);
         append("assistant", "任务已停止或结果待核对 · " + (e as Error).message);
       } finally {
@@ -4410,6 +4417,7 @@ export function PersonalAssistantProvider({
             setError("");
             focusWorkspaceSender();
           }}
+          openDesktop={() => selectSection("desktop")}
           settings={() => setWorkSettings("settings")}
           resume={() => {
             toggleDesktopAutoControl();

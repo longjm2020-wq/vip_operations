@@ -238,17 +238,18 @@ static class FilePlanRunner {
     }
 
     static void TestDesktopEntries(string root,string fixture) {
-        var names=Enumerable.Range(1,10).Select(i=>"记事本"+i.ToString("D2")+".txt").ToArray();
-        var plan=new Dictionary<string,object>{{"parentName","操作电脑测试"},{"createParent",true},{"textFileNames",names}};
+        var names=Enumerable.Range(1,100).Select(i=>"记事本"+i.ToString("D3")+".txt").ToArray();
+        var plan=new Dictionary<string,object>{{"parentName","自动化测试1225"},{"createParent",true},{"textFileNames",names}};
         Func<int> run=()=>Run(plan,Native.FolderSteps(Native.CreateEntries),()=>Task.FromResult(0),CancellationToken.None,fixture).GetAwaiter().GetResult();
-        string dir=Path.Combine(root,"操作电脑测试");
+        string dir=Path.Combine(root,"自动化测试1225");
         try {
-        if(run()!=10 || Directory.GetFiles(dir).Length!=10 || Directory.GetDirectories(dir).Length!=0 ||
+        if(run()!=100 || Directory.GetFiles(dir).Length!=100 || Directory.GetDirectories(dir).Length!=0 ||
             names.Any(name=>new FileInfo(Path.Combine(dir,name)).Length!=0))throw new Exception("Direct desktop text creation failed");
         File.WriteAllText(Path.Combine(dir,names[0]),"preserve");
         File.Delete(Path.Combine(dir,names[1]));
-        if(run()!=10 || File.ReadAllText(Path.Combine(dir,names[0]))!="preserve" || Directory.GetFiles(dir).Length!=10)
+        if(run()!=100 || File.ReadAllText(Path.Combine(dir,names[0]))!="preserve" || Directory.GetFiles(dir).Length!=100)
             throw new Exception("Retry must repair only missing texts");
+        Console.WriteLine("Computer Use: 100 desktop text files created, verified and retried in an isolated directory.");
         plan["parentName"]="only";plan["textFileNames"]=new string[0];
         if(run()!=1 || !Directory.Exists(Path.Combine(root,"only")))throw new Exception("Directory-only code path failed");
         plan["parentName"]="";plan["createParent"]=false;plan["textFileNames"]=new[]{"root.txt"};

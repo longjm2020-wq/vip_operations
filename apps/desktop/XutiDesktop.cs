@@ -222,7 +222,7 @@ sealed class AssistantForm : Form {
     public string DeviceId { get { return deviceId; } }
     bool started, pairing, isolatedPreview;
     WindowChoice selected;
-    bool polling, working, armed, closing, captureBlocked, allowing;
+    bool polling, working, armed, closing, allowing;
     bool manualPauseSent, manualPausePending;
     bool explicitTakeoverOnly = true;
     bool manualTakeoverActive;
@@ -444,9 +444,7 @@ sealed class AssistantForm : Form {
                 SkydiveHud.ShowAnswer("未找到可查看的目标应用窗口，请先点一下要看的应用。");
                 return;
             }
-            var captured = await Task.Run<Shot>(delegate() {
-                return Native.Capture(target, null, false, false);
-            });
+            var captured = await Native.ObserveWindow(target, null, false, false);
             var payload = new Dictionary<string, object> {
                 { "question", question },
                 { "image", captured.Image },
@@ -631,7 +629,7 @@ sealed class AssistantForm : Form {
         if(Changed!=null) Changed();
     }
     void ShowTaskControls() {
-        bool ready = EngineReady && task!=null && (!captureBlocked || NativeAction.Length>0) && !working && !allowing && !changingAuthorization && new[]{"WAITING","PAUSED","NEEDS_USER"}.Contains(state);
+        bool ready = EngineReady && task!=null && !working && !allowing && !changingAuthorization && new[]{"WAITING","PAUSED","NEEDS_USER"}.Contains(state);
         allow.Visible = Authorized && new[]{"PAUSED","NEEDS_USER"}.Contains(state);
         allow.Enabled = ready; manualAllow.Enabled = ready;
         manualAllow.Text = Authorized ? "从此窗口继续" : "允许本次任务";
@@ -1059,7 +1057,6 @@ sealed class AssistantForm : Form {
             else await RunNotepad(id,connectionToken,version,grant,nativeAction);
             return;
         }
-        if(captureBlocked)throw new Exception("窗口截取未响应，请重启本机助手后继续此任务。");
         bool browserOnly=BrowserOnly;
         bool fileTask=task.ContainsKey("fileCopy") && task["fileCopy"]!=null;
         if(fileTask && (browserOnly || BoundTask || grant.Length==0))throw new Exception("文件快捷键需要已记住授权的本机资源管理器。");
@@ -1087,7 +1084,7 @@ sealed class AssistantForm : Form {
             status.Text="正在核对资源管理器的桌面目录。";
             selected=await Native.OpenDesktopExplorer(Handle,()=>CheckStart(id,connectionToken,version,grant));
         } else {
-            selected=startWindowOverride!=null?startWindowOverride():automatic?Native.InitialWindow(Native.Windows(Handle)):windows.SelectedItem as WindowChoice;
+            selected=startWindowOverride!=null?startWindowOverride():automatic?Native.InitialWindow(Native.Windows(Handle),S(task,"instruction")):windows.SelectedItem as WindowChoice;
         }
         if (selected == null) throw new Exception("请先打开要操作的应用，再刷新并选择窗口。");
         Native.ValidateWindow(selected, false);
@@ -1256,7 +1253,7 @@ sealed class AssistantForm : Form {
             if (taskId != id) { LocalPause(); approvedId = ""; autoAttemptedId="";startFailureNote="";nativeAttemptId="";manualPauseSent=false;manualPausePending=false;manualTakeoverActive=false; if(BrowserOnly)RefreshWindows(); }
             if (state == "DONE" || state == "CANCELED" || state == "FAILED" || state == "RUNNING") { manualTakeoverActive = false; }
             taskId = id; instruction.Text = S(task,"instruction"); if(!manualPausePending || !new[]{"WAITING","RUNNING"}.Contains(state))status.Text = TaskStage(task);
-            allow.Enabled = !captureBlocked && !working && new[]{"WAITING","PAUSED","NEEDS_USER"}.Contains(state);
+            allow.Enabled = !working && new[]{"WAITING","PAUSED","NEEDS_USER"}.Contains(state);
             if (state != "RUNNING" && armed) { LocalPause(); RestoreSelfAfterTask(); }
             if (state=="PAUSED" || state=="NEEDS_USER" || state=="DONE" || state=="CANCELED") RestoreSelfAfterTask();
             SyncSkydiveHud(new[]{"WAITING","RUNNING","NEEDS_USER"}.Contains(state));
@@ -1375,19 +1372,7 @@ sealed class AssistantForm : Form {
             }
             string explorerFolder=crossWindow && desktopExplorerTaskId==id ? await Native.DesktopExplorerListLocation(selected) : null;
             checkObserve();
-            // UI Automation and PrintWindow may wait on a hung application. Never capture another window as fallback.
-            bool requireFgForCapture=!desktopLaunchedForeground && !nonIntrusiveMode;
-            var captureWindow=selected;
-            var capture = Task.Run(() => {
-                try { return Native.Capture(captureWindow, contentBounds, copy!=null, requireFgForCapture); }
-                catch(Native.ObservationChanged) {
-                    // Retry observation once, prior to planning or requesting an input permit.
-                    System.Threading.Thread.Sleep(120);
-                    return Native.Capture(captureWindow, contentBounds, copy!=null, requireFgForCapture);
-                }
-            });
-            if (await Task.WhenAny(capture,Task.Delay(4000)) != capture) { captureBlocked=true; throw new Exception("应用窗口没有响应，请关闭本机助手后重试"); }
-            shot = await capture;
+            shot = await Native.ObserveWindow(selected,contentBounds,copy!=null,!desktopLaunchedForeground && !nonIntrusiveMode);
             checkObserve();
             if(copy!=null && shot.Popup!=null)throw new Native.InputNotSent("请关闭资源管理器中的菜单，核对文件列表后继续。");
             string requestId=Guid.NewGuid().ToString();
@@ -2392,6 +2377,10 @@ static partial class Native {
         if (picked != music) throw new Exception("InitialWindow should prefer open application windows over desktop");
         var fallback = InitialWindow(new[] { desktop });
         if (fallback != desktop) throw new Exception("InitialWindow should fall back to desktop when no app is open");
+        var notes = new WindowChoice { Handle = new IntPtr(3003), Title = "Document", App = "notepad", Pid = 89 };
+        if(InitialWindow(new[]{music,notes},"在我的电脑上打开记事本并输入测试")!=notes ||
+            InitialWindow(new[]{music,notes},"输入「打开记事本」")!=music)
+            throw new Exception("Computer Use selected an unrelated window");
         if (!MatchesTargetWindow(music.Handle, music) || MatchesTargetWindow(new IntPtr(3003), music))
             throw new Exception("Ordinary window target matching must stay exact");
     }
@@ -2540,8 +2529,22 @@ static partial class Native {
             }
         }
     }
-    public static WindowChoice InitialWindow(IEnumerable<WindowChoice> candidates) {
+    public static WindowChoice InitialWindow(IEnumerable<WindowChoice> candidates,string instruction="") {
         var list=candidates.ToList();
+        // Prefer an explicitly addressed running app over an unrelated foreground
+        // window. Names inside text to be typed never select the target.
+        var command=Regex.Replace(instruction??"", @"^(?:请|帮我|麻烦|小序|在我的电脑上?|在本机上?|[\s，,：:])+", "");
+        var target=Regex.Match(command,@"^(?:打开|进入|切换到|启动|用|使用|在|操作|找到)\s*(?:已打开的)?(.+)");
+        if(target.Success) {
+            string name=target.Groups[1].Value;
+            foreach(var pair in WhitelistAppSpecs) {
+                if(!name.StartsWith(pair.Value[0],StringComparison.OrdinalIgnoreCase) &&
+                    !Regex.IsMatch(name,"^"+Regex.Escape(pair.Key)+@"(?![a-zA-Z0-9_])",RegexOptions.IgnoreCase))continue;
+                var match=FindRunningWhitelistWindow(list.Where(w=>!IsDesktopWindow(w)),pair.Key);
+                if(match!=null)return match;
+                break;
+            }
+        }
         var fg = list.FirstOrDefault(w => IsForeground(w) && !IsDesktopWindow(w));
         if (fg != null) return fg;
         var app = list.FirstOrDefault(w => !IsDesktopWindow(w));
@@ -2863,6 +2866,41 @@ static partial class Native {
             if(failure!=null)throw new Exception("Isolated popup fixture: "+failure.Message,failure);
         }
     }
+    // UIA providers and PrintWindow can block in another process. A late read
+    // owns its own slot until it returns and can never reach planning or input.
+    static readonly HashSet<IntPtr> observingWindows = new HashSet<IntPtr>();
+    internal static async Task<Shot> ReadWindowWithDeadline(IntPtr handle,Func<Shot> read,int timeoutMs) {
+        lock(observingWindows) {
+            if(observingWindows.Contains(handle))
+                throw new InputNotSent("目标窗口仍在响应上次读取，请等待窗口恢复或重新打开该应用后继续。");
+            if(observingWindows.Count>=3)
+                throw new InputNotSent("多个窗口尚未响应，请关闭无响应的应用后继续。");
+            observingWindows.Add(handle);
+        }
+        var pending = Task.Factory.StartNew(()=>{
+            try { return read(); }
+            finally { lock(observingWindows)observingWindows.Remove(handle); }
+        },System.Threading.CancellationToken.None,TaskCreationOptions.LongRunning,TaskScheduler.Default);
+        if(await Task.WhenAny(pending,Task.Delay(timeoutMs)).ConfigureAwait(false)==pending)
+            return await pending.ConfigureAwait(false);
+        DiscardLateObservation(pending);
+        throw new InputNotSent("读取目标窗口超时，本步未发送输入。请等应用恢复或重新打开目标窗口，再点「继续当前任务」。");
+    }
+    static async void DiscardLateObservation(Task<Shot> pending) {
+        try {
+            var late=await pending.ConfigureAwait(false);
+            if(late.Popup!=null)late.Popup.Release();
+        } catch { /* The caller already reported this expired read. */ }
+    }
+    public static Task<Shot> ObserveWindow(WindowChoice window, Rectangle? bounds,bool fileCopy,bool foreground) {
+        return ReadWindowWithDeadline(window.Handle,()=>{
+            try { return Capture(window,bounds,fileCopy,foreground); }
+            catch(ObservationChanged) {
+                System.Threading.Thread.Sleep(120);
+                return Capture(window,bounds,fileCopy,foreground);
+            }
+        },8000);
+    }
     public static Shot Capture(WindowChoice w, Rectangle? contentBounds=null,bool fileCopy=false,bool requireForeground=true) {
         ValidateWindow(w,requireForeground);
         uint thread;
@@ -2921,6 +2959,9 @@ static partial class Native {
         }
         using(var original=new Bitmap(r.Right-r.Left,r.Bottom-r.Top)) {
             using(var g=Graphics.FromImage(original)){IntPtr dc=g.GetHdc();try{if(!PrintWindow(surface,dc,2))throw new WindowCaptureUnavailable("此应用不支持窗口截取，请使用其他窗口");}finally{g.ReleaseHdc(dc);}}
+            RECT capturedRect;
+            if(!GetWindowRect(surface,out capturedRect)||capturedRect.Left!=r.Left||capturedRect.Top!=r.Top||capturedRect.Right!=r.Right||capturedRect.Bottom!=r.Bottom)
+                throw new ObservationChanged("截取期间窗口位置已改变，请重新观察。");
             double scale=Math.Min(popup==null?1:Math.Max(1,100.0/Math.Min(inputBounds.Width,inputBounds.Height)),1400.0/Math.Max(inputBounds.Width,inputBounds.Height));
             int width=(int)Math.Round(inputBounds.Width*scale),height=(int)Math.Round(inputBounds.Height*scale);
             if(width<100||height<100)throw new Exception("窗口比例过窄，请调整后继续");
@@ -3414,10 +3455,31 @@ static partial class Native {
         if((flags&0x12)!=0)return null;
         return message==0x0100||message==0x0104 ? "检测到你按键" : null;
     }
+    static void ObservationSelfTest() {
+        var window=new IntPtr(-101);
+        using(var release=new System.Threading.ManualResetEventSlim(false)) {
+            try {
+                try {
+                    ReadWindowWithDeadline(window,()=>{release.Wait(3000);return new Shot();},50).GetAwaiter().GetResult();
+                    throw new Exception("A late capture was accepted");
+                } catch(InputNotSent) {}
+                try {
+                    ReadWindowWithDeadline(window,()=>new Shot(),500).GetAwaiter().GetResult();
+                    throw new Exception("Duplicate capture started");
+                } catch(InputNotSent) {}
+                ReadWindowWithDeadline(new IntPtr(-102),()=>new Shot(),2000).GetAwaiter().GetResult();
+            } finally {release.Set();}
+            if(!System.Threading.SpinWait.SpinUntil(()=>{lock(observingWindows)return !observingWindows.Contains(window);},2000))
+                throw new Exception("Timed out observation never released its slot");
+            ReadWindowWithDeadline(window,()=>new Shot(),2000).GetAwaiter().GetResult();
+        }
+        Console.WriteLine("Window observation timeout, isolation and recovery passed.");
+    }
     public static int SelfTest() {
         try {
             WindowContinuation.EditorSelfTest();
             PopupMenu.SelfTest();
+            ObservationSelfTest();
             var modifiers=new List<uint>();
             if(StopKey.SelectShortcut(m=>{modifiers.Add(m);return m==7;})!="Ctrl+Alt+Shift+X"||!modifiers.SequenceEqual(new uint[]{3,7}))throw new Exception("Occupied shortcut did not select the registered fallback");
             if(StopKey.SelectShortcut(m=>m==3)!="Ctrl+Alt+X")throw new Exception("Primary stop shortcut mismatch");

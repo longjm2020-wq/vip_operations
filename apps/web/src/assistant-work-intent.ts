@@ -1,5 +1,5 @@
 import { api } from "./api.js";
-import { countFolders } from "../../../packages/contracts/src/desktop-folder-creation.js";
+import { countFolders, desktopEntryIntent } from "../../../packages/contracts/src/desktop-folder-creation.js";
 import {
   checkedWorkSlots,
   maskWorkNames,
@@ -52,6 +52,7 @@ export function canInterpret(
   )
     return false;
   if (plan && !(plan.kind === "blocked" && !plan.next)) return false;
+  if (desktopEntryIntent(value) === "invalid") return false;
   // Preserve the user's explicit destination, a continuation or an existing direct action.
   if (
     /^(?:在|用|使用|通过)(?:电脑|设备)?[「“"]|^(?:请|帮我|请帮我)?(?:打开|启动)(?:记事本|计算器|微信|企业微信)[。！!\s]*$|^(?:打开|访问)(?:https?:|www\.)|(?:在|用)AI\s*(?:桌面|子会话|虚拟机)|(?:再|继续)(?:输入|点|打开|用)|右侧浏览器/iu.test(

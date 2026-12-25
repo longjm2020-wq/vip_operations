@@ -391,8 +391,14 @@ test("工作模式简化入口保留独立任务草稿并支持暂停", async ({
   await page.route(
     "**/api/v1/my-workspace/assistant/desktop/tasks",
     async (route) => {
-      tasks.push(route.request().postDataJSON());
-      await route.fulfill({ json: { data: {} } });
+      const task = route.request().postDataJSON();
+      tasks.push(task);
+      state.tasks.push({
+        ...task, id: jobId, status: "PAUSED", step: 0,
+        stage: "读取目标窗口超时，本步未发送输入。",
+        updatedAt: new Date().toISOString(),
+      });
+      await route.fulfill({ json: { data: state.tasks[0] } });
     },
   );
   state.authorized = true;
@@ -516,6 +522,12 @@ test("工作模式简化入口保留独立任务草稿并支持暂停", async ({
     instruction: "打开记事本",
   });
   await expect(picker).toHaveText("智能模式");
+  const paused = page.locator(".assistant-desktop-task:visible").first();
+  await expect(paused).toContainText("读取目标窗口超时");
+  await paused.getByRole("button", { name: "继续当前任务" }).click();
+  await expect(paused).toContainText("等待本机继续当前任务");
+  expect(state.taskControls).toEqual([{ id: jobId, action: "resume" }]);
+  expect(tasks).toHaveLength(1);
   expect(requests).toHaveLength(0);
 });
 test("工作模式简化后自动连接 AI 桌面失败仍保留指令，不转给主机", async ({ page }) => {
@@ -706,7 +718,7 @@ test("工作模式简化后桌面批量文本优先用本机代码，不经过�
   state.authorized = true;
   state.engineReady = true;
   const instruction =
-    "在电脑桌面新建一个叫操作电脑测试文件夹，在目录下新建10个记事本文件";
+    "在我的电脑新建文件夹自动化测试1225，然后在目录下新建100个记事本";
   const queued: unknown[] = [];
   await page.route(
     "**/api/v1/my-workspace/assistant/desktop/tasks",
@@ -739,7 +751,8 @@ test("工作模式简化后桌面批量文本优先用本机代码，不经过�
   const confirm = page
     .getByRole("dialog")
     .filter({ hasText: "在后台创建并核验文件" });
-  await expect(confirm).toContainText("记事本01.txt 至 记事本10.txt");
+  await expect(confirm).toContainText("桌面 / 自动化测试1225");
+  await expect(confirm).toContainText("记事本001.txt 至 记事本100.txt");
   await expect(confirm).toContainText("不占用鼠标和键盘");
   await expect(confirm).toContainText("本机测试电脑");
   expect(queued).toHaveLength(0);
@@ -753,10 +766,20 @@ test("工作模式简化后桌面批量文本优先用本机代码，不经过�
   const card = page.locator(".assistant-desktop-task:visible").first();
   await expect(card).toContainText("后台创建并核验文件");
   await expect(card).not.toContainText("正在观察当前窗口");
+  await expect(card.getByText("全自动驾驶")).toHaveCount(0);
   await card.screenshot({
     path: testInfo.outputPath("entries-card.png"),
     animations: "disabled",
   });
+  await card.getByRole("button", { name: "暂停任务" }).click();
+  await expect(card).toContainText("只补齐缺失项");
+  await card.getByRole("button", { name: "继续当前任务" }).click();
+  await expect(card).toContainText("等待本机继续当前任务");
+  expect(state.taskControls).toEqual([
+    { id: jobId, action: "pause" },
+    { id: jobId, action: "resume" },
+  ]);
+  expect(queued).toHaveLength(1);
   expect(requests).toHaveLength(0);
 });
 

@@ -31,7 +31,7 @@ const modes = [
   {
     key: "assist",
     title: "协助操作",
-    hint: "确认后，帮你操作电脑上的软件",
+    hint: "Computer Use · 操作本机软件和文件",
     icon: <DesktopOutlined />,
   },
 ] as const;
@@ -42,6 +42,7 @@ export function AssistantWorkMenu({
   enabled,
   disabled,
   choose,
+  openDesktop,
   settings,
   resume,
 }: {
@@ -50,6 +51,7 @@ export function AssistantWorkMenu({
   enabled: boolean;
   disabled: boolean;
   choose: (mode: WorkMode) => void;
+  openDesktop: () => void;
   settings: () => void;
   resume: () => void;
 }) {
@@ -66,6 +68,7 @@ export function AssistantWorkMenu({
         selectedKeys: enabled ? [mode] : [],
         onClick: ({ key }) => {
           if (key === "settings") settings();
+          else if (key === "desktop") openDesktop();
           else if (key === "resume") resume();
           else choose(key as WorkMode);
         },
@@ -97,6 +100,15 @@ export function AssistantWorkMenu({
             ),
           })),
           { type: "divider" },
+          {
+            key: "desktop",
+            label: (
+              <span className="work-settings-link">
+                <DesktopOutlined />
+                我的电脑
+              </span>
+            ),
+          },
           {
             key: "settings",
             label: (

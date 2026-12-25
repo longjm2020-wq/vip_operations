@@ -101,17 +101,29 @@ static class SomCollector {
         return v;
     }
 
+    // Fetch properties with each TreeWalker call instead of making one
+    // cross-process round trip per property and pattern. Retain live elements
+    // for independent validation immediately before an action.
+    static CacheRequest ObservationCache() {
+        var request=new CacheRequest { TreeScope=TreeScope.Element, AutomationElementMode=AutomationElementMode.Full };
+        foreach(var property in new[] {
+            AutomationElement.IsPasswordProperty, AutomationElement.IsOffscreenProperty,
+            AutomationElement.ControlTypeProperty, AutomationElement.BoundingRectangleProperty,
+            AutomationElement.NameProperty, AutomationElement.IsEnabledProperty,
+            AutomationElement.IsInvokePatternAvailableProperty, AutomationElement.IsValuePatternAvailableProperty,
+            AutomationElement.IsTogglePatternAvailableProperty, AutomationElement.IsSelectionItemPatternAvailableProperty,
+            AutomationElement.IsExpandCollapsePatternAvailableProperty, AutomationElement.IsScrollPatternAvailableProperty
+        })request.Add(property);
+        return request;
+    }
     static List<string> CollectPatterns(AutomationElement el) {
         var list = new List<string>();
-        try {
-            object obj;
-            if (el.TryGetCurrentPattern(InvokePattern.Pattern, out obj)) list.Add("invoke");
-            if (el.TryGetCurrentPattern(ValuePattern.Pattern, out obj)) list.Add("value");
-            if (el.TryGetCurrentPattern(TogglePattern.Pattern, out obj)) list.Add("toggle");
-            if (el.TryGetCurrentPattern(SelectionItemPattern.Pattern, out obj)) list.Add("select");
-            if (el.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out obj)) list.Add("expand");
-            if (el.TryGetCurrentPattern(ScrollPattern.Pattern, out obj)) list.Add("scroll");
-        } catch { }
+        if (Object.Equals(el.GetCachedPropertyValue(AutomationElement.IsInvokePatternAvailableProperty),true)) list.Add("invoke");
+        if (Object.Equals(el.GetCachedPropertyValue(AutomationElement.IsValuePatternAvailableProperty),true)) list.Add("value");
+        if (Object.Equals(el.GetCachedPropertyValue(AutomationElement.IsTogglePatternAvailableProperty),true)) list.Add("toggle");
+        if (Object.Equals(el.GetCachedPropertyValue(AutomationElement.IsSelectionItemPatternAvailableProperty),true)) list.Add("select");
+        if (Object.Equals(el.GetCachedPropertyValue(AutomationElement.IsExpandCollapsePatternAvailableProperty),true)) list.Add("expand");
+        if (Object.Equals(el.GetCachedPropertyValue(AutomationElement.IsScrollPatternAvailableProperty),true)) list.Add("scroll");
         return list;
     }
 
@@ -125,8 +137,9 @@ static class SomCollector {
         if (maxElements < 1) maxElements = 1;
         if (maxElements > 120) maxElements = 120;
 
-        AutomationElement root = null;
-        root = AutomationElement.FromHandle(targetHandle);
+        var cache = ObservationCache();
+        AutomationElement root;
+        using(cache.Activate())root=AutomationElement.FromHandle(targetHandle);
         if (root == null) throw new Native.InputNotSent("窗口的辅助功能控件未就绪，请核对后继续。");
 
         var walker = TreeWalker.ControlViewWalker;
@@ -137,14 +150,15 @@ static class SomCollector {
         while (queue.Count > 0 && visited++ < 220) {
             AutomationElement el = queue.Dequeue();
             try {
-                if (el.Current.IsPassword) {
+                var snapshot=el.Cached;
+                if (snapshot.IsPassword) {
                     throw new Exception("窗口包含密码输入，请自行处理后再继续");
                 }
-                bool offscreen = el.Current.IsOffscreen;
-                ControlType ct = el.Current.ControlType;
+                bool offscreen = snapshot.IsOffscreen;
+                ControlType ct = snapshot.ControlType;
                 if (!offscreen) {
-                    var rect = el.Current.BoundingRectangle;
-                    string name=Cut(el.Current.Name,140);
+                    var rect = snapshot.BoundingRectangle;
+                    string name=Cut(snapshot.Name,140);
                     if(!rect.IsEmpty && rect.Left>=captureBounds.Left && rect.Top>=captureBounds.Top &&
                         rect.Right<=captureBounds.Right && rect.Bottom<=captureBounds.Bottom && plain.Length<7500) {
                         plain.AppendLine(Cut((ct==null?"Control":ct.ProgrammaticName)+": "+name,180));
@@ -161,8 +175,7 @@ static class SomCollector {
                             int nw = Clamp((int)Math.Round((right - left) * 1000.0 / captureBounds.Width), 1, 1000 - nx);
                             int nh = Clamp((int)Math.Round((bottom - top) * 1000.0 / captureBounds.Height), 1, 1000 - ny);
                             var patterns = CollectPatterns(el);
-                            bool enabled = true;
-                            try { enabled = el.Current.IsEnabled; } catch { }
+                            bool enabled = snapshot.IsEnabled;
                             if (name.Length > 0 || patterns.Count > 0) {
                                 result.Add(new SomElementSnapshot {
                                     Id = result.Count + 1,
@@ -181,11 +194,11 @@ static class SomCollector {
                         }
                     }
                 }
-                AutomationElement child = walker.GetFirstChild(el);
+                AutomationElement child = walker.GetFirstChild(el,cache);
                 int sib = 0;
                 while (child != null && sib++ < 40 && queue.Count < 260) {
                     queue.Enqueue(child);
-                    child = walker.GetNextSibling(child);
+                    child = walker.GetNextSibling(child,cache);
                 }
             } catch (ElementNotAvailableException) {
                 // A changing tree is not a reusable observation.

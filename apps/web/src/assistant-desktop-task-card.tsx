@@ -11,7 +11,7 @@ import {
   type DesktopTask,
 } from "../../../packages/contracts/src/assistant-desktop";
 import { desktopExplorerIntent } from "../../../packages/contracts/src/assistant-execution";
-import { desktopFolderAttachmentTargetPolicy } from "../../../packages/contracts/src/desktop-folder-creation";
+import { desktopEntryIntent, desktopFolderAttachmentTargetPolicy } from "../../../packages/contracts/src/desktop-folder-creation";
 import { api } from "./api";
 import { canUseSkydiveHud, showSkydiveHud } from "./desktop-client";
 import { desktopReceiverProblem } from "./desktop-setup";
@@ -105,6 +105,16 @@ function handoffHint(task: DesktopTask, device?: DesktopDevice, missingDirectory
     return "请在执行电脑的桌面核对目标文件夹，处理任务提示后可继续，已有的普通目录会再次核验。";
   if (task.nativeAction === "copy_finder_files")
     return "请在 Mac 核对源文件和目标文件夹，确认 Finder 助手正在接单，再点「继续当前任务」。";
+  if (!task.nativeAction && !task.localBrowser && !task.previousTaskId && !task.fileCopyMode) {
+    const entries = desktopEntryIntent(task.instruction);
+    if (entries && entries !== "invalid") {
+      const { parentName, textFileNames } = entries.plan;
+      const target = parentName ? "桌面 / " + parentName : "桌面";
+      return "请核对目标「" + target + "」。点击「继续当前任务」后，原电脑将在后台核验" +
+        (textFileNames.length ? textFileNames.length + " 个文本文件" : "文件夹") +
+        "，只补齐缺失项，无需截屏。";
+    }
+  }
   if (task.stage.includes("遮挡") || task.stage.includes("弹出菜单已变化")) {
     if (
       !task.localBrowser &&
@@ -123,8 +133,7 @@ function handoffHint(task: DesktopTask, device?: DesktopDevice, missingDirectory
     const next = task.stage.includes("遮挡") ? "移开遮挡窗口" : "核对当前菜单";
     return `在目标电脑切回${target}，${next}后点击「继续当前任务」。`;
   }
-  if (task.status === "NEEDS_USER" || task.status === "PAUSED")
-    return "已暂停，可直接发送新指令继续操作电脑。";
+  return "处理暂停原因后，点击「继续当前任务」。发送新的电脑指令会替代原任务。";
 }
 
 export function AssistantDesktopTaskCard({
@@ -153,6 +162,7 @@ export function AssistantDesktopTaskCard({
   const attachments = task.folderAttachments ?? (task.folderAttachment ? [task.folderAttachment] : []);
   const folderCount = task.folderCreation?.folderNames.length ?? 0;
   const awaitingVerification = task.status === "NEEDS_USER" && task.fileCopyProgress === "awaiting_verification";
+  const canResume = !awaitingVerification && (task.status === "PAUSED" || task.status === "NEEDS_USER");
   const retrying = task.status === "WAITING" && task.fileCopyProgress === "retrying";
   const verified = task.status === "DONE" && (task.fileCopyProgress === "verified" ||
     (task.fileCopyMode === "background" && task.recentSteps?.some(receipt => receipt.action === "file_copy" && receipt.result === "ok")));
@@ -336,6 +346,7 @@ export function AssistantDesktopTaskCard({
         <p className="assistant-desktop-task-hint">{receiverProblem}</p>
       )}
       {task.status === "WAITING" &&
+        !backgroundLabel &&
         !receiverProblem &&
         device &&
         !device.crossWindowAuthorized && (
@@ -343,7 +354,7 @@ export function AssistantDesktopTaskCard({
             请在该电脑的「电脑任务」选择窗口并允许本次任务。
           </p>
         )}
-      {active && (
+      {active && !backgroundLabel && !task.nativeAction && (
         <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 6 }}>
           <Space size={4} wrap>
             {desktopExecutionModes.map((mode) => (
@@ -401,8 +412,19 @@ export function AssistantDesktopTaskCard({
           </Space.Compact>
         </div>
       )}
-      {(isRunningDesktopTask(task) || awaitingVerification || retrying) && (
+      {active && (
         <Space wrap className="assistant-desktop-task-actions">
+          {canResume && (
+            <Button
+              type="primary"
+              size="small"
+              loading={busy === "resume"}
+              disabled={!!busy}
+              onClick={() => void control("resume")}
+            >
+              继续当前任务
+            </Button>
+          )}
           {(task.status === "RUNNING" || awaitingVerification || retrying) && (
             <Button
               size="small"

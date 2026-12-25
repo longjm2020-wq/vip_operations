@@ -379,7 +379,10 @@ describe("paired desktop task execution", () => {
     );
     expect(fetch).not.toHaveBeenCalled();
   });
-  it("recovers the old Explorer desktop entry plan only after pause and an explicit resume", async () => {
+  it.each([
+    [entryInstruction, "操作电脑测试", 10],
+    ["在我的电脑新建文件夹自动化测试1225，然后在目录下新建100个记事本", "自动化测试1225", 100],
+  ] as const)("recovers the old Explorer desktop entry plan only after pause and an explicit resume: %s", async (instruction, parentName, count) => {
     const c = actor(),
       { deviceId } = await paired();
     const { authorizationId } = await setDesktopAuthorization(
@@ -397,7 +400,7 @@ describe("paired desktop task execution", () => {
         id,
         deviceId,
         randomUUID(),
-        entryInstruction,
+        instruction,
         authorizationId,
         randomUUID(),
         JSON.stringify({ id: commandId, action: { kind: "click" } }),
@@ -422,10 +425,9 @@ describe("paired desktop task execution", () => {
       step: 1,
       nativeAction: "create_desktop_entries",
     });
-    expect(
-      (await pollDesktop(c, deviceId, false, entryCapabilities)).task
-        ?.desktopEntryPlan,
-    ).toMatchObject({ parentName: "操作电脑测试" });
+    const delivery = (await pollDesktop(c, deviceId, false, entryCapabilities)).task?.desktopEntryPlan;
+    expect(delivery).toMatchObject({ parentName });
+    expect(delivery?.textFileNames).toHaveLength(count);
     expect(fetch).not.toHaveBeenCalled();
   });
   it("claims a compound batch only on its capable device and accepts one complete set of verified pairs", async () => {
@@ -1842,7 +1844,8 @@ describe("paired desktop task execution", () => {
       }),
     ).rejects.toThrow();
   });
-  it("resumes the same expired legacy Notepad task through the native path only if it never started", async () => {
+  it.each([undefined, "relay/22222222-2222-4222-8222-222222222222/desktop-vision"])(
+    "resumes the same expired legacy Notepad task only if it never started (model %s)", async (model) => {
     const d = await paired();
     await setDesktopAuthorization(actor(), d.deviceId, true);
     await pollDesktop(actor(), d.deviceId, true);
@@ -1850,6 +1853,7 @@ describe("paired desktop task execution", () => {
       deviceId: d.deviceId,
       requestId: randomUUID(),
       instruction: "在我的电脑上切换到已打开的记事本窗口",
+      ...(model ? { model } : {}),
     };
     const task = await queueDesktopTask(actor(), request);
     expect(task.nativeAction).toBeUndefined();
@@ -1859,7 +1863,7 @@ describe("paired desktop task execution", () => {
         [task.id],
       )
     ).rows[0].model_ref;
-    expect(originalModel).toBe("relay/22222222-2222-4222-8222-222222222222/desktop-vision");
+    expect(originalModel).toBe(model ?? "subscription/auto");
     await fixture.db!.query(
       "UPDATE assistant_desktop_tasks SET updated_at=now()-interval '1 hour' WHERE id=$1",
       [task.id],

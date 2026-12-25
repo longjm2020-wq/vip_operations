@@ -398,13 +398,10 @@ export function AssistantDesktopPanel({
           }}
         >
           <div className="assistant-desktop-section-head" style={{ marginBottom: 8 }}>
-            <h4 style={{ margin: 0 }}>小序实况副驾（自研）</h4>
+            <h4 style={{ margin: 0 }}>Computer Use · 电脑操作</h4>
             <Space size={4} wrap>
-              <Tag color="blue" style={{ marginInlineEnd: 0 }}>
-                全模态视觉中立 · 帧差加速
-              </Tag>
               <Tag color="cyan" style={{ marginInlineEnd: 0 }}>
-                Esc × 2 急停
+                Esc 急停（Windows 1.22.3 起）
               </Tag>
               <Tag color="geekblue" style={{ marginInlineEnd: 0 }}>
                 Ctrl+Shift+Space 语音看屏

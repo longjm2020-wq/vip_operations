@@ -232,6 +232,7 @@ describe("本机 Python 修图与剪辑受控执行闭环", () => {
       "140_desktop_local_script_jobs.sql",
       "141_assistant_knowledge_tags.sql",
       "143_desktop_folder_picker.sql",
+      "166_desktop_copilot_modes.sql",
     ]) {
       await f.db.exec(
         await readFile(`packages/database/migrations/${m}`, "utf8"),
