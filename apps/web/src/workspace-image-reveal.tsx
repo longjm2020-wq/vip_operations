@@ -133,11 +133,7 @@ export function WorkspaceImageReveal() {
       "button,a,input,textarea,select,summary,[contenteditable=true],[role=dialog],.assistant-compose,.assistant-bubble,.assistant-message,.team-execution-rail,.personal-workspace-panel,.workspace-world-controls";
     /** 是否允许渲染常驻微透工作台背景（动态实时画布由 WorkspaceShellBackdrop 直接负责交互，不叠加静态聚光）。 */
     const canShowBackdrop = () =>
-      activeTheme.kind !== "dynamic" &&
-      !document.hidden &&
-      visible &&
-      (!root.dataset.hologramPresence ||
-        root.dataset.hologramPresence === "closed");
+      activeTheme.kind !== "dynamic" && !document.hidden && visible;
     /** 当前工作台场景是否允许触发鼠标云雾聚光探照灯（首页与对话页空白处均支持）。 */
     const canSpotlight = () => {
       if (
@@ -364,7 +360,6 @@ export function WorkspaceImageReveal() {
       attributes: true,
       attributeFilter: [
         "data-scene-presence",
-        "data-hologram-presence",
         "data-world-dragging",
         "data-nest-dragging",
       ],

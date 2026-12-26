@@ -126,7 +126,7 @@ function occupiedAreas() {
             return NodeFilter.FILTER_REJECT;
           if (
             node.matches(
-              `${interactiveControls}, table, [role=grid], canvas, .workspace-hologram, .workspace-ai-core, .workspace-dock, .brand`,
+              `${interactiveControls}, table, [role=grid], canvas, .workspace-ai-core, .workspace-dock, .brand`,
             )
           ) {
             if (visible(rect)) areas.push(rect);

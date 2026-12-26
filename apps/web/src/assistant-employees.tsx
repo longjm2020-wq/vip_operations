@@ -72,6 +72,7 @@ import {
   useAgentAttachmentUpload,
   type AgentOptions,
 } from "./assistant-agent-panel";
+import { AgentFileBridgeButtons } from "./workspace-file-bridge";
 import { ArtifactCard, teamActive } from "./assistant-team-panel";
 import { defaultTaskGroupName } from "../../../packages/contracts/src/assistant-team";
 import { AssistantEmployeeBoard } from "./assistant-employee-board";
@@ -144,6 +145,29 @@ const statusLabels: Record<string, string> = {
   PENDING: "待执行",
   REWORK: "返工中",
 };
+
+/** 将单个在职 AI 员工的工作模型切回自动智能路由（优先走个人订阅主通道）。 */
+export async function switchEmployeeToSmartRoute(emp: Employee): Promise<void> {
+  const baseProfile = Object.fromEntries(
+    Object.keys(employeeProfileSchema.shape).map((k) => [
+      k,
+      emp[k as keyof Employee],
+    ]),
+  );
+  const parsed = employeeProfileSchema.safeParse({
+    ...baseProfile,
+    knowledge: "",
+    workModel: { mode: "auto", modelIds: [] },
+  });
+  if (!parsed.success) {
+    throw new Error(`员工「${emp.name}」配置校验未通过，请进入编辑页手动切换`);
+  }
+  await api(root, "POST", {
+    id: emp.id,
+    version: emp.version,
+    profile: parsed.data,
+  });
+}
 export function useEmployeeDirectory(
   enabled = true,
   refetchInterval: number | false = 15000,
@@ -1077,6 +1101,25 @@ function EmployeeEditor({
                   change={(v) => update("workModel", v)}
                   models={catalog?.models || []}
                 />
+                {draft.workModel.mode !== "auto" && (
+                  <Alert
+                    type="warning"
+                    showIcon
+                    style={{ marginBottom: 12 }}
+                    title="当前岗位已锁定专用工作模型，不会走个人订阅主通道"
+                    action={
+                      <Button
+                        size="small"
+                        type="primary"
+                        onClick={() =>
+                          update("workModel", { mode: "auto", modelIds: [] })
+                        }
+                      >
+                        改回个人订阅智能路由
+                      </Button>
+                    }
+                  />
+                )}
                 {draft.workModel.mode === "auto" && (
                   <div className="employee-agent-choice">
                     <label>岗位 Agent · 优先订阅引擎</label>
@@ -1421,7 +1464,22 @@ function TaskCard({
           <div className="employee-result-text">{task.summary}</div>
         )}
         {files.slice(0, 3).map((file) => (
-          <AgentFileLink key={file.id} file={file} />
+          <div
+            key={file.id}
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              gap: 2,
+              marginBottom: 4,
+            }}
+          >
+            <AgentFileLink file={file} />
+            <AgentFileBridgeButtons
+              file={file}
+              goalFiles={files}
+              goalHint={`基于「${task.goal.slice(0, 60)}」继续推进：`}
+            />
+          </div>
         ))}
         {task.error && <Alert type="warning" title={task.error} />}
         {(task.steps.length > 0 ||
@@ -2304,26 +2362,8 @@ export function AssistantEmployeesPanel({
                       const failedNames: string[] = [];
                       try {
                         for (const emp of targets) {
-                          const baseProfile = Object.fromEntries(
-                            Object.keys(employeeProfileSchema.shape).map(
-                              (k) => [k, emp[k as keyof Employee]],
-                            ),
-                          );
-                          const parsed = employeeProfileSchema.safeParse({
-                            ...baseProfile,
-                            knowledge: "",
-                            workModel: { mode: "auto", modelIds: [] },
-                          });
-                          if (!parsed.success) {
-                            failedNames.push(emp.name);
-                            continue;
-                          }
                           try {
-                            await api(root, "POST", {
-                              id: emp.id,
-                              version: emp.version,
-                              profile: parsed.data,
-                            });
+                            await switchEmployeeToSmartRoute(emp);
                             updatedCount += 1;
                           } catch {
                             failedNames.push(emp.name);
@@ -2449,6 +2489,25 @@ export function AssistantEmployeesPanel({
                             ? ` · 30天 ¥${e.costStats.totalCostRmb.toFixed(2)}`
                             : ""}
                         </small>
+                        <div style={{ marginTop: 4 }}>
+                          {e.workModel.mode === "auto" ? (
+                            <span
+                              style={{
+                                fontSize: 11,
+                                color: "var(--app-text-muted, rgba(148, 163, 184, 0.8))",
+                              }}
+                            >
+                              智能路由
+                            </span>
+                          ) : (
+                            <Tag
+                              color="warning"
+                              style={{ marginInlineEnd: 0, fontSize: 11, lineHeight: "16px" }}
+                            >
+                              固定模型
+                            </Tag>
+                          )}
+                        </div>
                         {activity?.sessions.filter(s => s.employeeId === e.id).map((s, i) => (
                           <small key={i} className="employee-session" title={[agentLabel(s), s.model].filter(Boolean).join(" · ")}>
                             {agentLabel(s)}

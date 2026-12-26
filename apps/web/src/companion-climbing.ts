@@ -11,7 +11,6 @@ export type ClimbTarget = {
 
 const targetSelector = [
   ".personal-workspace-panel:not([hidden])",
-  ".workspace-hologram",
   ".ant-drawer-open .ant-drawer-section",
   ".ant-drawer-open .ant-drawer-content",
   ".ant-modal-wrap .ant-modal-container",

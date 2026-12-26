@@ -220,6 +220,83 @@ async function uploadCreativeAssetImage(
   return { asset: assetView(updated!), assetId: stored.path };
 }
 
+/**
+ * 将已校验的图片 Buffer 直接新建为创作资产库条目（复刻 uploadCreativeAssetImage 的规范化与持久化逻辑）。
+ */
+export async function createCreativeAssetFromBuffer(
+  studio: Studio,
+  actor: Actor,
+  input: {
+    kind: CreativeAssetKind;
+    name: string;
+    description?: string;
+    tags?: string[];
+    employeeIds?: string[];
+    buffer: Buffer;
+  },
+): Promise<{ asset: CreativeAsset; assetId: string }> {
+  let normalized: Buffer;
+  try {
+    const meta = await sharp(input.buffer, {
+      limitInputPixels: 100_000_000,
+    }).metadata();
+    if (!meta.format || !["jpeg", "png", "webp"].includes(meta.format)) {
+      throw Error("unsupported");
+    }
+    normalized = await sharp(input.buffer, { limitInputPixels: 100_000_000 })
+      .autoOrient()
+      .resize({
+        width: 2048,
+        height: 2048,
+        fit: "inside",
+        withoutEnlargement: true,
+      })
+      .png()
+      .toBuffer();
+  } catch {
+    fail("INVALID_IMAGE", "当前仅支持将 JPG、PNG 或 WebP 图片存入创作资产库", 400);
+  }
+
+  const id = randomUUID();
+  const stored = await studio.store.putAsset({
+    buffer: normalized,
+    name: `${input.name}.png`,
+    kind: `creative_asset_${input.kind}`,
+    mime: "image/png",
+    ownerId: actor.id,
+    projectId: id,
+    source: `aigc-creative-asset:${input.kind}:${id}`,
+  });
+
+  const created = await db.$transaction(async (tx) => {
+    await tx.$executeRawUnsafe(
+      `INSERT INTO public.aigc_creative_assets
+       (id, user_id, kind, name, description, tags, image_asset_id)
+       VALUES ($1::uuid, $2::bigint, $3, $4, $5, $6::text[], $7::uuid)`,
+      id,
+      actor.id,
+      input.kind,
+      input.name,
+      input.description || "",
+      input.tags || [],
+      stored.path,
+    );
+    if (input.employeeIds?.length) {
+      await syncCreativeAssetGrants(tx, actor.id, id, input.employeeIds);
+    }
+    return one(
+      tx,
+      `SELECT a.*, ${grantsSubquery}
+       FROM public.aigc_creative_assets a
+       WHERE a.id=$1::uuid AND a.user_id=$2::bigint`,
+      id,
+      actor.id,
+    );
+  });
+
+  return { asset: assetView(created!), assetId: stored.path };
+}
+
 /** 持久化创作素材库 REST API（挂载于 /api/v1/aigc/commerce-video/creative-assets） */
 export async function handleCreativeAssets(
   studio: Studio,

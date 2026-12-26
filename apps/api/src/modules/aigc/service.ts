@@ -74,6 +74,12 @@ function safeMessage(error: any, studio?: Studio) {
       message = message.split(secret).join("[已隐藏]");
   return message.replace(/Bearer\s+\S+/gi, "Bearer [已隐藏]").slice(0, 1000);
 }
+let activeStudio: Studio | undefined;
+/** 返回当前进程持锁的 AIGC Studio 实例，供跨库桥接写入素材复用同一存储与锁。 */
+export function getActiveAigcStudio(): Studio | undefined {
+  return activeStudio;
+}
+
 export function createAigcService() {
   let studio: Studio | undefined,
     persistence: StudioDatabase | undefined,
@@ -90,6 +96,7 @@ export function createAigcService() {
         !(await candidate.acquire(() => {
           if (persistence !== candidate) return;
           studio?.stop();
+          if (activeStudio === studio) activeStudio = undefined;
           studio = undefined;
           persistence = undefined;
           void candidate.close();
@@ -115,6 +122,7 @@ export function createAigcService() {
         return;
       }
       studio = created;
+      activeStudio = created;
       lastRefresh = Date.now();
       studio.start();
     } catch {
@@ -135,6 +143,7 @@ export function createAigcService() {
       lastRefresh = Date.now();
     } catch {
       studio?.stop();
+      if (activeStudio === studio) activeStudio = undefined;
       studio = undefined;
       await persistence?.close();
       persistence = undefined;
@@ -427,6 +436,7 @@ export function createAigcService() {
       clearInterval(gc);
       clearInterval(commerceTimer);
       studio?.stop();
+      if (activeStudio === studio) activeStudio = undefined;
       studio = undefined;
       await persistence?.close();
     },

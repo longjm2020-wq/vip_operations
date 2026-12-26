@@ -23,6 +23,7 @@ import {
 import {
   PlusOutlined,
   FolderOpenOutlined,
+  DatabaseOutlined,
   DownloadOutlined,
   EyeOutlined,
   FileOutlined,
@@ -43,6 +44,10 @@ import type { AssistantMessage } from "../../../packages/contracts/src/personal-
 import { assistantPublicText } from "../../../packages/contracts/src/ai-presentation";
 import { AssistantHubContext } from "./assistant-hub-context";
 import { canPreviewAgentArtifact } from "./assistant-artifact-document";
+import {
+  AgentFileBridgeButtons,
+  WorkspaceLibraryPickerModal,
+} from "./workspace-file-bridge";
 import "./assistant-agent.css";
 
 export type AgentOptions = {
@@ -272,8 +277,10 @@ export function AgentComposer({
 }) {
   const input = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
+  const [libraryOpen, setLibraryOpen] = useState(false);
   const { message } = App.useApp();
   const { uploading, upload } = uploads;
+  const remainingSlots = Math.max(0, 6 - value.attachments.length);
   const pickFromFolder = (files: FileList | null) => {
     const valid = Array.from(files || [])
       .filter((f) => ALLOWED_UPLOAD_EXT_RE.test(f.name) && f.size > 0)
@@ -363,11 +370,40 @@ export function AgentComposer({
             disabled={disabled || uploading}
             onClick={() => folderInput.current?.click()}
           />}
+          <Button
+            size="small"
+            type="text"
+            shape="circle"
+            icon={<DatabaseOutlined />}
+            title="从历史文件、交付成果或创作资产库选用"
+            aria-label="从资料库选用"
+            disabled={disabled || uploading || remainingSlots <= 0}
+            onClick={() => setLibraryOpen(true)}
+          />
           {extraLeading}
           {targetPicker}
         </div>
         <div className="agent-composer-trailing">{actions}</div>
       </div>
+      {libraryOpen && (
+        <WorkspaceLibraryPickerModal
+          open={libraryOpen}
+          maxCount={remainingSlots}
+          existingIds={value.attachments.map((f) => f.id)}
+          onClose={() => setLibraryOpen(false)}
+          onSelect={(picked) => {
+            const seen = new Set(value.attachments.map((f) => f.id));
+            const merged = [...value.attachments];
+            for (const f of picked) {
+              if (!seen.has(f.id) && merged.length < 6) {
+                seen.add(f.id);
+                merged.push(f);
+              }
+            }
+            change({ ...value, attachments: merged });
+          }}
+        />
+      )}
       {!!value.attachments.length && (
         <div className="agent-attachments">
           {value.attachments.map((file) => (
@@ -680,10 +716,11 @@ export function AgentTasksPanel({
       {files.data?.map((file) => (
         <div className="agent-library-file" key={file.id}>
           <AgentFileLink file={file} />
-          <Space>
+          <Space wrap size={4}>
             <Button size="small" onClick={() => onAttach(file)}>
               附加到对话
             </Button>
+            <AgentFileBridgeButtons file={file} />
             <Popconfirm
               title="删除这个助理文件？"
               description="删除后无法再下载，业务资料不受影响。"

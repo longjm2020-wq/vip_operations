@@ -188,10 +188,6 @@ import { captureScreenContext } from "./realtime-page-controller";
 import type { RealtimeStatus } from "../../../packages/contracts/src/assistant-realtime";
 import { useGptSpeech } from "./use-gpt-speech";
 import type { AssistantVoiceStatus } from "../../../packages/contracts/src/assistant-voice";
-import {
-  workspaceHologramCloseEvent,
-  workspaceHologramEvent,
-} from "./workspace-hologram";
 import { AssistantDesktopPanel } from "./assistant-desktop-panel";
 import {
   AssistantBrowserPanel,
@@ -650,7 +646,6 @@ export function PersonalAssistantProvider({
         : "ambient";
   const activeStageRef = useRef<WorkspaceStage>(activeStage);
   activeStageRef.current = activeStage;
-  const hologramReturnStageRef = useRef<WorkspaceStage | null>(null);
   const setStage = useCallback(
     (
       next: WorkspaceStage,
@@ -659,10 +654,6 @@ export function PersonalAssistantProvider({
         exclusive?: boolean;
       },
     ) => {
-      // 用户主动切到非待命场景时，清空此前的全息预览回切记忆。
-      if (next !== "ambient" && next !== "browser") {
-        hologramReturnStageRef.current = null;
-      }
       // 浏览器在工作台默认折叠，仅在用户点击右侧图标或被任务/指令主动调用时展开。
       if (next === "browser") {
         setArtifactPreview(undefined);
@@ -1342,44 +1333,6 @@ export function PersonalAssistantProvider({
     voice.stopListening();
   }, [location.pathname, voice.stopListening]);
   const speech = useGptSpeech();
-  useEffect(() => {
-    const showMedia = () => {
-      // 记住打开全息预览前所在的场景，便于关闭全息预览后自动无缝回切。
-      if (activeStageRef.current !== "ambient") {
-        hologramReturnStageRef.current = activeStageRef.current;
-      }
-      document
-        .querySelectorAll<HTMLVideoElement>(
-          ".personal-assistant-drawer video, .workspace-inline-chat video",
-        )
-        .forEach((element) => element.pause());
-      setOpen(false);
-      setWorkspaceChatOpen(false);
-      setWorkspaceToolsOpen(false);
-      voice.stop();
-      speech.stop();
-    };
-    const handleHologramClosed = () => {
-      const returnStage = hologramReturnStageRef.current;
-      hologramReturnStageRef.current = null;
-      if (
-        returnStage &&
-        returnStage !== "ambient" &&
-        activeStageRef.current === "ambient"
-      ) {
-        setStage(returnStage, { effect: "depth" });
-      }
-    };
-    window.addEventListener(workspaceHologramEvent, showMedia);
-    window.addEventListener(workspaceHologramCloseEvent, handleHologramClosed);
-    return () => {
-      window.removeEventListener(workspaceHologramEvent, showMedia);
-      window.removeEventListener(
-        workspaceHologramCloseEvent,
-        handleHologramClosed,
-      );
-    };
-  }, [voice.stop, speech.stop, setStage]);
   const [voiceVisible, setVoiceVisible] = useState(false);
   const voiceStatus = useQuery({
     queryKey: ["assistant-voice", user.id],
@@ -2408,7 +2361,6 @@ export function PersonalAssistantProvider({
       }
     };
     const onGoHome = () => {
-      hologramReturnStageRef.current = null;
       setArtifactPreview(undefined);
       setBrowserSidebarOpen(false);
       setStageRef.current("ambient", { effect: "depth" });
@@ -4193,17 +4145,17 @@ export function PersonalAssistantProvider({
           ? [
               { key: "chat", label: "聊天" },
               { key: "employees", label: "AI 员工" },
-              { key: "desktop", label: "我的电脑" },
+              { key: "knowledge", label: "知识库" },
               { key: "browser", label: "浏览器" },
             ]
-          : [{ key: "desktop", label: "我的电脑" }]),
+          : []),
         ...workspaceMoreTools,
       ];
   const panelGroup = allowed ? assistantToolGroup(panelSection) : panelSection;
   const [browserEmbedEnabled, setBrowserEmbedEnabled] =
     useBrowserEmbedPreference(user?.id);
   const extensionStatus = useBrowserExtension(
-    !nativeDesktop && allowed && panelGroup === "settings",
+    !nativeDesktop && allowed && panelGroup === "device",
   );
   const extensionInstall = getExtensionInstallOption();
   const switchGroupTab = (key: string) => {
@@ -5561,7 +5513,7 @@ export function PersonalAssistantProvider({
               ]
             : []),
         ],
-        selectedKeys: [panelGroup],
+        selectedKeys: [panelGroup === "device" ? "desktop" : panelGroup],
         onClick: ({ key }) => {
           if (key !== "clear") {
             selectSection(key as AssistantSection);
@@ -5716,8 +5668,7 @@ export function PersonalAssistantProvider({
           collapseTools={docked ? undefined : collapseTools}
         />
       )}
-      {allowed && toolsVisible && panelSection === "cli" && <WorkspaceCli key={user.id} owner={String(user.id)} />}
-      {allowed && panelGroup === "settings" && (
+      {allowed && panelGroup === "device" && (
         <Tabs
           tabBarExtraContent={collapseTools}
           size="small"
@@ -5725,11 +5676,48 @@ export function PersonalAssistantProvider({
           onChange={switchGroupTab}
           items={[
             {
+              key: "desktop",
+              label: "我的电脑",
+              children: (
+                <AssistantDesktopPanel
+                  open={toolsVisible && (docked || drawerSettled)}
+                  data={desktop.data}
+                  client={localClient.data}
+                  clientError={localClient.error?.message}
+                  error={desktop.error?.message || ""}
+                  refresh={() =>
+                    Promise.all([
+                      desktop.refetch(),
+                      ...(nativeDesktop ? [localClient.refetch()] : []),
+                    ])
+                  }
+                  choose={chooseDesktop}
+                  compose={() => {
+                    if (docked && desktopTargetId)
+                      setDraftOverride({
+                        mode: "desktop",
+                        deviceId: desktopTargetId,
+                      });
+                    openDesktopComposer();
+                  }}
+                  connectLocal={() => void setupDesktop()}
+                  connecting={desktopConnecting}
+                  disabled={busy || voice.listening}
+                  setupNote={desktopSetupNote}
+                  selectedId={desktopTargetId}
+                  preferredId={preferredDeviceId}
+                  automatic={docked}
+                  executionMode={desktopExecutionMode}
+                  onChangeExecutionMode={changeDesktopExecutionMode}
+                />
+              ),
+            },
+            {
               key: "plugins",
-              label: "插件中心",
+              label: "浏览器与扩展",
               children: (
                 <AssistantPluginsPanel
-                  onOpenCli={() => selectSection("cli")}
+                  onOpenCli={() => switchGroupTab("cli")}
                   data={pluginsQuery.data}
                   loading={pluginsQuery.isFetching}
                   saving={pluginsSaving}
@@ -5749,13 +5737,27 @@ export function PersonalAssistantProvider({
                     }
                     setOpen(true);
                   }}
-                  onOpenDesktopPanel={() => {
-                    if (docked) setSection("desktop");
-                    else selectSection("desktop");
-                  }}
+                  onOpenDesktopPanel={() => switchGroupTab("desktop")}
                 />
               ),
             },
+            {
+              key: "cli",
+              label: "CLI 命令库",
+              children: toolsVisible ? (
+                <WorkspaceCli key={user.id} owner={String(user.id)} />
+              ) : null,
+            },
+          ]}
+        />
+      )}
+      {allowed && panelGroup === "settings" && (
+        <Tabs
+          tabBarExtraContent={collapseTools}
+          size="small"
+          activeKey={panelSection}
+          onChange={switchGroupTab}
+          items={[
             {
               key: "settings",
               label: "对话设置",
@@ -5838,37 +5840,6 @@ export function PersonalAssistantProvider({
             },
             { key: "activity", label: "动态反馈", children: activityPanel },
           ]}
-        />
-      )}
-      {panelSection === "desktop" && allowed && (
-        <AssistantDesktopPanel
-          collapseTools={collapseTools}
-          open={toolsVisible && (docked || drawerSettled)}
-          data={desktop.data}
-          client={localClient.data}
-          clientError={localClient.error?.message}
-          error={desktop.error?.message || ""}
-          refresh={() =>
-            Promise.all([
-              desktop.refetch(),
-              ...(nativeDesktop ? [localClient.refetch()] : []),
-            ])
-          }
-          choose={chooseDesktop}
-          compose={() => {
-            if (docked && desktopTargetId)
-              setDraftOverride({ mode: "desktop", deviceId: desktopTargetId });
-            openDesktopComposer();
-          }}
-          connectLocal={() => void setupDesktop()}
-          connecting={desktopConnecting}
-          disabled={busy || voice.listening}
-          setupNote={desktopSetupNote}
-          selectedId={desktopTargetId}
-          preferredId={preferredDeviceId}
-          automatic={docked}
-          executionMode={desktopExecutionMode}
-          onChangeExecutionMode={changeDesktopExecutionMode}
         />
       )}
       {!docked && panelSection === "browser" && allowed && (
@@ -6666,6 +6637,21 @@ export function PersonalAssistantProvider({
                 if (nextSection) setCreativeAssetSection(nextSection);
                 setStage("assets", { effect: "depth" });
               },
+              startGoalWithFiles: (payload) => {
+                const requestId = crypto.randomUUID();
+                setHandoff({
+                  owner: user.id,
+                  requestId,
+                  goal: payload.goal || "",
+                  source: "",
+                  mode: "once",
+                  rounds: "7",
+                  hours: "2",
+                  start: "",
+                  attachments: payload.attachments.slice(0, 6),
+                });
+                setStage("goals", { effect: "depth" });
+              },
               stageEmployeeInput: (payload) => {
                 autoEmployeeSynced.current = false;
                 if (
@@ -7059,8 +7045,10 @@ export function PersonalAssistantProvider({
                     ? "小序"
                     : section === "artifact"
                       ? "文件预览"
-                      : sectionItems.find((item) => item.key === panelGroup)
-                          ?.label}
+                      : panelGroup === "device"
+                        ? "本机与设备"
+                        : sectionItems.find((item) => item.key === panelGroup)
+                            ?.label}
                 </span>
                 {section === "chat" && (
                   <span className="assistant-panel-badge">AI 个人助理</span>

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { GoalDraft } from "./assistant-goal-draft";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Alert, App, Button, Empty, Popconfirm, Spin, Tag } from "antd";
 import {
   FullscreenOutlined,
@@ -24,6 +24,10 @@ import {
   type AgentOptions,
 } from "./assistant-agent-panel";
 import { ArtifactCard, teamActive } from "./assistant-team-panel";
+import {
+  switchEmployeeToSmartRoute,
+  useEmployeeDirectory,
+} from "./assistant-employees";
 import type { EmployeeTask } from "../../../packages/contracts/src/assistant-employees";
 import {
   goalCreateSchema,
@@ -1089,6 +1093,11 @@ function GoalDetail({
   onRestore?: () => Promise<void>;
   onPurge?: () => Promise<void>;
 }) {
+  const { message } = App.useApp();
+  const user = useUser();
+  const queryClient = useQueryClient();
+  const employeeDirectory = useEmployeeDirectory(true, false);
+  const [switchingAllRoutes, setSwitchingAllRoutes] = useState(false);
   const [view, setView] = useState(""),
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
@@ -1124,6 +1133,43 @@ function GoalDetail({
     g.deadlineAt &&
     Date.parse(g.deadlineAt) < Date.now() &&
     latest?.status !== "DONE";
+  const participatingFixedEmployees = subscriptionActive
+    ? (employeeDirectory.data?.employees || []).filter(
+        (emp) =>
+          !emp.archived &&
+          emp.workModel.mode !== "auto" &&
+          (task.data?.members || []).some(
+            (m) => m.id === emp.id || m.name === emp.name,
+          ),
+      )
+    : [];
+  const switchAllGoalEmployeesToSmartRoute = async () => {
+    if (!participatingFixedEmployees.length) return;
+    setSwitchingAllRoutes(true);
+    let ok = 0;
+    const failedNames: string[] = [];
+    try {
+      for (const emp of participatingFixedEmployees) {
+        try {
+          await switchEmployeeToSmartRoute(emp);
+          ok += 1;
+        } catch {
+          failedNames.push(emp.name);
+        }
+      }
+      await queryClient.invalidateQueries({
+        queryKey: ["assistant-employees", user.id],
+      });
+      if (ok > 0) {
+        message.success(`已将 ${ok} 个岗位切回个人订阅智能路由`);
+      }
+      if (failedNames.length > 0) {
+        message.warning(`以下岗位切换失败：${failedNames.join("、")}`);
+      }
+    } finally {
+      setSwitchingAllRoutes(false);
+    }
+  };
   async function act(action: GoalAction) {
     setBusy(true);
     setError("");
@@ -1328,9 +1374,28 @@ function GoalDetail({
           </strong>
         </div>
       </div>
+      {participatingFixedEmployees.length > 0 && (
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginBottom: 10 }}
+          title={`当前目标中有 ${participatingFixedEmployees.length} 个岗位锁定了专用模型（${participatingFixedEmployees.map((e) => e.name).join("、")}），未走个人订阅主通道`}
+          action={
+            <Button
+              size="small"
+              type="primary"
+              loading={switchingAllRoutes}
+              onClick={() => void switchAllGoalEmployeesToSmartRoute()}
+            >
+              一键全部改回智能路由
+            </Button>
+          }
+        />
+      )}
       {g.operations && <OperationsReport goal={g} round={round}/>}
       <GoalRoom goal={g} round={round} task={task.data} failed={task.isError}
-        changeRound={setView} status={stateLabel(g)} />
+        changeRound={setView} status={stateLabel(g)}
+        subscriptionActive={subscriptionActive} />
       <p className="goal-fine">
         {pending
           ? `${pending} 次请求在途或用量未知，预留 ${money(held)}。 `

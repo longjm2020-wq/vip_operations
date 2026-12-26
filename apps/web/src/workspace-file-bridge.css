@@ -1,0 +1,173 @@
+.wfb-tabs {
+  margin-top: -4px;
+}
+
+.wfb-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.wfb-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 360px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.wfb-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 12px;
+  border: 1px solid var(--app-border, rgba(148, 163, 184, 0.2));
+  border-radius: 8px;
+  background: var(--app-surface-2, rgba(15, 23, 42, 0.45));
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+
+.wfb-row:hover {
+  border-color: var(--app-accent, #5b8cff);
+}
+
+.wfb-row.is-selected {
+  border-color: var(--app-accent, #5b8cff);
+  background: rgba(91, 140, 255, 0.14);
+}
+
+.wfb-row-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.wfb-row-title {
+  font-size: 13px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wfb-row-meta {
+  font-size: 11px;
+  color: var(--app-text-muted, rgba(148, 163, 184, 0.85));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wfb-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 10px;
+  max-height: 360px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.wfb-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px;
+  border: 1px solid var(--app-border, rgba(148, 163, 184, 0.2));
+  border-radius: 8px;
+  background: var(--app-surface-2, rgba(15, 23, 42, 0.45));
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+
+.wfb-card:hover {
+  border-color: var(--app-accent, #5b8cff);
+}
+
+.wfb-card.is-selected {
+  border-color: var(--app-accent, #5b8cff);
+  background: rgba(91, 140, 255, 0.14);
+}
+
+.wfb-card-thumb {
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  border-radius: 6px;
+  object-fit: cover;
+  background: rgba(15, 23, 42, 0.6);
+}
+
+.wfb-card-placeholder {
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 22px;
+  color: var(--app-text-muted, rgba(148, 163, 184, 0.7));
+  background: rgba(15, 23, 42, 0.5);
+}
+
+.wfb-card-name {
+  font-size: 12px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wfb-card-kind {
+  font-size: 11px;
+  color: var(--app-text-muted, rgba(148, 163, 184, 0.85));
+}
+
+.wfb-card-check {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--app-accent, #5b8cff);
+  color: #fff;
+  font-size: 11px;
+}
+
+.wfb-bridge-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.wfb-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.wfb-field label {
+  font-size: 12px;
+  color: var(--app-text-muted, rgba(203, 213, 225, 0.9));
+}
+
+.wfb-footer-info {
+  font-size: 12px;
+  color: var(--app-text-muted, rgba(148, 163, 184, 0.9));
+  margin-right: auto;
+}

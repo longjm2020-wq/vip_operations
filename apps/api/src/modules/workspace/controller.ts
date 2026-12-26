@@ -54,6 +54,11 @@ import {
   listAgentFiles,
   deleteAgentFile,
 } from "./agent-files.js";
+import {
+  importCreativeAssetAsAgentFile,
+  saveAgentFileToCreativeAsset,
+  saveAgentFileToKnowledge,
+} from "./assistant-asset-bridge.js";
 import { listAgentJobs, cancelAgentJob } from "./agent-jobs.js";
 import {
   retiredTeamEntry,
@@ -312,6 +317,29 @@ export class PersonalWorkspaceController {
   @Post("assistant/files")
   async agentUpload(@Req() request: AuthRequest) {
     return uploadAgentFile(context(request), request);
+  }
+  @Post("assistant/files/import-creative-asset")
+  async agentImportCreativeAsset(
+    @Req() request: AuthRequest,
+    @Body() body: unknown,
+  ) {
+    return importCreativeAssetAsAgentFile(context(request), body);
+  }
+  @Post("assistant/files/:id/save-to-knowledge")
+  async agentSaveToKnowledge(
+    @Req() request: AuthRequest,
+    @Param("id") id: string,
+    @Body() body: unknown,
+  ) {
+    return saveAgentFileToKnowledge(context(request), id, body);
+  }
+  @Post("assistant/files/:id/save-to-creative-asset")
+  async agentSaveToCreativeAsset(
+    @Req() request: AuthRequest,
+    @Param("id") id: string,
+    @Body() body: unknown,
+  ) {
+    return saveAgentFileToCreativeAsset(context(request), id, body);
   }
   @Post("assistant/files/:id/delete")
   async agentDelete(@Req() request: AuthRequest, @Param("id") id: string) {

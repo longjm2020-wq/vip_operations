@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useContext, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   CodeOutlined,
   DownloadOutlined,
   ExpandOutlined,
+  EyeOutlined,
   FileExcelOutlined,
 } from "@ant-design/icons";
 import type { AgentFile } from "../../../packages/contracts/src/assistant-agent";
@@ -13,8 +14,11 @@ import {
   analyzeAgentArtifact,
   buildAgentArtifactFrame,
   buildStandaloneSafeHtml,
+  canPreviewAgentArtifact,
   maxAgentArtifactPreviewBytes,
 } from "./assistant-artifact-document";
+import { AssistantHubContext } from "./assistant-hub-context";
+import { AgentFileBridgeButtons } from "./workspace-file-bridge";
 import { useUser } from "./shared";
 import { chartNumber, type GoalSheet } from "./goal-chart";
 
@@ -271,6 +275,8 @@ function HtmlDeliveryPreview({ file }: { file: AgentFile }) {
 }
 
 export function GoalResult({ artifact }: { artifact: TeamArtifact }) {
+  const hub = useContext(AssistantHubContext);
+  const openPreview = hub?.previewArtifact;
   const [selected, setSelected] = useState("");
   const [selectedHtml, setSelectedHtml] = useState("");
   const files = artifact.files;
@@ -339,21 +345,48 @@ export function GoalResult({ artifact }: { artifact: TeamArtifact }) {
         <audio controls preload="none" src={agentContentUrl(media.id)} />
       ) : null}
       {files.map((f) => (
-        <a
+        <div
           key={f.id}
-          className="gw-file"
-          href={agentContentUrl(f.id)}
-          download={f.name}
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            gap: 4,
+            marginBottom: 4,
+          }}
         >
-          {htmlFiles.includes(f) ? (
-            <CodeOutlined />
-          ) : books.includes(f) ? (
-            <FileExcelOutlined />
-          ) : (
-            <DownloadOutlined />
-          )}{" "}
-          <span>{f.name}</span>
-        </a>
+          <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+            <a
+              className="gw-file"
+              href={agentContentUrl(f.id)}
+              download={f.name}
+              style={{ flex: "1 1 auto", minWidth: 0, marginBottom: 0 }}
+            >
+              {htmlFiles.includes(f) ? (
+                <CodeOutlined />
+              ) : books.includes(f) ? (
+                <FileExcelOutlined />
+              ) : (
+                <DownloadOutlined />
+              )}{" "}
+              <span>{f.name}</span>
+            </a>
+            {openPreview && canPreviewAgentArtifact(f) && (
+              <button
+                type="button"
+                className="gw-link"
+                style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 12 }}
+                onClick={() => openPreview(f)}
+              >
+                <EyeOutlined /> 大屏预览
+              </button>
+            )}
+          </div>
+          <AgentFileBridgeButtons
+            file={f}
+            goalFiles={files}
+            goalHint={`基于《${artifact.title}》继续深化推进：`}
+          />
+        </div>
       ))}
       {artifact.content &&
         (htmlFile || book || media ? (

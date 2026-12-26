@@ -53,11 +53,7 @@ import { useWorkspaceWorld } from "./use-workspace-world";
 import { useWorkspaceHubStage } from "./use-workspace-hub-stage";
 import { WorkspaceWorldBackdrop } from "./workspace-world-backdrop";
 import { WorkspaceImageReveal } from "./workspace-image-reveal";
-import { WorkspaceHologram } from "./workspace-hologram";
-import {
-  useWorkspaceScenePresence,
-  type WorkspacePresence,
-} from "./workspace-scene-presence";
+import { useWorkspaceScenePresence } from "./workspace-scene-presence";
 import { WorkspacePanelLink } from "./workspace-panel-link";
 import { WorkspaceWelcomeCards } from "./workspace-welcome-cards";
 import { AssistantHubContext } from "./assistant-hub-context";
@@ -410,8 +406,6 @@ export function PersonalWorkspacePage() {
   const quietStage = useWorkspaceHubStage();
   const scenePresence = useWorkspaceScenePresence();
   const sceneCovered = scenePresence !== "closed";
-  const [hologramPresence, setHologramPresence] =
-    useState<WorkspacePresence>("closed");
   const user = useUser(),
     hub = useContext(AssistantHubContext),
     { message } = App.useApp(),
@@ -531,7 +525,6 @@ export function PersonalWorkspacePage() {
         data-workspace-layout="orbit"
         data-workspace-ring-motion="enabled"
         data-scene-presence={scenePresence}
-        data-hologram-presence={hologramPresence}
         role="region"
         aria-label="工作台三维场景"
         aria-description="空白处拖动旋转，Shift 加拖动或中键拖动平移，滚轮缩放；聚焦场景后方向键调整，Home 回到中心。"
@@ -542,16 +535,12 @@ export function PersonalWorkspacePage() {
         <WorkspaceWelcomeCards
           hidden={
             sceneCovered ||
-            hologramPresence !== "closed" ||
             panelOpen ||
             (hub?.workbench ? hub.workbench.activeStage !== "ambient" : false)
           }
         />
         <header className="personal-welcome" data-world-ui>
           <div className="workspace-voice-slot" data-world-ui />
-          <div hidden aria-hidden="true">
-            <WorkspaceHologram onPresenceChange={setHologramPresence} />
-          </div>
         </header>
         <div className="workspace-scene-nebula" aria-hidden="true">
           {Array.from({ length: 28 }, (_, index) => (

@@ -27,16 +27,15 @@ export type WorkspaceStage = "ambient" | "chat" | AssistantToolSection;
 export type WorkspaceStageTransitionEffect = "depth" | "ripple";
 
 export const workspaceMoreTools = [
-  { key: "cli", label: "CLI 命令库" },
-  { key: "plugins", label: "插件中心" },
-  { key: "knowledge", label: "公司知识库" },
+  { key: "desktop", label: "本机与设备" },
   { key: "tasks", label: "任务与文件" },
   { key: "settings", label: "助理设置" },
 ] satisfies { key: AssistantToolSection; label: string }[];
 
 export function assistantToolGroup(section: AssistantSection) {
-  if (section === "voice" || section === "memory" || section === "plugins")
-    return "settings";
+  if (section === "desktop" || section === "plugins" || section === "cli")
+    return "device";
+  if (section === "voice" || section === "memory") return "settings";
   if (section === "activity") return "tasks";
   return section;
 }
@@ -109,6 +108,11 @@ export type AssistantHubState = {
     openCreativeAssets: (
       section?: "characters" | "voices" | "garments" | "props" | "scenes",
     ) => void;
+    /** 携带已选文件一键跳转至新建目标表单，实现产物到新目标的无缝复用。 */
+    startGoalWithFiles?: (payload: {
+      goal?: string;
+      attachments: AgentFile[];
+    }) => void;
     /** 由右侧 AI 员工/任务执行群桥接，将目标、补充资料上下文或产物附件注入中栏单一主输入框并聚焦展开。 */
     stageEmployeeInput?: (payload: {
       mode: "auto" | "employee" | "employees" | "group-reply";

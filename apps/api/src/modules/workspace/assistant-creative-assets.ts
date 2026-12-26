@@ -126,7 +126,7 @@ async function readAigcBlobBuffer(assetId: string): Promise<Buffer | null> {
  * 将 AIGC 参考图（角色视图 / 服饰 / 道具 / 场景）幂等桥接为 personal_assistant_files 标准文件，
  * 返回可供 generate_image / generate_video 直接使用的 fileId。
  */
-async function bridgeAigcAssetToAgentFile(
+export async function bridgeAigcAssetToAgentFile(
   c: Context,
   aigcAssetId: string,
   displayName: string,

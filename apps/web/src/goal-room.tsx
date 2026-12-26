@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { App, Button, Tag } from "antd";
 import {
   AimOutlined,
   CheckOutlined,
@@ -13,6 +14,10 @@ import {
 } from "@ant-design/icons";
 import { api } from "./api";
 import { useUser } from "./shared";
+import {
+  switchEmployeeToSmartRoute,
+  useEmployeeDirectory,
+} from "./assistant-employees";
 import type {
   AssistantGoal,
   GoalDelivery,
@@ -276,6 +281,7 @@ export function GoalRoom({
   changeRound,
   status,
   failed,
+  subscriptionActive = false,
 }: {
   goal: AssistantGoal;
   round?: GoalRound;
@@ -283,8 +289,13 @@ export function GoalRoom({
   changeRound: (run: string) => void;
   status: string;
   failed: boolean;
+  subscriptionActive?: boolean;
 }) {
+  const { message } = App.useApp();
   const user = useUser();
+  const queryClient = useQueryClient();
+  const directory = useEmployeeDirectory(true, false);
+  const [switchingEmpId, setSwitchingEmpId] = useState("");
   const [choice, setChoice] = useState<Choice>();
   const [playing, setPlaying] = useState(false);
   const selected = choice?.runId === round?.id ? choice : undefined;
@@ -375,6 +386,39 @@ export function GoalRoom({
     if (round) setChoice({ runId: round.id, stepId: step.id });
   };
   const passed = steps.filter((s) => s.status === "DONE").length;
+  const focusMember = focus
+    ? task?.members.find((m) => m.id === focus.memberId)
+    : undefined;
+  const focusEmployee = focusMember
+    ? directory.data?.employees.find(
+        (e) =>
+          !e.archived &&
+          (e.id === focusMember.id ||
+            e.name === focusMember.name ||
+            e.name === focusMember.name.trim()),
+      )
+    : undefined;
+  const focusIsFixed = Boolean(
+    focusEmployee && focusEmployee.workModel.mode !== "auto",
+  );
+  const errorMentionsFixedModel = Boolean(
+    (focus?.error || task?.error || "").includes("固定指定专用工作模型"),
+  );
+  const handleSwitchFocusEmployee = async () => {
+    if (!focusEmployee) return;
+    setSwitchingEmpId(focusEmployee.id);
+    try {
+      await switchEmployeeToSmartRoute(focusEmployee);
+      await queryClient.invalidateQueries({
+        queryKey: ["assistant-employees", user.id],
+      });
+      message.success("已将该岗位切回个人订阅智能路由，可点击重新推进继续执行");
+    } catch (e) {
+      message.error((e as Error).message || "切换智能路由失败");
+    } finally {
+      setSwitchingEmpId("");
+    }
+  };
   return (
     <section className="gw" aria-label="目标作战室">
       <div className="gw-top">
@@ -492,17 +536,43 @@ export function GoalRoom({
           ) : focus ? (
             <>
               <h3>{focus.title}</h3>
-              <small>
-                {task?.members.find((m) => m.id === focus.memberId)?.name} ·{" "}
-                {focus.dependencies.length
-                  ? "依赖 " +
-                    focus.dependencies
-                      .map((id) => steps.find((s) => s.id === id)?.title)
-                      .join("、")
-                  : "可独立执行"}
+              <small style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                <span>
+                  {focusMember?.name} ·{" "}
+                  {focus.dependencies.length
+                    ? "依赖 " +
+                      focus.dependencies
+                        .map((id) => steps.find((s) => s.id === id)?.title)
+                        .join("、")
+                    : "可独立执行"}
+                </span>
+                {focusEmployee &&
+                  (focusIsFixed ? (
+                    <Tag color="warning" style={{ marginInlineEnd: 0, fontSize: 11 }}>
+                      已固定专用模型 ·{" "}
+                      {focusEmployee.workModel.modelIds[0] ||
+                        focusEmployee.workModel.mode}
+                    </Tag>
+                  ) : (
+                    <Tag color="success" style={{ marginInlineEnd: 0, fontSize: 11 }}>
+                      {subscriptionActive ? "个人订阅智能路由" : "自动智能路由"}
+                    </Tag>
+                  ))}
               </small>
               {(focus.error || task?.error) && (
                 <p className="goal-warn">{focus.error || task?.error}</p>
+              )}
+              {focusEmployee && (focusIsFixed || errorMentionsFixedModel) && (
+                <div style={{ margin: "6px 0 8px" }}>
+                  <Button
+                    size="small"
+                    type="primary"
+                    loading={switchingEmpId === focusEmployee.id}
+                    onClick={() => void handleSwitchFocusEmployee()}
+                  >
+                    一键改回智能路由
+                  </Button>
+                </div>
               )}
               <p>{focus.instruction}</p>
               {focus.review && <p>{focus.review}</p>}
