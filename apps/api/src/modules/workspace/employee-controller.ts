@@ -51,7 +51,7 @@ import {
   continueEmployeeTask,
   deleteEmployeeTask,
 } from "./assistant-employees.js";
-import { createGoal, controlGoal, goalDeliveries, listGoals, operatingNotices } from "./assistant-goals.js";
+import { createGoal, updateGoal, controlGoal, goalDeliveries, listGoals, operatingNotices } from "./assistant-goals.js";
 
 @Controller("api/v1/my-workspace/assistant/employees")
 export class AssistantEmployeeController {
@@ -229,6 +229,14 @@ export class AssistantEmployeeController {
   @Post("goals")
   createGoal(@Req() request: AuthRequest, @Body() body: unknown) {
     return createGoal(context(request), body);
+  }
+  @Post("goals/:id/update")
+  updateGoal(
+    @Req() request: AuthRequest,
+    @Param("id") id: string,
+    @Body() body: unknown,
+  ) {
+    return updateGoal(context(request), id, body);
   }
   @Post("goals/:id/control")
   controlGoal(

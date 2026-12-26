@@ -53,6 +53,7 @@ import {
   controlGoal,
   goalInstruction,
   createGoal,
+  updateGoal,
   goalDeliveries,
   operatingNotices,
   listGoals,
@@ -94,6 +95,7 @@ beforeAll(async () => {
     "101_assistant_employees",
     "153_assistant_goals",
     "170_assistant_goals_trash",
+    "173_assistant_goals_restart_round",
   ])
     await pg.exec(
       await readFile("packages/database/migrations/" + name + ".sql", "utf8"),
@@ -491,5 +493,155 @@ describe("工作台目标", () => {
     expect(prompt).toContain("HTML");
     expect(prompt).toContain('format="html"');
     expect(prompt).toContain("明确指定");
+  });
+
+  it("支持随时调整编辑目标、回显附件、乐观锁、重启当前轮次与状态恢复", async () => {
+    const pg = fixture.database!;
+    const fileId = randomUUID();
+    await pg.query(
+      `INSERT INTO personal_assistant_files(id,user_id,name,mime,size,source,metadata,created_at)
+       VALUES($1::uuid,7,'策划参考.html','text/html',2048,'upload','{}'::jsonb,now())`,
+      [fileId],
+    );
+
+    const g1 = { ...sample(), rounds: 2, budget: 6 };
+    await createGoal(owner, g1);
+    const created = await read();
+    expect(created.version).toBe(1);
+    expect(created.attachments).toEqual([]);
+
+    // 1. 编辑内容、验收标准、模式、轮数与附件，并验证附件回显与版本递增
+    const updatedRes = await updateGoal(owner, g1.id, {
+      version: created.version,
+      goal: "每周更新女装主推卖点与复盘表",
+      criteria: "输出独立 HTML 看板并附关键指标",
+      mode: "weekly",
+      rounds: 4,
+      budget: 8,
+      review: true,
+      attachmentIds: [fileId],
+      restartActiveRound: false,
+      resumeAfterSave: false,
+    });
+    expect(updatedRes.restarted).toBe(false);
+    const afterUpdate = await read();
+    expect(afterUpdate.version).toBe(2);
+    expect(afterUpdate.goal).toBe("每周更新女装主推卖点与复盘表");
+    expect(afterUpdate.criteria).toBe("输出独立 HTML 看板并附关键指标");
+    expect(afterUpdate.mode).toBe("weekly");
+    expect(afterUpdate.rounds).toBe(4);
+    expect(afterUpdate.review).toBe(true);
+    expect(afterUpdate.attachments).toHaveLength(1);
+    expect(afterUpdate.attachments![0]).toMatchObject({
+      id: fileId,
+      name: "策划参考.html",
+      size: 2048,
+      source: "upload",
+    });
+
+    // 旧版本乐观锁拒绝
+    await expect(
+      updateGoal(owner, g1.id, {
+        version: created.version,
+        goal: "过期修改",
+        criteria: "",
+        mode: "weekly",
+        rounds: 4,
+        budget: 8,
+        review: false,
+        attachmentIds: [],
+      }),
+    ).rejects.toMatchObject({
+      response: { error: { code: "GOAL_CHANGED" } },
+    });
+
+    // 2. 派发首轮后勾选 restartActiveRound 取消旧轮次并按新目标重派
+    await tick();
+    const firstRunId = (await read()).activeId!;
+    const [firstRun] = await claimAssistantRuns([randomUUID()]);
+    expect(firstRun.id).toBe(firstRunId);
+    const vWithRun = (await read()).version;
+
+    const restartRes = await updateGoal(owner, g1.id, {
+      version: vWithRun,
+      goal: "临时改为输出冲锋衣卖点清单",
+      criteria: "标注面料参数",
+      mode: "weekly",
+      rounds: 4,
+      budget: 8,
+      review: false,
+      attachmentIds: [fileId],
+      restartActiveRound: true,
+      resumeAfterSave: false,
+    });
+    expect(restartRes.restarted).toBe(true);
+    const afterRestart = await read();
+    expect(afterRestart.activeId).toBeUndefined();
+    expect(afterRestart.history[0].status).toBe("CANCELED");
+
+    await tick();
+    const secondRunId = (await read()).activeId!;
+    expect(secondRunId).toBeTruthy();
+    expect(secondRunId).not.toBe(firstRunId);
+    const [secondRun] = await claimAssistantRuns([randomUUID()]);
+    expect(secondRun.id).toBe(secondRunId);
+    expect(secondRun.input.goal).toContain("临时改为输出冲锋衣卖点清单");
+
+    // 3. 模拟已完成 2 轮（DONE），校验轮数下限与追加轮数后自动恢复 ACTIVE
+    await pg.query(
+      `UPDATE personal_assistant_goals SET completed=2, status='DONE', active_run_id=NULL WHERE id=$1::uuid`,
+      [g1.id],
+    );
+    const doneGoal = await read();
+    await expect(
+      updateGoal(owner, g1.id, {
+        version: doneGoal.version,
+        goal: "试图缩小轮数",
+        criteria: "",
+        mode: "once",
+        rounds: 1,
+        budget: 8,
+        review: false,
+        attachmentIds: [],
+      }),
+    ).rejects.toMatchObject({
+      response: { error: { code: "GOAL_ROUNDS" } },
+    });
+
+    await updateGoal(owner, g1.id, {
+      version: doneGoal.version,
+      goal: "追加两轮继续推进",
+      criteria: "",
+      mode: "weekly",
+      rounds: 4,
+      budget: 8,
+      review: false,
+      attachmentIds: [],
+    });
+    const resumedFromDone = await read();
+    expect(resumedFromDone.status).toBe("ACTIVE");
+    await tick();
+    expect((await read()).activeId).toBeTruthy();
+
+    // 4. STOPPED 状态勾选 resumeAfterSave 可恢复 ACTIVE
+    const activeVersion = (await read()).version;
+    await controlGoal(owner, g1.id, { action: "stop", version: activeVersion });
+    const stoppedGoal = await read();
+    expect(stoppedGoal.status).toBe("STOPPED");
+
+    await updateGoal(owner, g1.id, {
+      version: stoppedGoal.version,
+      goal: "恢复推进的新版目标",
+      criteria: "",
+      mode: "weekly",
+      rounds: 5,
+      budget: 10,
+      review: false,
+      attachmentIds: [],
+      resumeAfterSave: true,
+    });
+    const resumedFromStopped = await read();
+    expect(resumedFromStopped.status).toBe("ACTIVE");
+    expect(resumedFromStopped.activeId).toBeUndefined();
   });
 });

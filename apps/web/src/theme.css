@@ -118,6 +118,14 @@ body {
   background: var(--app-bg);
   color: var(--app-text);
 }
+select {
+  color-scheme: inherit;
+}
+select option,
+select optgroup {
+  background-color: var(--app-elevated);
+  color: var(--app-text);
+}
 ::selection {
   background: var(--app-accent-soft);
   color: var(--app-accent);

@@ -10,11 +10,13 @@ import {
 } from "../../../../../packages/database/src/index.js";
 import {
   goalCreateSchema,
+  goalUpdateSchema,
   goalControlSchema,
   type AssistantGoal,
   type GoalConfig,
   type GoalDelivery,
 } from "../../../../../packages/contracts/src/assistant-goals.js";
+import type { AgentFile } from "../../../../../packages/contracts/src/assistant-agent.js";
 import { canonical, hash, fail, parse, requirePermission, type Context } from "../../core.js";
 import { runWithAiUser } from "../../ai-user-context.js";
 import { operationInstructions } from "./goal-operations.js";
@@ -98,7 +100,7 @@ export async function listGoals(
  'accepted',delivery.accepted,'rejected',delivery.rejected,
  'deliveryMinutes',CASE WHEN r.status='DONE' AND delivery.last_at IS NOT NULL THEN greatest(0,ceil(extract(epoch from (delivery.last_at-a.created_at))/60)) END,
  'steps',jsonb_array_length(COALESCE(r.state->'steps','[]'::jsonb)),
- 'passed',(SELECT count(*) FROM jsonb_array_elements(r.state->'steps') s WHERE s->>'status'='DONE')) ORDER BY a.round_no DESC) AS rounds
+ 'passed',(SELECT count(*) FROM jsonb_array_elements(r.state->'steps') s WHERE s->>'status'='DONE')) ORDER BY a.round_no DESC, a.created_at DESC) AS rounds
  FROM public.personal_assistant_goal_rounds a
  JOIN public.personal_assistant_team_runs r ON r.id=a.run_id AND r.user_id=a.user_id
  JOIN public.personal_assistant_employee_tasks t ON t.run_id=a.run_id AND t.user_id=a.user_id
@@ -118,18 +120,197 @@ export async function listGoals(
  }`,
     c.actor.id,
   );
-  return goals.map((g) => ({
-    ...goalCreateSchema.parse(g.config),
+  const parsed = goals.map((g) => ({
+    row: g,
+    config: goalCreateSchema.parse(g.config),
+  }));
+  const fileIds = [
+    ...new Set(parsed.flatMap((item) => item.config.attachmentIds)),
+  ];
+  const fileMap = new Map<string, AgentFile>();
+  if (fileIds.length) {
+    const fileRows = await rows(
+      db,
+      `SELECT id, name, mime, size, source, metadata, created_at
+       FROM public.personal_assistant_files
+       WHERE user_id=$1::bigint AND id=ANY($2::uuid[])`,
+      c.actor.id,
+      fileIds,
+    );
+    for (const r of fileRows) {
+      fileMap.set(r.id, {
+        id: r.id,
+        name: r.name,
+        mime: r.mime,
+        size: Number(r.size),
+        source: r.source === "generated" ? "generated" : "upload",
+        createdAt: iso(r.created_at),
+        note: r.metadata?.note || undefined,
+        duration: r.metadata?.duration,
+      });
+    }
+  }
+  return parsed.map(({ row: g, config }) => ({
+    ...config,
     version: g.version,
     completed: g.completed,
     status: g.status,
     nextDueAt: iso(g.next_due_at),
     deadlineAt: g.deadline_at ? iso(g.deadline_at) : undefined,
     ...(g.deleted_at ? { deletedAt: iso(g.deleted_at) } : {}),
+    attachments: config.attachmentIds
+      .map((id) => fileMap.get(id))
+      .filter((item): item is AgentFile => Boolean(item)),
     note: g.note,
     activeId: g.active_run_id || undefined,
     history: g.history,
   }));
+}
+
+export async function updateGoal(c: Context, id: string, input: unknown) {
+  requireAssistant(c);
+  parse(z.string().uuid(), id);
+  const body = parse(goalUpdateSchema, input);
+  if (body.operations === "compass")
+    requirePermission(c.actor, "analytics.read");
+  if (body.attachmentIds.length) await ownedAgentFiles(c, body.attachmentIds);
+  let restarted = false;
+  await db.$transaction(async (tx) => {
+    const g = await one(
+      tx,
+      "SELECT * FROM public.personal_assistant_goals WHERE id=$1::uuid AND user_id=$2::bigint FOR UPDATE",
+      id,
+      c.actor.id,
+    );
+    if (!g) fail("NOT_FOUND", "目标不存在", 404);
+    if (g.deleted_at)
+      fail("GOAL_STATE", "回收站中的目标请先恢复后再编辑");
+    if (g.version !== body.version)
+      fail("GOAL_CHANGED", "目标状态已变化，请刷新后再保存");
+    const run = g.active_run_id
+      ? await one(
+          tx,
+          "SELECT status FROM public.personal_assistant_team_runs WHERE id=$1::uuid AND user_id=$2::bigint FOR UPDATE",
+          g.active_run_id,
+          c.actor.id,
+        )
+      : null;
+    const wasActive = Boolean(g.active_run_id && run && run.status !== "DONE");
+    const willRestart = Boolean(body.restartActiveRound && wasActive);
+    if (body.rounds < g.completed) {
+      fail("GOAL_ROUNDS", `总轮数不能少于已完成的 ${g.completed} 轮`);
+    }
+    if (
+      g.active_run_id &&
+      !willRestart &&
+      g.status !== "STOPPED" &&
+      body.rounds < g.completed + 1
+    ) {
+      fail(
+        "GOAL_ROUNDS",
+        `当前正在进行第 ${g.completed + 1} 轮，总轮数至少需要 ${g.completed + 1} 轮（或勾选重新派单）`,
+      );
+    }
+    const consumedRow = await one(
+      tx,
+      `SELECT COALESCE(sum(round(used*10000)+round(held*10000)),0)::bigint AS consumed
+       FROM public.personal_assistant_goal_rounds
+       WHERE goal_id=$1::uuid AND user_id=$2::bigint`,
+      g.id,
+      c.actor.id,
+    );
+    const consumedUnits = Number(consumedRow?.consumed || 0);
+    if (body.budget * 10000 < consumedUnits) {
+      fail(
+        "GOAL_BUDGET",
+        `总预算不能低于已产生金额（约 ¥${(consumedUnits / 10000).toFixed(2)}）`,
+      );
+    }
+    const nextConfig = goalCreateSchema.parse({
+      id: g.id,
+      goal: body.goal,
+      criteria: body.criteria,
+      mode: body.mode,
+      rounds: body.rounds,
+      ...(body.hours ? { hours: body.hours } : {}),
+      budget: body.budget,
+      review: body.review,
+      ...(body.operations ? { operations: body.operations } : {}),
+      attachmentIds: body.attachmentIds,
+      ...(body.startAt ? { startAt: body.startAt } : {}),
+    });
+    let nextActiveRunId: string | null = g.active_run_id || null;
+    let nextStatus: AssistantGoal["status"] = g.status;
+    let nextNote: string = g.note || "";
+    if (willRestart) {
+      if (run && isLive(run.status)) {
+        await cancelLockedTeamRun(tx, c, g.active_run_id);
+      }
+      nextActiveRunId = null;
+      nextNote = "";
+      if (nextStatus !== "PAUSED" || body.resumeAfterSave) {
+        nextStatus = "ACTIVE";
+      }
+      restarted = true;
+    } else if (
+      body.resumeAfterSave &&
+      ["PAUSED", "BLOCKED", "STOPPED"].includes(nextStatus)
+    ) {
+      if (nextActiveRunId && run && isLive(run.status)) {
+        await tx.$executeRawUnsafe(
+          "UPDATE public.personal_assistant_employee_tasks SET paused=false WHERE run_id=$1::uuid AND user_id=$2::bigint",
+          nextActiveRunId,
+          c.actor.id,
+        );
+      }
+      if (nextStatus === "STOPPED") {
+        nextActiveRunId = null;
+      }
+      nextStatus = "ACTIVE";
+      nextNote = "";
+    } else if (nextStatus === "DONE" && nextConfig.rounds > g.completed) {
+      nextActiveRunId = null;
+      nextStatus = "ACTIVE";
+      nextNote = "";
+    }
+    const resetDueToNow =
+      willRestart ||
+      (g.completed === 0 && !nextActiveRunId) ||
+      (g.status === "DONE" && nextStatus === "ACTIVE") ||
+      (g.status === "STOPPED" && nextStatus === "ACTIVE");
+    const params: unknown[] = [
+      g.id,
+      JSON.stringify(nextConfig),
+      nextActiveRunId,
+      nextStatus,
+      nextNote,
+      c.actor.id,
+    ];
+    let nextDueExpr = resetDueToNow ? "now()" : "next_due_at";
+    if (body.startAt) {
+      params.push(body.startAt);
+      nextDueExpr = `GREATEST(now(), $${params.length}::timestamptz)`;
+    }
+    let deadlineExpr = "NULL";
+    if (nextConfig.mode === "urgent") {
+      params.push(nextConfig.hours ?? null);
+      deadlineExpr = `now() + $${params.length}::integer * interval '1 hour'`;
+    }
+    await tx.$executeRawUnsafe(
+      `UPDATE public.personal_assistant_goals
+       SET config=$2::jsonb,
+           active_run_id=$3::uuid,
+           status=$4,
+           note=$5,
+           next_due_at=${nextDueExpr},
+           deadline_at=${deadlineExpr},
+           version=version+1,
+           updated_at=now()
+       WHERE id=$1::uuid AND user_id=$6::bigint`,
+      ...params,
+    );
+  });
+  return { id, restarted };
 }
 
 // Only send an index for navigating across rounds. Files, citations and content

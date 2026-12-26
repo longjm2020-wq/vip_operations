@@ -10,6 +10,7 @@ import {
   ArrowRightOutlined,
   CheckCircleFilled,
   DeleteOutlined,
+  EditOutlined,
   PlusOutlined,
   ReloadOutlined,
   RollbackOutlined,
@@ -26,6 +27,7 @@ import { ArtifactCard, teamActive } from "./assistant-team-panel";
 import type { EmployeeTask } from "../../../packages/contracts/src/assistant-employees";
 import {
   goalCreateSchema,
+  goalUpdateSchema,
   type GoalAction,
   type AssistantGoal,
   type GoalConfig,
@@ -42,6 +44,29 @@ const modes = {
   daily: "每天推进",
   weekly: "每周推进",
 };
+const modeChoices: Array<{
+  value: GoalConfig["mode"];
+  title: string;
+  desc: string;
+}> = [
+  { value: "once", title: "单次完成", desc: "一次性交付" },
+  { value: "urgent", title: "短期加急", desc: "优先排队" },
+  { value: "daily", title: "每天推进", desc: "按日循环" },
+  { value: "weekly", title: "每周推进", desc: "按周复盘" },
+];
+const modePresets = {
+  daily: [7, 14, 30],
+  weekly: [4, 8, 12],
+  urgent: [2, 6, 24],
+} as const;
+const budgetPresets = [5, 8, 20] as const;
+function toLocalDateTimeInput(iso?: string) {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
 const statusLabels = {
   QUEUED: "排队中",
   PLANNING: "拆分目标",
@@ -154,41 +179,116 @@ export type GoalHandoff = GoalDraft & {
 
 function Editor({
   draft,
+  editing,
   onCreated,
+  onUpdated,
   cancel,
   chatOnly,
   subscriptionActive = false,
   subscriptionSummary = "",
 }: {
   draft?: GoalHandoff;
+  editing?: AssistantGoal;
   onCreated: (id: string, submitted: string[]) => void;
+  onUpdated?: (restarted: boolean) => void;
   cancel?: () => void;
   chatOnly?: () => void;
   subscriptionActive?: boolean;
   subscriptionSummary?: string;
 }) {
   const canReadCompass = useUser().permissions.includes("analytics.read");
-  const [operations,setOperations] = useState(Boolean(draft?.operations));
-  const [compass,setCompass] = useState(false);
-  const [id] = useState(() => draft?.requestId ?? crypto.randomUUID());
-  const [goal, setGoal] = useState(draft?.goal ?? ""),
-    [criteria, setCriteria] = useState("");
-  const [mode, setMode] = useState<GoalConfig["mode"]>(draft?.mode ?? "once");
-  const [budget, setBudget] = useState(draft?.budget ?? "8"),
-    [budgetCustomized, setBudgetCustomized] = useState(Boolean(draft?.budget)),
-    [rounds, setRounds] = useState(draft?.rounds ?? "7"),
-    [hours, setHours] = useState(draft?.hours ?? "2");
-  const [review, setReview] = useState(false),
-    [start, setStart] = useState(draft?.start ?? "");
-  const [files, setFiles] = useState<AgentOptions>({ attachments: draft?.attachments ?? [] });
+  const isEditing = Boolean(editing);
+  const [operations, setOperations] = useState(
+    Boolean(editing ? editing.operations : draft?.operations),
+  );
+  const [compass, setCompass] = useState(
+    Boolean(editing?.operations === "compass"),
+  );
+  const [id] = useState(() => editing?.id ?? draft?.requestId ?? crypto.randomUUID());
+  const [goal, setGoal] = useState(editing?.goal ?? draft?.goal ?? ""),
+    [criteria, setCriteria] = useState(editing?.criteria ?? "");
+  const [mode, setMode] = useState<GoalConfig["mode"]>(
+    editing?.mode ?? draft?.mode ?? "once",
+  );
+  const [budget, setBudget] = useState(
+      editing ? String(editing.budget) : draft?.budget ?? "8",
+    ),
+    [budgetCustomized, setBudgetCustomized] = useState(
+      Boolean(editing || draft?.budget),
+    ),
+    [rounds, setRounds] = useState(
+      editing
+        ? editing.mode === "daily" || editing.mode === "weekly"
+          ? String(editing.rounds)
+          : "7"
+        : draft?.rounds ?? "7",
+    ),
+    [roundsCustomized, setRoundsCustomized] = useState(
+      Boolean(
+        (editing && (editing.mode === "daily" || editing.mode === "weekly")) ||
+          draft?.rounds,
+      ),
+    ),
+    [hours, setHours] = useState(
+      editing?.hours ? String(editing.hours) : draft?.hours ?? "2",
+    );
+  const [review, setReview] = useState(editing?.review ?? false),
+    [start, setStart] = useState(
+      editing ? toLocalDateTimeInput(editing.startAt) : draft?.start ?? "",
+    );
+  const [restartActiveRound, setRestartActiveRound] = useState(false);
+  const [resumeAfterSave, setResumeAfterSave] = useState(
+    Boolean(editing && ["PAUSED", "BLOCKED", "STOPPED"].includes(editing.status)),
+  );
+  const [files, setFiles] = useState<AgentOptions>({
+    attachments: editing?.attachments ?? draft?.attachments ?? [],
+  });
   const uploads = useAgentAttachmentUpload(files, setFiles);
   const [saving, setSaving] = useState(false),
     [error, setError] = useState("");
   const recurring = mode === "daily" || mode === "weekly";
-  const showTime = mode !== "urgent" && Boolean(draft?.start || draft?.timingNote);
+  const hasActiveUnfinishedRound = Boolean(
+    editing?.activeId &&
+      editing.history[0]?.status !== "DONE" &&
+      editing.status !== "STOPPED",
+  );
+  const canResumeOnSave = Boolean(
+    editing && ["PAUSED", "BLOCKED", "STOPPED"].includes(editing.status),
+  );
+  const lockToRecurring = Boolean(editing && editing.completed >= 2);
+  const minRoundsForEdit = editing
+    ? Math.max(
+        2,
+        editing.completed +
+          (hasActiveUnfinishedRound && !restartActiveRound ? 1 : 0),
+      )
+    : 2;
+  const parsedRounds = Number(rounds);
+  const parsedHours = Number(hours);
+  const parsedBudget = Number(budget);
+  const roundsValid =
+    !recurring ||
+    (rounds.trim() !== "" &&
+      Number.isInteger(parsedRounds) &&
+      parsedRounds >= minRoundsForEdit &&
+      parsedRounds <= 365);
+  const hoursValid =
+    mode !== "urgent" ||
+    (hours.trim() !== "" &&
+      Number.isInteger(parsedHours) &&
+      parsedHours >= 1 &&
+      parsedHours <= 168);
+  const count = recurring ? (roundsValid ? parsedRounds : 0) : 1;
+  const minBudget = Math.ceil(Math.max(1, count) * 0.5);
+  const effectiveBudget =
+    subscriptionActive && !budgetCustomized
+      ? Math.max(parsedBudget || 0, minBudget)
+      : parsedBudget;
+  const showTime =
+    mode !== "urgent" && Boolean(draft?.start || draft?.timingNote);
   const startField = mode !== "urgent" && (
     <label>
-      首次开始（本地时间，留空立即执行）
+      首次开始（留空立即执行）
       <input
         type="datetime-local"
         value={start}
@@ -196,17 +296,27 @@ function Editor({
       />
     </label>
   );
-  const count = recurring ? Number(rounds) : 1;
-  const minBudget = Math.ceil(count * 0.5);
-  const effectiveBudget =
-    subscriptionActive && !budgetCustomized
-      ? Math.max(Number(budget) || 0, minBudget)
-      : Number(budget);
   useEffect(() => {
     if (subscriptionActive && !budgetCustomized && Number(budget) < minBudget) {
       setBudget(String(Math.max(8, minBudget)));
     }
   }, [budget, budgetCustomized, minBudget, subscriptionActive]);
+  function selectMode(nextMode: GoalConfig["mode"]) {
+    if (lockToRecurring && (nextMode === "once" || nextMode === "urgent")) {
+      return;
+    }
+    setMode(nextMode);
+    setCompass(false);
+    if (!roundsCustomized) {
+      if (nextMode === "weekly") setRounds("4");
+      else if (nextMode === "daily") setRounds("7");
+    } else if (
+      (nextMode === "daily" || nextMode === "weekly") &&
+      Number(rounds) < minRoundsForEdit
+    ) {
+      setRounds(String(minRoundsForEdit));
+    }
+  }
   const examples = [
     {
       name: "30 天经营",
@@ -229,25 +339,67 @@ function Editor({
       mode: "daily",
     },
   ] as const;
+  const advancedHints = [
+    criteria.trim() && "已填验收标准",
+    start && mode !== "urgent" && "已预约开始",
+    review && "每轮由我确认",
+  ].filter(Boolean);
+  const doneNeedsMoreRounds = Boolean(
+    editing && editing.status === "DONE" && count > 0 && count <= editing.completed,
+  );
   async function submit() {
-    const data = goalCreateSchema.safeParse({
-      id,
+    if (!roundsValid || !hoursValid) {
+      setError("请先修正标黄的周期或时间设置。");
+      return;
+    }
+    const basePayload = {
       goal,
       criteria,
       mode,
       rounds: count,
-      ...(mode==="daily" && operations ? {operations: compass && canReadCompass ? "compass" : "materials"} : {}),
-      hours: mode === "urgent" ? Number(hours) : undefined,
+      ...(mode === "daily" && operations
+        ? { operations: compass && canReadCompass ? "compass" : "materials" }
+        : {}),
+      hours: mode === "urgent" ? parsedHours : undefined,
       startAt:
         mode !== "urgent" && start ? new Date(start).toISOString() : undefined,
       budget: effectiveBudget,
       review,
       attachmentIds: files.attachments.map((f) => f.id),
+    };
+    if (editing) {
+      const parsed = goalUpdateSchema.safeParse({
+        version: editing.version,
+        ...basePayload,
+        restartActiveRound: hasActiveUnfinishedRound && restartActiveRound,
+        resumeAfterSave: canResumeOnSave && resumeAfterSave,
+      });
+      if (!parsed.success) {
+        setError(
+          parsed.error.issues[0]?.message ||
+            "请检查目标、轮数、预算和时间设置。",
+        );
+        return;
+      }
+      setSaving(true);
+      setError("");
+      try {
+        const res = await api(root + "/goals/" + editing.id + "/update", "POST", parsed.data);
+        onUpdated?.(Boolean(res.data?.restarted));
+      } catch (e) {
+        setError((e as Error).message);
+        setSaving(false);
+      }
+      return;
+    }
+    const data = goalCreateSchema.safeParse({
+      id,
+      ...basePayload,
     });
     if (!data.success) {
       setError(
         subscriptionActive
-          ? "请检查目标、轮数和时间设置。"
+          ? "请检查目标、周期和时间设置。"
           : "请检查目标和时间，每轮至少预留 ¥0.50 工作模型预算。",
       );
       return;
@@ -262,6 +414,13 @@ function Editor({
       setSaving(false);
     }
   }
+  const submitLabel = editing
+    ? hasActiveUnfinishedRound && restartActiveRound
+      ? "保存并重新派单"
+      : "保存调整"
+    : start && mode !== "urgent"
+      ? "安排目标"
+      : "开始执行";
   return (
     <form
       className="goal-editor"
@@ -270,16 +429,38 @@ function Editor({
         void submit();
       }}
     >
-      <div className="goal-kicker">
-        <AimOutlined /> 目标工作台
+      <div className="goal-editor-head">
+        <div className="goal-kicker">
+          <AimOutlined /> 目标工作台
+        </div>
+        {subscriptionActive && (
+          <span
+            className="goal-subscription-badge"
+            title={`优先走${subscriptionSummary || "本机个人订阅"}，不按人民币计费；仅机密资料、PDF 或指定云端模型时按用量估算`}
+          >
+            <span className="goal-subscription-dot" aria-hidden="true" />
+            <span>个人订阅免预算</span>
+            {subscriptionSummary && <small>{subscriptionSummary}</small>}
+          </span>
+        )}
       </div>
-      <h2>{draft ? (subscriptionActive ? "确认目标和安排" : "确认目标和预算") : "想让团队完成什么？"}</h2>
-      <p>
-        {draft?.suggestion
-          ? draft.suggestion + "确认后才会派单。选「本次只对话」可返回原文，核对后再发送。"
+      <h2>
+        {editing
+          ? "调整目标与安排"
           : draft
-            ? "还没开始执行。请核对周期、次数、预算和附件。确认后，小序会拆分任务，安排 AI 员工并行处理并验收成果。"
-            : "每个目标自动创建作战室，地图跟踪分工，按时间展示已验收成果。"}
+            ? subscriptionActive
+              ? "确认目标与安排"
+              : "确认目标与预算"
+            : "想让团队完成什么？"}
+      </h2>
+      <p className="goal-subtitle">
+        {editing
+          ? "随时更新目标内容、验收标准、资料或执行节奏；默认不影响已完成的历史成果。"
+          : draft?.suggestion
+            ? draft.suggestion + "确认后才会派单；选「本次只对话」可返回原文核对。"
+            : draft
+              ? "尚未派单，请核对节奏与附件。确认后小序会自动拆解分工并验收成果。"
+              : "自动创建作战室，拆分分工执行，并按时间展示已验收成果。"}
       </p>
       <fieldset disabled={saving}>
         <div className="goal-writing">
@@ -298,10 +479,10 @@ function Editor({
             uploads={uploads}
             disabled={saving}
             extraLeading={<span>添加参考资料</span>}
-            actions={<span>{goal.length} / 3000</span>}
+            actions={<span className="goal-char-count">{goal.length} / 3000</span>}
           />
         </div>
-        {!goal && (
+        {!isEditing && !goal && (
           <div className="goal-examples">
             <span>试试</span>
             {examples.map((e) => (
@@ -314,7 +495,8 @@ function Editor({
                   const operating = e.name === "30 天经营";
                   setOperations(operating);
                   setCompass(false);
-                  setRounds(operating ? "30" : "7");
+                  setRoundsCustomized(false);
+                  setRounds(operating ? "30" : e.mode === "weekly" ? "4" : "7");
                 }}
               >
                 {e.name}
@@ -322,184 +504,361 @@ function Editor({
             ))}
           </div>
         )}
-        <div className="goal-fields">
-          <label>
-            执行方式
-            <select
-              value={mode}
-              onChange={(e) => {setMode(e.target.value as GoalConfig["mode"]);setCompass(false);}}
-            >
-              {Object.entries(modes).map(([key, value]) => (
-                <option key={key} value={key}>
-                  {value}
-                </option>
-              ))}
-            </select>
-          </label>
-          {recurring && (
-            <label>
-              执行轮数
-              <input
-                type="number"
-                required
-                min={2}
-                max={365}
-                value={rounds}
-                onChange={(e) => setRounds(e.target.value)}
-              />
-            </label>
-          )}
-          {mode === "urgent" && (
-            <label>
-              期望几小时内完成
-              <input
-                type="number"
-                required
-                min={1}
-                max={168}
-                value={hours}
-                onChange={(e) => setHours(e.target.value)}
-              />
-            </label>
-          )}
-          {subscriptionActive ? (
-            <div className="goal-subscription-field">
-              <span>模型计费</span>
-              <div className="goal-subscription-pill">
-                <strong>个人订阅免预算</strong>
-                <small>
-                  优先走{subscriptionSummary || "本机个人订阅"}，不按人民币计费
-                </small>
+        <div className="goal-section">
+          <div className="goal-section-label">执行方式</div>
+          <div className="goal-mode-grid" role="radiogroup" aria-label="执行方式">
+            {modeChoices.map((item) => {
+              const active = mode === item.value;
+              const disabledMode =
+                lockToRecurring &&
+                (item.value === "once" || item.value === "urgent");
+              return (
+                <button
+                  key={item.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  disabled={disabledMode}
+                  title={
+                    disabledMode
+                      ? "该目标已完成多轮，请保持周期推进"
+                      : undefined
+                  }
+                  className={`goal-mode-card${active ? " is-active" : ""}`}
+                  onClick={() => selectMode(item.value)}
+                >
+                  <span className="goal-mode-card-title">{item.title}</span>
+                  <span className="goal-mode-card-desc">{item.desc}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+        {recurring && (
+          <div className="goal-cadence-bar">
+            <div className="goal-cadence-row">
+              <span className="goal-cadence-label">
+                {mode === "daily" ? "持续天数" : "持续周数"}
+                {editing && editing.completed > 0 && (
+                  <small className="goal-cadence-done">
+                    已完成 {editing.completed} 轮
+                  </small>
+                )}
+              </span>
+              <div className="goal-cadence-controls">
+                {modePresets[mode].map((preset) => {
+                  if (editing && preset < minRoundsForEdit) return null;
+                  const active = roundsValid && parsedRounds === preset;
+                  return (
+                    <button
+                      key={preset}
+                      type="button"
+                      className={`goal-preset-btn${active ? " is-active" : ""}`}
+                      onClick={() => {
+                        setRounds(String(preset));
+                        setRoundsCustomized(true);
+                      }}
+                    >
+                      {preset} {mode === "daily" ? "天" : "周"}
+                    </button>
+                  );
+                })}
+                <label className="goal-unit-input">
+                  <input
+                    className="goal-unit-input-control"
+                    type="number"
+                    aria-label={mode === "daily" ? "持续天数" : "持续周数"}
+                    min={minRoundsForEdit}
+                    max={365}
+                    placeholder={String(Math.max(minRoundsForEdit, mode === "daily" ? 7 : 4))}
+                    value={rounds}
+                    onChange={(e) => {
+                      setRounds(e.target.value);
+                      setRoundsCustomized(true);
+                    }}
+                  />
+                  <span>{mode === "daily" ? "天" : "周"}</span>
+                </label>
               </div>
             </div>
-          ) : (
-            <label>
-              工作模型总预算（元）
-              <input
-                type="number"
-                required
-                min={Math.max(1, minBudget)}
-                max={10000}
-                value={budget}
-                onChange={(e) => {
-                  setBudgetCustomized(true);
-                  setBudget(e.target.value);
-                }}
-              />
-            </label>
-          )}
-        </div>
-        {mode==="daily" && (
+            {roundsValid ? (
+              <p className="goal-cadence-note">
+                {editing
+                  ? `总计 ${parsedRounds} 轮（每${mode === "daily" ? "天" : "周"}推进 1 轮）${subscriptionActive ? "" : `，每轮均分约 ${money(effectiveBudget / Math.max(1, parsedRounds))}`}。`
+                  : `首轮${start ? stamp(start) : "立即开始"}，此后每${mode === "daily" ? "天" : "周"}推进 1 轮，共 ${parsedRounds} 轮${subscriptionActive ? "" : `，首轮约 ${money(effectiveBudget / Math.max(1, parsedRounds))}`}。`}
+              </p>
+            ) : (
+              <p className="goal-inline-error">
+                请填写 {minRoundsForEdit}–365 之间的整数
+                {mode === "daily" ? "天数" : "周数"}，或直接点选常用选项。
+              </p>
+            )}
+          </div>
+        )}
+        {mode === "urgent" && (
+          <div className="goal-cadence-bar">
+            <div className="goal-cadence-row">
+              <span className="goal-cadence-label">期望交付</span>
+              <div className="goal-cadence-controls">
+                {modePresets.urgent.map((preset) => {
+                  const active = hoursValid && parsedHours === preset;
+                  return (
+                    <button
+                      key={preset}
+                      type="button"
+                      className={`goal-preset-btn${active ? " is-active" : ""}`}
+                      onClick={() => setHours(String(preset))}
+                    >
+                      {preset} 小时
+                    </button>
+                  );
+                })}
+                <label className="goal-unit-input">
+                  <input
+                    className="goal-unit-input-control"
+                    type="number"
+                    aria-label="期望几小时内完成"
+                    min={1}
+                    max={168}
+                    placeholder="2"
+                    value={hours}
+                    onChange={(e) => setHours(e.target.value)}
+                  />
+                  <span>小时</span>
+                </label>
+              </div>
+            </div>
+            {hoursValid ? (
+              <p className="goal-cadence-note">
+                <ThunderboltOutlined /> 优先排队并保留质检，实际耗时取决于资料和员工负载。
+              </p>
+            ) : (
+              <p className="goal-inline-error">
+                请填写 1–168 小时内的期望时间，或直接点选常用选项。
+              </p>
+            )}
+          </div>
+        )}
+        {!subscriptionActive && (
+          <div className="goal-cadence-bar">
+            <div className="goal-cadence-row">
+              <span className="goal-cadence-label">模型总预算</span>
+              <div className="goal-cadence-controls">
+                {budgetPresets.map((preset) => {
+                  if (preset < minBudget) return null;
+                  const active = Number(budget) === preset;
+                  return (
+                    <button
+                      key={preset}
+                      type="button"
+                      className={`goal-preset-btn${active ? " is-active" : ""}`}
+                      onClick={() => {
+                        setBudgetCustomized(true);
+                        setBudget(String(preset));
+                      }}
+                    >
+                      ¥{preset}
+                    </button>
+                  );
+                })}
+                <label className="goal-unit-input">
+                  <input
+                    className="goal-unit-input-control"
+                    type="number"
+                    aria-label="工作模型总预算（元）"
+                    min={Math.max(1, minBudget)}
+                    max={10000}
+                    value={budget}
+                    onChange={(e) => {
+                      setBudgetCustomized(true);
+                      setBudget(e.target.value);
+                    }}
+                  />
+                  <span>元</span>
+                </label>
+              </div>
+            </div>
+          </div>
+        )}
+        {mode === "daily" && (
           <div className="goal-operating">
             <label className="goal-check">
-              <input type="checkbox" checked={operations}
-                onChange={e=>{setOperations(e.target.checked);setCompass(false);}} />
-              持续经营
+              <input
+                type="checkbox"
+                checked={operations}
+                onChange={(e) => {
+                  setOperations(e.target.checked);
+                  setCompass(false);
+                }}
+              />
+              持续经营模式
             </label>
-            {operations && <>
-              <p>首轮确认基线，之后每天核对变化，每 7 轮复盘，末轮总结。报告随成果交付。</p>
-              {canReadCompass && <label className="goal-check">
-                <input type="checkbox" checked={compass} onChange={e=>setCompass(e.target.checked)} />
-                每轮使用经营罗盘汇总
-              </label>}
-              <small>{canReadCompass && compass
-                ? "将款号整体销售额、净额、销量和退货量交给工作模型。未更新至昨日会暂停派单。"
-                : "使用你提供的资料。原附件不会自动更新，缺少当期资料时需要补充。"}</small>
-            </>}
+            {operations && (
+              <>
+                <p>首轮确认基线，之后每天核对变化，每 7 轮复盘，末轮总结。</p>
+                {canReadCompass && (
+                  <label className="goal-check">
+                    <input
+                      type="checkbox"
+                      checked={compass}
+                      onChange={(e) => setCompass(e.target.checked)}
+                    />
+                    每轮使用经营罗盘汇总
+                  </label>
+                )}
+                <small>
+                  {canReadCompass && compass
+                    ? "将款号整体销售额、净额、销量和退货量交给工作模型；未更新至昨日会暂停派单。"
+                    : "使用你提供的资料；原附件不会自动更新，缺少当期资料时需要补充。"}
+                </small>
+              </>
+            )}
           </div>
         )}
         {showTime && <div className="goal-time">{startField}</div>}
         {draft?.timingNote && mode === draft.mode && (
           <p className="goal-warn">{draft.timingNote}</p>
         )}
-        {mode === "urgent" ? (
-          <p>
-            <ThunderboltOutlined />{" "}
-            优先排队，保留质检。实际交付时间取决于资料和员工负载。
-          </p>
-        ) : recurring ? (
-          <p>
-            {subscriptionActive
-              ? `首轮${start ? stamp(start) : "立即开始"}，此后${mode === "daily" ? "每天" : "每周"}推进一轮（个人订阅通道，免按量模型预算）。`
-              : `首轮${start ? stamp(start) : "立即开始"}，此后${mode === "daily" ? "每天" : "每周"}推进一轮，首轮分配约 ${money(Number(budget) / Math.max(1, count))}。`}
-          </p>
-        ) : null}
         {effectiveBudget < minBudget && (
-          <p className="goal-warn">
+          <p className="goal-inline-error">
             执行 {count} 轮至少需要 ¥{minBudget} 的总预算。
-            {minBudget <= 10000 && !draft?.budget && <Button size="small" onClick={()=>setBudget(String(minBudget))}>填入最低预算</Button>}
+            {minBudget <= 10000 && !draft?.budget && (
+              <Button size="small" onClick={() => setBudget(String(minBudget))}>
+                填入最低预算
+              </Button>
+            )}
           </p>
         )}
-        <details className="goal-settings">
-          <summary>验收标准与更多设置{review ? " · 每轮由我确认" : ""}</summary>
-          <textarea
-            aria-label="验收标准"
-            rows={2}
-            value={criteria}
-            maxLength={1000}
-            placeholder="例如每款至少 3 个卖点，标注数据来源，缺少资料时先问我。"
-            onChange={(e) => setCriteria(e.target.value)}
-          />
-          {subscriptionActive && (
+        {editing && (hasActiveUnfinishedRound || canResumeOnSave || doneNeedsMoreRounds) && (
+          <div className="goal-edit-options">
+            {hasActiveUnfinishedRound && (
+              <div className="goal-edit-option">
+                <label className="goal-check">
+                  <input
+                    type="checkbox"
+                    checked={restartActiveRound}
+                    onChange={(e) => setRestartActiveRound(e.target.checked)}
+                  />
+                  取消当前未完成轮次，按新目标立即重新派单
+                </label>
+                <small>
+                  不勾选时保留当前正在执行的轮次，调整内容从下一轮生效；勾选后将停止本轮并立即按新要求重跑。
+                </small>
+              </div>
+            )}
+            {canResumeOnSave && (
+              <label className="goal-check">
+                <input
+                  type="checkbox"
+                  checked={resumeAfterSave}
+                  onChange={(e) => setResumeAfterSave(e.target.checked)}
+                />
+                保存后立即恢复推进
+              </label>
+            )}
+            {doneNeedsMoreRounds && (
+              <p className="goal-cadence-note">
+                该目标已完成；如需继续推进，请切换周期并增加总轮数。
+              </p>
+            )}
+          </div>
+        )}
+        <details
+          className="goal-settings"
+          open={
+            isEditing && (Boolean(criteria.trim()) || Boolean(start) || review)
+              ? true
+              : undefined
+          }
+        >
+          <summary>
+            验收标准与更多设置
+            {advancedHints.length > 0 ? ` · ${advancedHints.join(" · ")}` : ""}
+          </summary>
+          <div className="goal-settings-body">
             <label>
-              云端回退兜底预算（元，可选）
-              <input
-                type="number"
-                min={Math.max(1, minBudget)}
-                max={10000}
-                value={budget}
-                onChange={(e) => {
-                  setBudgetCustomized(true);
-                  setBudget(e.target.value);
-                }}
+              验收标准（可选）
+              <textarea
+                aria-label="验收标准"
+                rows={2}
+                value={criteria}
+                maxLength={1000}
+                placeholder="例如每款至少 3 个卖点，标注数据来源，缺少资料时先问我。"
+                onChange={(e) => setCriteria(e.target.value)}
               />
-              <small>仅在引用机密资料、PDF 或指定云端模型时生效</small>
             </label>
-          )}
-          {!showTime && startField}
-          <label className="goal-check">
-            <input
-              type="checkbox"
-              checked={review}
-              onChange={(e) => setReview(e.target.checked)}
-            />
-            每轮由我确认后再继续或完成
-          </label>
+            {((!showTime && mode !== "urgent") || subscriptionActive) && (
+              <div className="goal-settings-row">
+                {!showTime && startField}
+                {subscriptionActive && (
+                  <label>
+                    云端回退兜底预算（元，可选）
+                    <input
+                      type="number"
+                      min={Math.max(1, minBudget)}
+                      max={10000}
+                      value={budget}
+                      onChange={(e) => {
+                        setBudgetCustomized(true);
+                        setBudget(e.target.value);
+                      }}
+                    />
+                    <small>仅在引用机密资料、PDF 或指定云端模型时生效</small>
+                  </label>
+                )}
+              </div>
+            )}
+            <label className="goal-check">
+              <input
+                type="checkbox"
+                checked={review}
+                onChange={(e) => setReview(e.target.checked)}
+              />
+              每轮由我确认后再继续或完成
+            </label>
+          </div>
         </details>
       </fieldset>
-      <p className="goal-fine">
-        {subscriptionActive
-          ? "工作模型优先走本机个人订阅，不扣人民币预算；仅机密资料、PDF 或指定云端模型时按用量估算。搜索、图片和视频另计。开始后关闭页面仍会执行。"
-          : "工作模型按用量估算，受员工单次预算限制。搜索、图片和视频另计。开始后关闭页面仍会执行。"}
-      </p>
-      {error && <Alert type="error" title={error} />}
-      <div className="goal-actions">
-        {chatOnly && (
-          <Button type="text" disabled={saving || uploads.uploading} onClick={chatOnly}>
-            本次只对话
+      {error && <Alert type="error" title={error} className="goal-form-alert" />}
+      <div className="goal-editor-footer">
+        <p className="goal-fine">
+          {subscriptionActive
+            ? "关闭页面仍会在后台执行；搜索、图片和视频按实际另计。"
+            : "按实际用量估算，关闭页面仍会执行；搜索、图片和视频另计。"}
+        </p>
+        <div className="goal-actions">
+          {chatOnly && (
+            <Button
+              type="text"
+              size="large"
+              disabled={saving || uploads.uploading}
+              onClick={chatOnly}
+            >
+              本次只对话
+            </Button>
+          )}
+          {cancel && (
+            <Button size="large" disabled={saving} onClick={cancel}>
+              取消
+            </Button>
+          )}
+          <Button
+            htmlType="submit"
+            type="primary"
+            size="large"
+            disabled={
+              uploads.uploading ||
+              goal.trim().length < 2 ||
+              goal.length > 3000 ||
+              !roundsValid ||
+              !hoursValid ||
+              effectiveBudget < minBudget
+            }
+            loading={saving}
+          >
+            {submitLabel} <ArrowRightOutlined />
           </Button>
-        )}
-        {cancel && (
-          <Button disabled={saving} onClick={cancel}>
-            取消
-          </Button>
-        )}
-        <Button
-          htmlType="submit"
-          type="primary"
-          size="large"
-          disabled={
-            uploads.uploading ||
-            goal.trim().length < 2 ||
-            goal.length > 3000 ||
-            !count ||
-            effectiveBudget < minBudget
-          }
-          loading={saving}
-        >
-          {start && mode !== "urgent" ? "安排目标" : "开始执行"}{" "}
-          <ArrowRightOutlined />
-        </Button>
+        </div>
       </div>
     </form>
   );
@@ -716,6 +1075,7 @@ function GoalDetail({
   refresh,
   subscriptionActive = false,
   inTrash = false,
+  onEdit,
   onTrashed,
   onRestore,
   onPurge,
@@ -724,6 +1084,7 @@ function GoalDetail({
   refresh: () => void;
   subscriptionActive?: boolean;
   inTrash?: boolean;
+  onEdit?: () => void;
   onTrashed?: () => void;
   onRestore?: () => Promise<void>;
   onPurge?: () => Promise<void>;
@@ -810,6 +1171,16 @@ function GoalDetail({
           )}
         </div>
         <div className="goal-actions">
+          {!inTrash && onEdit && (
+            <Button
+              size="small"
+              icon={<EditOutlined />}
+              disabled={busy}
+              onClick={onEdit}
+            >
+              编辑目标
+            </Button>
+          )}
           {document.fullscreenEnabled && (
             <Button
               size="small"
@@ -1057,6 +1428,7 @@ export function AssistantGoals({
   const { message } = App.useApp();
   const [selected, setSelected] = useState(initialId ?? ""),
     [creating, setCreating] = useState(false),
+    [editingGoalId, setEditingGoalId] = useState(""),
     [trashOpen, setTrashOpen] = useState(false),
     [trashSelected, setTrashSelected] = useState(""),
     [trashBusyId, setTrashBusyId] = useState("");
@@ -1081,6 +1453,7 @@ export function AssistantGoals({
   const goals = query.data || [];
   const trashGoals = trashQuery.data || [];
   const current = goals.find((g) => g.id === selected) || goals[0];
+  const editingGoal = goals.find((g) => g.id === editingGoalId);
   const currentTrashed = trashGoals.find((g) => g.id === trashSelected);
   const refresh = () => {
     void query.refetch();
@@ -1265,6 +1638,28 @@ export function AssistantGoals({
             </div>
           )}
         </div>
+      ) : editingGoal ? (
+        <Editor
+          key={`${editingGoal.id}-${editingGoal.version}`}
+          editing={editingGoal}
+          subscriptionActive={subscriptionActive}
+          subscriptionSummary={subscriptionSummary}
+          cancel={() => setEditingGoalId("")}
+          onCreated={(id) => {
+            setSelected(id);
+            setEditingGoalId("");
+            refresh();
+          }}
+          onUpdated={(restarted) => {
+            message.success(
+              restarted
+                ? "目标已更新，正在按新要求重新派单"
+                : "目标调整已保存",
+            );
+            setEditingGoalId("");
+            refresh();
+          }}
+        />
       ) : query.data && (draft || creating || (!current && trashGoals.length === 0)) ? (
         <Editor
           key={draft?.requestId ?? "new"}
@@ -1284,7 +1679,7 @@ export function AssistantGoals({
         <div className="goal-columns">
           <nav className="gw-toolbar" aria-label="我的目标">
             <strong>我的目标</strong>
-            <select aria-label="切换目标" value={current.id} onChange={e => setSelected(e.target.value)}>
+            <select aria-label="切换目标" value={current.id} onChange={e => { setSelected(e.target.value); setEditingGoalId(""); }}>
               {goals.map(g => <option key={g.id} value={g.id}>
                 {stateLabel(g)} · {g.goal.slice(0,80)}
               </option>)}
@@ -1293,21 +1688,24 @@ export function AssistantGoals({
             <Button
               icon={<DeleteOutlined />}
               onClick={() => {
+                setEditingGoalId("");
                 setTrashOpen(true);
                 void trashQuery.refetch();
               }}
             >
               {trashGoals.length > 0 ? `回收站 (${trashGoals.length})` : "回收站"}
             </Button>
-            <Button icon={<PlusOutlined />} type="primary" onClick={() => setCreating(true)}>新建目标</Button>
+            <Button icon={<PlusOutlined />} type="primary" onClick={() => { setEditingGoalId(""); setCreating(true); }}>新建目标</Button>
           </nav>
           <GoalDetail
             key={current.id}
             goal={current}
             refresh={refresh}
             subscriptionActive={subscriptionActive}
+            onEdit={() => setEditingGoalId(current.id)}
             onTrashed={() => {
               message.success("已移入回收站，可随时点击「回收站」恢复");
+              setEditingGoalId("");
               if (selected === current.id) setSelected("");
             }}
           />

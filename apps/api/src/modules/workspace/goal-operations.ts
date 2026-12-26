@@ -88,7 +88,7 @@ export async function operationInstructions(
      FROM public.personal_assistant_goal_rounds a
      LEFT JOIN public.personal_assistant_team_artifacts t ON t.run_id=a.run_id AND t.user_id=a.user_id
      WHERE a.goal_id=$1::uuid AND a.user_id=$2::bigint AND a.round_no BETWEEN $3 AND $4
-     GROUP BY a.round_no,a.used,a.held,a.pending,a.allowance`,
+     GROUP BY a.run_id,a.round_no,a.used,a.held,a.pending,a.allowance`,
           config.id,
           c.actor.id,
           Math.max(1, round - 7),
