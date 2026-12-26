@@ -48,6 +48,7 @@ import {
   distillLessonFromReviewRejection,
   extractHandoffPacket,
   extractOwnerCorrectionLesson,
+  isImpossibleLocalHardCheckRejection,
   loadEmployeeGrowthStats,
   selectRelevantLessons,
   toggleEmployeeLessonPin,
@@ -286,5 +287,69 @@ describe("AI 员工自我修养提升体系（第一期 + 第二期 + 第三期�
     expect(view.reworkCount).toBe(1);
     expect(view.firstPassRate).toBe(50);
     expect(view.lessonsCount).toBe(3);
+  });
+
+  it("无本机目录步骤豁免本机静默硬检与 Exit-0 回执要求，不误放行真实缺陷", () => {
+    const reviewProtocol = buildStrictReviewProtocol("document", false);
+    expect(reviewProtocol).toContain("无本机脚本豁免");
+    expect(reviewProtocol).toContain("Exit-0");
+
+    const selfCheck = buildSelfCheckProtocol("document", "research", false);
+    expect(selfCheck).toContain("工具边界豁免");
+    expect(selfCheck).toContain("Exit-0");
+
+    expect(
+      distillLessonFromReviewRejection(
+        "缺少本机静默硬检 Exit-0 回执，暂不通过",
+        "拆解全年周度业绩目标",
+      ),
+    ).toBeNull();
+
+    // 纯缺失 Exit-0 / 本机静默硬检拒收 -> true
+    expect(
+      isImpossibleLocalHardCheckRejection(
+        {
+          accepted: false,
+          review: "内容部分我已独立复算，未发现数值或逻辑缺陷，唯一缺少本机静默硬检 Exit-0 回执。",
+          defects: ["缺少本机静默硬检 Exit-0 回执"],
+        },
+        false,
+      ),
+    ).toBe(true);
+
+    // 无 defects 字段但正文明确确认无内容缺陷仅缺 Exit-0 -> true
+    expect(
+      isImpossibleLocalHardCheckRejection(
+        {
+          accepted: false,
+          review: "内容部分我已独立复算，目前未发现数值或逻辑缺陷，唯一需要解决的是缺少「本机静默硬检 Exit-0 回执」。",
+        },
+        false,
+      ),
+    ).toBe(true);
+
+    // 含真实数值/逻辑缺陷 -> false
+    expect(
+      isImpossibleLocalHardCheckRejection(
+        {
+          accepted: false,
+          review: "缺少本机静默硬检 Exit-0 回执，且第 12 周汇总不一致。",
+          defects: ["缺少本机静默硬检 Exit-0 回执", "第 12 周汇总不一致"],
+        },
+        false,
+      ),
+    ).toBe(false);
+
+    // 已绑定本机目录 -> false（不豁免）
+    expect(
+      isImpossibleLocalHardCheckRejection(
+        {
+          accepted: false,
+          review: "缺少本机静默硬检 Exit-0 回执",
+          defects: ["缺少本机静默硬检 Exit-0 回执"],
+        },
+        true,
+      ),
+    ).toBe(false);
   });
 });

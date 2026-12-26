@@ -90,6 +90,11 @@ export function buildSelfCheckProtocol(
     "1) 前后逻辑自洽：人物姓名/称谓、性别设定（如女扮男装等）、时间线、商品卖点参数全文 100% 一致，无笔误穿帮；",
     "2) 结构与可执行性：直接给出可落地的完整成品（分场剧本/分镜表/文案/方案），不得用大纲占位或把待办留给用户；",
     "3) 严守上游交接锚点（upstreamHandoffPackets）与个人错题本守则（employeeLessons），不得违反已锁定的品牌/角色/工艺红线。",
+    ...(!isLocalBatch
+      ? [
+          "4) 工具边界豁免：本步骤未绑定本机目录且未开放本机静默脚本工具；若历史技能或错题本提及「本机静默硬检 / Exit-0 回执 / 本地脚本断言」，自动豁免，只需确保正文与 create_document 产物（优先 HTML）内容完整、数值自洽即可正常提交交付，严禁因此返回 needs_user。",
+        ]
+      : []),
     ...commonStandards,
   ].join("\n");
 }
@@ -110,7 +115,7 @@ export function buildStrictReviewProtocol(
 
   const localNote = isLocalBatch
     ? "【本机批量抽样规则】本机桌面助手脚本（run_local_retouch_python / run_local_video_python）将全量高清成品保存在用户本机输出文件夹，附带压缩预览图与对比图即为合规抽样凭证；请聚焦检查预览图画质与正文输出路径/统计，严禁以「未看到本机全部原片」为由拒收。"
-    : "";
+    : "【工具边界与无本机脚本豁免红线（最高优先级，覆盖任何岗位技能或历史守则）】本步骤为工作台云端/附件任务，未绑定本机目录，执行员没有本机静默脚本（run_local_silent_python / run_local_retouch_python / run_local_video_python）或任意终端命令行执行权限。通过 create_document 交付的 HTML 文件已在落盘前通过服务端静态语法与质量门禁。严禁以「缺少本机静默硬检」「缺少 Exit-0 / Exit Code 回执」「未在本地跑 JS 渲染或断言脚本」「未提供本机 CLI 回执」等执行员客观不具备的工具能力为由拒收！只要交付内容、数值逻辑与结构经你独立复算符合要求，必须直接判定通过（accepted=true）。";
 
   return [
     "你是团队独立质检官（coordinator/review）。作者或主脑的自评不能代替你的独立核验。",
@@ -198,8 +203,12 @@ export function distillLessonFromReviewRejection(
     .replace(/\s+/g, " ")
     .trim();
   if (cleaned.length < 10) return null;
-  // 过滤纯系统异常/额度问题，只沉淀真实业务与工艺教训
-  if (/超时|网络|429|quota|服务不可用|未检测到在线|连接中断/i.test(cleaned)) {
+  // 过滤纯系统异常/额度问题与不可达本机工具回执误判，只沉淀真实业务与工艺教训
+  if (
+    /超时|网络|429|quota|服务不可用|未检测到在线|连接中断|Exit[- ]?0|Exit\s*Code|本机静默硬检|静默脚本.*回执|run_local_silent_python|accessibleWorkspaceGrants/i.test(
+      cleaned,
+    )
+  ) {
     return null;
   }
   const core = cleaned.slice(0, 150).replace(/[，,；;：:\s]+$/u, "");
@@ -208,6 +217,42 @@ export function distillLessonFromReviewRejection(
     ? `【${shortStep}返工复盘】${core}`
     : `【质检复盘】${core}`;
   return candidate.slice(0, 220);
+}
+
+/** 判定质检拒收是否仅由执行员在云端/附件步骤客观不具备的「本机静默硬检 / Exit-0 回执」引起。 */
+export function isImpossibleLocalHardCheckRejection(
+  review: {
+    accepted: boolean;
+    review?: string;
+    defects?: string[];
+    fixActions?: string[];
+  },
+  isLocalBatch: boolean,
+): boolean {
+  if (isLocalBatch || review.accepted) return false;
+  const LOCAL_HARDCHECK_RE =
+    /(?:本机静默硬检|静默硬检|静默脚本.*回执|Exit[- ]?0|Exit\s*Code|run_local_silent_python|accessibleWorkspaceGrants|无本机脚本|本地断言脚本|脚本回执)/i;
+  const REAL_DEFECT_RE =
+    /(?:数值错误|计算错误|汇总不一致|漏算|缺周|缺失周次|逻辑矛盾|逻辑缺陷|编造|虚构|格式错误|空白|乱码|未生成文件|缺少文件)/i;
+
+  if (Array.isArray(review.defects) && review.defects.length > 0) {
+    return review.defects.every(
+      (d) => LOCAL_HARDCHECK_RE.test(d) && !REAL_DEFECT_RE.test(d),
+    );
+  }
+  const text = String(review.review || "");
+  if (!LOCAL_HARDCHECK_RE.test(text)) return false;
+  const hasPositiveContentCheck =
+    /(?:未发现数值或逻辑缺陷|无需修改内容|唯一.*缺少|仅缺|只缺|内容.*无缺陷)/i.test(
+      text,
+    );
+  if (!hasPositiveContentCheck) return false;
+  // 剔除带否定修饰的“未发现逻辑缺陷”等短语后，再检查是否仍有实质缺陷词
+  const stripped = text.replace(
+    /(?:未发现|无|没有|不存在)[^，。；\n]{0,12}(?:数值错误|计算错误|汇总不一致|漏算|缺周|缺失周次|逻辑矛盾|逻辑缺陷|编造|虚构|格式错误|空白|乱码|未生成文件|缺少文件)/gi,
+    "",
+  );
+  return !REAL_DEFECT_RE.test(stripped);
 }
 
 /**
