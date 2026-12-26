@@ -370,7 +370,8 @@ function buildSubscriptionPayload(
           tools,
         },
   );
-  if (data.length > 48000) return;
+  const maxPayloadChars = agent ? 72000 : 48000;
+  if (data.length > maxPayloadChars) return;
   const effort = body.reasoning_effort ?? body.reasoning?.effort;
   const tier = inferSubscriptionTaskTier(feature, body, options?.tier);
   return {
@@ -824,6 +825,7 @@ async function tryDelegatedSubscription(
   body: Row,
   task: NonNullable<Awaited<ReturnType<typeof prepareSubscriptionTask>>>,
   signal?: AbortSignal,
+  timeout = 75000,
 ): Promise<SubscriptionAttemptResult | undefined> {
   const delegatedRoutes = await findOnlineDelegatedRoutes(owner).catch(
     () => [],
@@ -842,9 +844,17 @@ async function tryDelegatedSubscription(
       route.granterUserId,
       delegatedTask,
       signal,
-      { callerUserId: owner },
+      { callerUserId: owner, timeoutMs: timeout },
     );
     if (result && result !== "legacy") {
+      if (result.status === "timeout") {
+        const timedOut: SubscriptionAttemptResult = {
+          outcome: "timeout",
+          answerLength: 0,
+        };
+        logSubscriptionRejection(feature, body, timedOut);
+        return timedOut;
+      }
       return finalizeReply(feature, body, result.reply);
     }
   }
@@ -879,7 +889,9 @@ export async function trySubscriptionWithDiagnostics(
   let assigned = false;
   try {
     if (task.agent || task.parallel) {
-      const result = await dispatchAgent(owner, task, signal);
+      const result = await dispatchAgent(owner, task, signal, {
+        timeoutMs: timeout,
+      });
       if (!result) {
         const delegatedResult = await tryDelegatedSubscription(
           owner,
@@ -887,10 +899,19 @@ export async function trySubscriptionWithDiagnostics(
           body,
           task,
           signal,
+          timeout,
         );
         return delegatedResult ?? { outcome: "offline", answerLength: 0 };
       }
       if (result !== "legacy") {
+        if (result.status === "timeout") {
+          const timedOut: SubscriptionAttemptResult = {
+            outcome: "timeout",
+            answerLength: 0,
+          };
+          logSubscriptionRejection(feature, body, timedOut);
+          return timedOut;
+        }
         return finalizeReply(feature, body, result.reply);
       }
     }
@@ -913,6 +934,7 @@ export async function trySubscriptionWithDiagnostics(
         body,
         task,
         signal,
+        timeout,
       );
       return delegatedResult ?? { outcome: "offline", answerLength: 0 };
     }

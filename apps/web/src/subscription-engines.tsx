@@ -1008,7 +1008,11 @@ export function useSubscriptionPriority(owner: string) {
       let attemptIndex = 0;
       for (const step of candidates.slice(0, task.agent ? 3 : 6)) {
         if (closed || !running.has(task.id)) return;
-        if (attemptIndex > 0 && Date.now() - runStartedAt > 58_000) break;
+        if (
+          attemptIndex > 0 &&
+          Date.now() - runStartedAt > (isQueuedJob ? 120_000 : 58_000)
+        )
+          break;
         if (
           !availableAgentRoutes([step], occupied(), parallel, isQueuedJob)
             .length

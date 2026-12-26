@@ -13,6 +13,20 @@ const jobs = "public.subscription_agent_jobs";
 const lease = "public.subscription_inference";
 const maxQueue = 24;
 
+/** 入队等待桌面端领取的最大排队窗口（秒） */
+export const AGENT_QUEUE_WAIT_SECONDS = 95;
+/** 桌面端领取后单次复杂岗位执行的窗口（秒） */
+export const AGENT_EXECUTION_TIMEOUT_SECONDS = 210;
+/** 队列总轮询等待上限（毫秒），覆盖排队与执行窗口并留出缓冲 */
+export const AGENT_TOTAL_WAIT_MS =
+  (AGENT_QUEUE_WAIT_SECONDS + AGENT_EXECUTION_TIMEOUT_SECONDS + 10) * 1000;
+
+export type DispatchAgentResult =
+  | "legacy"
+  | { status: "ok"; reply: Record<string, unknown> }
+  | { status: "timeout" }
+  | undefined;
+
 // Called with the desktop lease locked. Claim at most one payload per poll:
 // a single attachment set can already be several MB. Never replay a claim.
 export async function claimAgent(
@@ -41,7 +55,7 @@ export async function claimAgent(
         SELECT job_id,request_cipher,caller_user_id FROM ${jobs}
         WHERE owner_id=$1::bigint AND client_id=$2::uuid AND job_id=$3::uuid
           AND request_cipher IS NOT NULL AND deadline>now() FOR UPDATE
-      ) UPDATE ${jobs} j SET request_cipher=NULL,deadline=now()+interval '95 seconds'
+      ) UPDATE ${jobs} j SET request_cipher=NULL,deadline=now()+interval '${AGENT_EXECUTION_TIMEOUT_SECONDS} seconds'
         FROM item WHERE j.job_id=item.job_id
         RETURNING item.job_id,item.request_cipher,item.caller_user_id::text AS caller_user_id`,
       ...key,
@@ -102,14 +116,15 @@ export async function finishAgent(
   return { accepted: count === 1 };
 }
 
-// undefined = offline, queue full, expired or replaced. Only a legacy web
-// client with a live lease can explicitly select the old single mailbox.
+// undefined = offline, queue full, or replaced. Only a legacy web client with
+// a live lease can explicitly select the old single mailbox. Returns
+// { status: "timeout" } when the desktop lease stays online past the deadline.
 export async function dispatchAgent(
   owner: string,
   task: object,
   signal?: AbortSignal,
-  options?: { callerUserId?: string },
-) {
+  options?: { callerUserId?: string; timeoutMs?: number },
+): Promise<DispatchAgentResult> {
   const id = randomUUID();
   const cipher = encryptSecret(JSON.stringify(task));
   const callerUserId = options?.callerUserId ?? null;
@@ -130,7 +145,7 @@ export async function dispatchAgent(
     return one(
       tx,
       `INSERT INTO ${jobs}(owner_id,client_id,job_id,request_cipher,deadline,caller_user_id)
-       SELECT $1::bigint,$2::uuid,$3::uuid,$4,now()+interval '95 seconds',$6::bigint
+       SELECT $1::bigint,$2::uuid,$3::uuid,$4,now()+interval '${AGENT_QUEUE_WAIT_SECONDS} seconds',$6::bigint
        WHERE (SELECT count(*) FROM ${jobs} WHERE owner_id=$1::bigint)<$5::int
        RETURNING job_id`,
       ...key,
@@ -142,21 +157,34 @@ export async function dispatchAgent(
   });
   if (!assigned || assigned === "legacy") return assigned;
   try {
-    const end = Date.now() + 191000;
+    const maxWaitMs = Math.max(
+      AGENT_TOTAL_WAIT_MS,
+      (options?.timeoutMs ?? 0) + AGENT_QUEUE_WAIT_SECONDS * 1000 + 5000,
+    );
+    const end = Date.now() + maxWaitMs;
     while (Date.now() < end) {
       await delay(120, undefined, { signal });
       const row = await one(
         db,
-        `SELECT j.answer_cipher FROM ${jobs} j JOIN ${lease} l USING(owner_id,client_id)
-         WHERE j.owner_id=$1::bigint AND j.job_id=$2::uuid AND j.deadline>now()
-           AND l.online_until>now()`,
+        `SELECT j.answer_cipher,
+                (j.deadline > now()) AS within_deadline,
+                (l.owner_id IS NOT NULL AND l.online_until > now()) AS lease_online
+         FROM ${jobs} j
+         LEFT JOIN ${lease} l
+           ON l.owner_id = j.owner_id AND l.client_id = j.client_id
+         WHERE j.owner_id = $1::bigint AND j.job_id = $2::uuid`,
         owner,
         id,
       );
-      if (!row) return;
+      if (!row || !row.lease_online) return undefined;
       if (row.answer_cipher)
-        return { reply: JSON.parse(decryptSecret(row.answer_cipher)) };
+        return {
+          status: "ok",
+          reply: JSON.parse(decryptSecret(row.answer_cipher)),
+        };
+      if (!row.within_deadline) return { status: "timeout" };
     }
+    return { status: "timeout" };
   } finally {
     await removeJob(owner, id).catch(() => {});
   }

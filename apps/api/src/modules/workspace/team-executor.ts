@@ -54,7 +54,10 @@ import {
   extractMessageText,
   isTruncatedFinishReason,
 } from "../../ai-chat-response.js";
-import { trySubscription } from "../../subscription-inference.js";
+import {
+  trySubscriptionWithDiagnostics,
+  type SubscriptionAttemptResult,
+} from "../../subscription-inference.js";
 import { matchesAgentModel } from "./agent-models.js";
 import {
   agentFileView,
@@ -1339,6 +1342,44 @@ export type TeamExecutionDependencies = {
   ) => Promise<void>;
 };
 export class TeamNeedsUser extends Error {}
+
+/** 按个人订阅主通道失败原因生成精准的用户可见提示（始终保留不自动切换至 AiHubMix 的红线说明）。 */
+export function formatSubscriptionTeamFailureMessage(input: {
+  attempt?: SubscriptionAttemptResult;
+  validationFailed?: boolean;
+  restrictedReason?: "confidential" | "pdf" | "profile_model";
+}): string {
+  if (input.restrictedReason === "confidential") {
+    return "当前步骤引用了跨账号保密规范，暂不通过本机个人订阅主通道发送（未自动切换至 AiHubMix）。请由超级管理员调整模型或资料授权后重试。";
+  }
+  if (input.restrictedReason === "pdf") {
+    return "当前步骤包含原始 PDF 文件，本机个人订阅主通道暂不直接解析原始 PDF（未自动切换至 AiHubMix）。请由超级管理员在「AI 模型管理」手动指定支持 PDF 的工作模型，或转为文本/文档后重试。";
+  }
+  if (input.restrictedReason === "profile_model") {
+    return "当前岗位已固定指定专用工作模型，未走本机个人订阅主通道（未自动切换至 AiHubMix）。请检查固定模型配置或改回自动路由。";
+  }
+  const attempt = input.attempt;
+  const label = attempt?.model
+    ? `${attempt.engine === "antigravity" ? "Antigravity" : "Codex"} · ${attempt.model}`
+    : attempt?.engine
+      ? attempt.engine === "antigravity"
+        ? "Antigravity"
+        : "Codex"
+      : "Codex / Antigravity";
+  if (input.validationFailed || attempt?.outcome === "decode_failed") {
+    return `本机个人订阅主通道（${label}）本轮已返回内容，但结果格式未通过本步骤结构校验（未自动切换至 AiHubMix）。建议点击重试或缩小单步输出规模。`;
+  }
+  if (attempt?.outcome === "timeout") {
+    return "本机个人订阅主通道执行本步骤超时（超过 210 秒仍未返回完整结果，未自动切换至 AiHubMix）。建议点击重试；若需输出超长明细表，可拆分为更小步骤后执行。";
+  }
+  if (attempt?.outcome === "payload_rejected") {
+    return "本步骤携带的上下文与附件超出本机个人订阅主通道单次传输上限（未自动切换至 AiHubMix）。请精简附件或拆分为更小步骤，或由超级管理员在「AI 模型管理」手动指定工作模型。";
+  }
+  if (attempt?.outcome === "empty") {
+    return "本机个人订阅主通道本轮返回空结果，可能因订阅账号额度不足、官方限流或登录态失效（未自动切换至 AiHubMix）。请检查桌面端订阅账号状态后重试。";
+  }
+  return "本机个人订阅主通道（Codex / Antigravity）当前离线或未连接到活跃桌面端（未自动切换至 AiHubMix）。请打开 XUTI Windows 桌面端并保持工作台在线，或由超级管理员在「AI 模型管理」手动指定工作模型。";
+}
 export const safeTeamError = (error: unknown) =>
   error instanceof TeamNeedsUser
     ? assistantPublicText(error.message.slice(0, 260))
@@ -3591,7 +3632,7 @@ export async function runTeamExecution(
             : await settings();
       const requestSignal = AbortSignal.any([
         signal,
-        AbortSignal.timeout(240000),
+        AbortSignal.timeout(270000),
       ]);
       const publicPass = round < 0;
       const definitions = publicPass ? [searchTool] : workTools;
@@ -3757,43 +3798,104 @@ export async function runTeamExecution(
           : model.tier === "fast"
             ? "simple"
             : "standard";
-      let local =
-        !hasConfidentialNotes &&
-        !modelOptions.pdf &&
-        !modelOptions.profileModel &&
-        useSubscriptionModel
-          ? await trySubscription(
-              "assistant_employee",
-              modelBody,
-              requestSignal,
-              95000,
+      const restrictedReason = hasConfidentialNotes
+        ? ("confidential" as const)
+        : modelOptions.pdf
+          ? ("pdf" as const)
+          : modelOptions.profileModel
+            ? ("profile_model" as const)
+            : undefined;
+      let subAttempt: SubscriptionAttemptResult | undefined;
+      let subscriptionValidationFailed = false;
+      let local:
+        | Extract<SubscriptionAttemptResult, { outcome: "ok" }>["payload"]
+        | undefined;
+      if (useSubscriptionModel && !restrictedReason) {
+        const subStartedAt = Date.now();
+        const subAgentMeta = {
+          employeeId: memberSnapshot?.id,
+          name: request.member.name,
+          phase: request.purpose,
+          title: request.step?.title,
+          preferredEngine: employee?.preferredEngine,
+        };
+        const evalSubscription = (attempt: SubscriptionAttemptResult) => {
+          if (attempt.outcome !== "ok") {
+            return { payload: undefined, validationFailed: false };
+          }
+          const candidate = attempt.payload;
+          if (!candidate.choices[0]!.message.tool_calls && !publicPass) {
+            try {
+              if (
+                !request.schema.safeParse(
+                  JSON.parse(candidate.choices[0]!.message.content),
+                ).success
+              ) {
+                console.warn("team_subscription_validation_failed", {
+                  purpose: request.purpose,
+                  model: candidate.model,
+                  answerLength: attempt.answerLength,
+                });
+                return { payload: undefined, validationFailed: true };
+              }
+            } catch {
+              console.warn("team_subscription_validation_failed", {
+                purpose: request.purpose,
+                model: candidate.model,
+                answerLength: attempt.answerLength,
+              });
+              return { payload: undefined, validationFailed: true };
+            }
+          }
+          return { payload: candidate, validationFailed: false };
+        };
+        subAttempt = await trySubscriptionWithDiagnostics(
+          "assistant_employee",
+          modelBody,
+          requestSignal,
+          210000,
+          { tier: subTier, agent: subAgentMeta },
+        );
+        const firstEval = evalSubscription(subAttempt);
+        local = firstEval.payload;
+        subscriptionValidationFailed = firstEval.validationFailed;
+        if (
+          !local &&
+          subscriptionValidationFailed &&
+          !requestSignal.aborted &&
+          Date.now() - subStartedAt < 100_000
+        ) {
+          const healBody = {
+            ...modelBody,
+            messages: [
+              ...modelBody.messages,
               {
-                tier: subTier,
-                agent: {
-                  employeeId: memberSnapshot?.id,
-                  name: request.member.name,
-                  phase: request.purpose,
-                  title: request.step?.title,
-                  preferredEngine: employee?.preferredEngine,
-                },
+                role: "user",
+                content:
+                  "上一轮输出未通过本步骤 JSON 结构校验。请严格按要求仅输出一个完整、合法的纯 JSON 对象，不要包含解释文字、多余前缀、代码围栏或截断。",
               },
-            )
-          : undefined;
-      if (local && !local.choices[0]!.message.tool_calls && !publicPass) {
-        try {
-          if (
-            !request.schema.safeParse(
-              JSON.parse(local.choices[0]!.message.content),
-            ).success
-          )
-            local = undefined;
-        } catch {
-          local = undefined;
+            ],
+          };
+          const healedAttempt = await trySubscriptionWithDiagnostics(
+            "assistant_employee",
+            healBody,
+            requestSignal,
+            210000,
+            { tier: subTier, agent: subAgentMeta },
+          );
+          subAttempt = healedAttempt;
+          const healedEval = evalSubscription(healedAttempt);
+          local = healedEval.payload;
+          subscriptionValidationFailed = healedEval.validationFailed;
         }
       }
       if (!local && useSubscriptionModel) {
         throw new TeamNeedsUser(
-          "本机个人订阅主通道（Codex / Antigravity）当前离线、额度不足或本轮未返回有效结果（未自动切换至 AiHubMix）。请检查桌面端订阅账号状态，或由超级管理员在「AI 模型管理」手动指定工作模型。",
+          formatSubscriptionTeamFailureMessage({
+            attempt: subAttempt,
+            validationFailed: subscriptionValidationFailed,
+            restrictedReason,
+          }),
         );
       }
       if (local)
