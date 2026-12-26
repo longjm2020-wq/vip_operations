@@ -33,7 +33,6 @@ import {
   UpOutlined,
 } from "@ant-design/icons";
 import { useQuery } from "@tanstack/react-query";
-import { useLocation, useNavigate } from "react-router-dom";
 import { api, csrf } from "./api";
 import { useUser } from "./shared";
 import type {
@@ -44,7 +43,6 @@ import type { AssistantMessage } from "../../../packages/contracts/src/personal-
 import { assistantPublicText } from "../../../packages/contracts/src/ai-presentation";
 import { AssistantHubContext } from "./assistant-hub-context";
 import { canPreviewAgentArtifact } from "./assistant-artifact-document";
-import { showWorkspaceHologram } from "./workspace-hologram";
 import "./assistant-agent.css";
 
 export type AgentOptions = {
@@ -404,8 +402,6 @@ export function AgentFileLink({
   file: AgentFile;
   preview?: boolean;
 }) {
-  const navigate = useNavigate(),
-    location = useLocation();
   const hub = useContext(AssistantHubContext);
   const openPreview = hub?.previewArtifact;
   const previewVideo = useRef<HTMLVideoElement | null>(null);
@@ -470,24 +466,6 @@ export function AgentFileLink({
       >
         <DownloadOutlined /> 下载
       </a>
-      {(file.mime.startsWith("image/") || file.mime.startsWith("video/")) && (
-        <Button
-          size="small"
-          type="text"
-          onClick={() => {
-            previewVideo.current?.pause();
-            showWorkspaceHologram(file);
-            if (location.pathname !== "/my-workspace") {
-              navigate("/my-workspace");
-            } else {
-              hub?.workbench?.setStage("ambient", { effect: "depth" });
-            }
-          }}
-        >
-          全息预览
-        </Button>
-      )}
-      {file.note && <small>{file.note}</small>}
     </div>
   );
 }
