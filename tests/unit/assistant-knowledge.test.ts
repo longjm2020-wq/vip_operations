@@ -46,7 +46,9 @@ import {
   saveKnowledge,
   deleteKnowledge,
   employeeKnowledgeStillCurrent,
+  isKnowledgeHitRelevant,
   searchEmployeeKnowledge,
+  searchUserKnowledge,
   updateKnowledgeUserGrants,
 } from "../../apps/api/src/modules/workspace/assistant-knowledge.js";
 import {
@@ -520,4 +522,74 @@ it("超级管理员跨账号保密授权：被授权账号仅见列表元数据�
   expect(
     await employeeKnowledgeStillCurrent("2", foreignEmployee, hits),
   ).toBe(false);
+});
+
+it("blocks cross-domain false matches on generic words like 运营 while preserving exact topical hits", async () => {
+  const shortVideoNote = note(
+    "爆款短视频策划、前3秒钩子与去AI味脚本技能_v1",
+    "# 4. 按运营目标反推脚本与钩子\n围绕运营目标拆解前3秒钩子与短视频脚本。",
+    [employee],
+  );
+  const retouchNote = note(
+    "电商商品与人像商业精修及 AI 重打光技能_v1",
+    "# 运营复盘与效果提升\n通过商业精修和 AI 重打光提升成片质感。",
+    [employee],
+  );
+  const editNote = note(
+    "非破坏性自动化精剪、达芬奇套底与母版响度质检技能_v1",
+    "# 4. 流程效率与复盘指标\n执行达芬奇套底与 EBU R128 响度质检。",
+    [employee],
+  );
+  await saveKnowledge(first, shortVideoNote);
+  await saveKnowledge(first, retouchNote);
+  await saveKnowledge(first, editNote);
+
+  const gmvQuery =
+    "把全年 7,200 万元 GMV 拆解到自然周，输出 2027 年唯品业绩目标及运营规划周度监控基线";
+  expect(await searchEmployeeKnowledge("1", employee, gmvQuery)).toEqual([]);
+  expect(await searchUserKnowledge("1", gmvQuery)).toEqual([]);
+
+  // 真实对口任务应正常精准召回
+  expect(
+    await searchEmployeeKnowledge(
+      "1",
+      employee,
+      "策划一条女装爆款短视频脚本，设计前3秒钩子和口播结构",
+    ),
+  ).toMatchObject([{ noteId: shortVideoNote.id }]);
+  expect(
+    await searchEmployeeKnowledge(
+      "1",
+      employee,
+      "批量做电商商品精修与 AI 重打光方案",
+    ),
+  ).toMatchObject([{ noteId: retouchNote.id }]);
+  expect(
+    await searchEmployeeKnowledge(
+      "1",
+      employee,
+      "排查达芬奇套底与母版响度质检流程",
+    ),
+  ).toMatchObject([{ noteId: editNote.id }]);
+
+  // 单泛词弱碰撞拦截与多独立词/主标题放行
+  expect(
+    isKnowledgeHitRelevant(
+      "核对 2027 年女装春夏上新节奏及库存预警，整理周度异常记录表",
+      {
+        title: "通用协作手册",
+        heading: "日常预警机制",
+        excerpt: "按规定时间同步给对应人员。",
+        category: "业务与规范",
+      },
+    ),
+  ).toBe(false);
+  expect(
+    isKnowledgeHitRelevant("唯品会全年 GMV 自然周口径核对", {
+      title: "唯品会 GMV 口径规范",
+      heading: "自然周定义",
+      excerpt: "每周一零点开始统计自然周 GMV。",
+      category: "运营与增长",
+    }),
+  ).toBe(true);
 });

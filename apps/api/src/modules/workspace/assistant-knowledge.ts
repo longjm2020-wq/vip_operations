@@ -631,9 +631,130 @@ export async function deleteKnowledge(c: Context, id: string, input: unknown) {
 export function employeeKnowledgeTerms(query: string) {
   const focus = query.slice(0, 8000)
     .replace(/修[这那一批些组张个下]{0,6}图/g, "修图")
-    .replace(/验收标准|实际内容|实施计划|检查日期|数据分析|工作计划|交付物|交付|验收|核对|负责人|分析师|管理员|数据|分析|计划|执行|拆解|拆分|生成|整理|制作|目标|推进|监控|完成|需要|汇总|每周|每日|全年|每月|检查|依据|提供|资料|说明|输出|结果|要求|内容|报告|记录|合并|标准|规范|按照|根据|文件格式|附件|工作表|表格|文档|任务|实际|对应|包括|明确|确认|独立|步骤|通过|本轮|处理|更新|数量|注意|相关|参考|公司|本次|验证|质量|时间|问题|业务|实施|版本|标注|来源|清单|避免|不得|禁止|缺少|已有|进度|合理|使用|统计|基线|建立|支持|切换|节点|管理|建议|优先|单独|安排|进行|方案|方式|需求|真实|可用|信息|分工|产出|展示|完整|重要|必要|本期|保留|修改|正确|包含|跟踪/g, " ");
+    .replace(/验收标准|实际内容|实施计划|检查日期|数据分析|工作计划|交付物|交付|验收|核对|负责人|分析师|管理员|数据|分析|计划|执行|拆解|拆分|生成|整理|制作|目标|推进|监控|完成|需要|汇总|每周|每日|全年|每月|检查|依据|提供|资料|说明|输出|结果|要求|内容|报告|记录|合并|标准|规范|按照|根据|文件格式|附件|工作表|表格|文档|任务|实际|对应|包括|明确|确认|独立|步骤|通过|本轮|处理|更新|数量|注意|相关|参考|公司|本次|验证|质量|时间|问题|业务|实施|版本|标注|来源|清单|避免|不得|禁止|缺少|已有|进度|合理|使用|统计|基线|建立|支持|切换|节点|管理|建议|优先|单独|安排|进行|方案|方式|需求|真实|可用|信息|分工|产出|展示|完整|重要|必要|本期|保留|修改|正确|包含|跟踪|运营|策划|策略|优化|复盘|提升|效果|流程|体系|方法|模板|指标|转化|增长|推广|项目|团队|员工|渠道|用户|客户|品牌|市场|活动|规则|框架|逻辑|维度|机制|能力|技巧|指南|教程|技能|核心|重点|基础|通用|日常|整体|综合|全面|持续|阶段|周期|对比|评估|诊断|定位|方向|思路|结构|设计|打造|提炼/g, " ");
   return teamKnowledgeTerms(focus).filter(term =>
     !/^(?:[0-9_-]+|xlsx?|csv|pdf|html|docx?|pptx?|json|sop|https?|www|文件|产物|文字|素材|格式|文本|说明|需要)$/i.test(term));
+}
+
+const verticalDomainGuards: ReadonlyArray<{
+  category: string;
+  titlePattern: RegExp;
+  queryPattern: RegExp;
+}> = [
+  {
+    category: "视频与导演",
+    titlePattern:
+      /短视频|前\s*3\s*秒钩子|钩子|口播|分镜|导演|穿戴商品视频|视频拆解|运镜|跨镜头/i,
+    queryPattern:
+      /视频|短视频|脚本|口播|钩子|分镜|镜头|拍摄|导演|运镜|完播|剪辑|配音|播音|画面|成片|video|storyboard/i,
+  },
+  {
+    category: "后期与剪辑",
+    titlePattern:
+      /精剪|达芬奇|davinci|套底|母版响度|母带响度|响度质检|剪映|卡点|多机位|调色/i,
+    queryPattern:
+      /剪辑|精剪|达芬奇|davinci|套底|响度|母带|母版|剪映|音轨|画幅|字幕|调色|音频|视频|成片|lufs|conform/i,
+  },
+  {
+    category: "剧本与内容",
+    titlePattern: /短剧|编剧|拆书|扫榜|网文|戏剧引擎|剧本医生|防吃书/i,
+    queryPattern:
+      /短剧|剧本|编剧|拆书|扫榜|网文|小说|戏剧|分集|剧情|脚本|选题|文案|口播|开场白/i,
+  },
+  {
+    category: "视觉与品牌",
+    titlePattern:
+      /修图|精修|重打光|印前|cmyk|刀版|吊牌|拼版|vi\s*规范|品牌视觉/i,
+    queryPattern:
+      /修图|精修|打光|重打光|图片|主图|详情页|海报|视觉|设计|印前|印刷|吊牌|包装|cmyk|出血|刀版|拼版|色调|光影|阶调|质感|色彩|brand|vi|image|photo/i,
+  },
+];
+
+function distinctMatchedTerms(terms: readonly string[], text: string): string[] {
+  const matched: string[] = [];
+  for (const term of [...terms].sort((a, b) => b.length - a.length)) {
+    if (text.includes(term) && !matched.some((word) => word.includes(term))) {
+      matched.push(term);
+    }
+  }
+  return matched;
+}
+
+const isSpecificKnowledgeTerm = (word: string) =>
+  word.length >= 3 || /^[a-z0-9][a-z0-9_-]{1,}$/i.test(word);
+
+/**
+ * 引用前核对知识库候选与当前任务是否高度匹配：
+ * 1. 垂直专业域（视频/后期/剧本/视觉）强制要求任务出现对应领域信号，防止泛词跨领域误撞；
+ * 2. 基于互不重叠的独立有效词核对命中强度，拦截长任务中仅凭单个 2 字泛词命中小标题的弱碰撞。
+ */
+export function isKnowledgeHitRelevant(
+  query: string,
+  candidate: {
+    title: string;
+    heading: string;
+    excerpt: string;
+    category?: string;
+    tags?: string[];
+  },
+): boolean {
+  const normalizedQuery = query
+    .slice(0, 8000)
+    .normalize("NFKC")
+    .replace(/修[这那一批些组张个下]{0,6}图/g, "修图");
+  const resolvedCategory =
+    candidate.category && candidate.category.trim()
+      ? candidate.category.trim()
+      : classifyKnowledgeNote(candidate.title, candidate.excerpt).category;
+  for (const guard of verticalDomainGuards) {
+    const belongsToDomain =
+      resolvedCategory === guard.category ||
+      guard.titlePattern.test(candidate.title);
+    if (belongsToDomain && !guard.queryPattern.test(normalizedQuery)) {
+      return false;
+    }
+  }
+
+  const terms = employeeKnowledgeTerms(normalizedQuery);
+  if (!terms.length) return false;
+  const titleText = [candidate.title, ...(candidate.tags ?? [])]
+    .join("\n")
+    .toLowerCase();
+  const headingText = candidate.heading.toLowerCase();
+  const bodyText = candidate.excerpt.toLowerCase();
+  const combinedText = `${titleText}\n${headingText}\n${bodyText}`;
+
+  const allMatches = distinctMatchedTerms(terms, combinedText);
+  if (!allMatches.length) return false;
+
+  const titleMatches = distinctMatchedTerms(terms, titleText);
+  const headingMatches = distinctMatchedTerms(terms, headingText);
+  const bodyMatches = distinctMatchedTerms(terms, bodyText);
+  const shortQuery = terms.length <= 3;
+
+  if (
+    titleMatches.length >= 1 &&
+    (titleMatches.some(isSpecificKnowledgeTerm) ||
+      allMatches.length >= 2 ||
+      headingMatches.length >= 1 ||
+      bodyMatches.length >= 1 ||
+      shortQuery)
+  ) {
+    return true;
+  }
+  if (
+    headingMatches.length >= 1 &&
+    (titleMatches.length >= 1 ||
+      allMatches.length >= 2 ||
+      (headingMatches.some(isSpecificKnowledgeTerm) &&
+        (bodyMatches.length >= 1 || shortQuery)))
+  ) {
+    return true;
+  }
+  if (bodyMatches.length >= 2 || bodyMatches.some(isSpecificKnowledgeTerm)) {
+    return true;
+  }
+  return false;
 }
 
 /** Only echo words from the request, never extra text from a private excerpt. */
@@ -655,12 +776,14 @@ export async function searchEmployeeKnowledge(
   options?: { limit?: number },
 ): Promise<KnowledgeHit[]> {
   const limit = Math.max(1, Math.min(8, Math.trunc(options?.limit ?? 4)));
+  const candidateLimit = Math.min(24, Math.max(limit * 4, 12));
   const terms = employeeKnowledgeTerms(query);
   if (!terms.length) return [];
   const canShare = await hasUserGrantsTable(db);
   const candidatesSql = canShare
     ? `candidates AS MATERIALIZED (
       SELECT n.id,n.title,n.version,n.updated_at,s.heading,s.excerpt,s.ordinal,
+        COALESCE(n.category,'') AS category, COALESCE(n.tags,'{}'::text[]) AS tags,
         lower(n.title) AS normalized_title,lower(s.heading) AS normalized_heading,
         lower(s.excerpt) AS normalized_excerpt, false AS confidential
       FROM public.assistant_knowledge_grants g
@@ -670,6 +793,7 @@ export async function searchEmployeeKnowledge(
       WHERE g.user_id=$1::bigint AND g.employee_id=$2::uuid
       UNION ALL
       SELECT n.id,n.title,n.version,n.updated_at,s.heading,s.excerpt,s.ordinal,
+        COALESCE(n.category,'') AS category, COALESCE(n.tags,'{}'::text[]) AS tags,
         lower(n.title) AS normalized_title,lower(s.heading) AS normalized_heading,
         lower(s.excerpt) AS normalized_excerpt, true AS confidential
       FROM public.assistant_knowledge_user_grants ug
@@ -680,6 +804,7 @@ export async function searchEmployeeKnowledge(
     )`
     : `candidates AS MATERIALIZED (
       SELECT n.id,n.title,n.version,n.updated_at,s.heading,s.excerpt,s.ordinal,
+        COALESCE(n.category,'') AS category, COALESCE(n.tags,'{}'::text[]) AS tags,
         lower(n.title) AS normalized_title,lower(s.heading) AS normalized_heading,
         lower(s.excerpt) AS normalized_excerpt, false AS confidential
       FROM public.assistant_knowledge_grants g
@@ -711,19 +836,30 @@ export async function searchEmployeeKnowledge(
       ) rank
       WHERE rank.title_hit=1 OR rank.heading_hit=1 OR rank.strongest>=3 OR rank.body_hits>=2
     )
-    SELECT id,title,version,heading,excerpt,confidential FROM scored
+    SELECT id,title,version,heading,excerpt,category,tags,confidential FROM scored
     WHERE section_no=1 OR (section_no=2 AND (heading_hit=1 OR strongest>=3 OR body_hits>=2))
     ORDER BY score DESC,updated_at DESC,id,ordinal LIMIT $4::int`,
-    userId, employeeId, terms, limit,
+    userId, employeeId, terms, candidateLimit,
   );
-  return found.map((r) => ({
-    noteId: r.id,
-    title: r.title,
-    version: r.version,
-    heading: r.heading,
-    excerpt: r.excerpt,
-    ...(r.confidential === true ? { confidential: true } : {}),
-  }));
+  return found
+    .filter((r) =>
+      isKnowledgeHitRelevant(query, {
+        title: r.title,
+        heading: r.heading,
+        excerpt: r.excerpt,
+        category: typeof r.category === "string" ? r.category : "",
+        tags: Array.isArray(r.tags) ? r.tags : [],
+      }),
+    )
+    .slice(0, limit)
+    .map((r) => ({
+      noteId: r.id,
+      title: r.title,
+      version: r.version,
+      heading: r.heading,
+      excerpt: r.excerpt,
+      ...(r.confidential === true ? { confidential: true } : {}),
+    }));
 }
 
 /** Revalidate only the returned note revisions before reusing retrieved material. */
@@ -780,11 +916,13 @@ export async function searchUserKnowledge(
   );
   if (hasNotes?.ok !== true) return [];
   const limit = Math.max(1, Math.min(8, Math.trunc(options?.limit ?? 5)));
-  const terms = teamKnowledgeTerms(query);
+  const candidateLimit = Math.min(24, Math.max(limit * 4, 12));
+  const terms = employeeKnowledgeTerms(query);
   const canShare = await hasUserGrantsTable(db);
   const candidatesSql = canShare
     ? `candidates AS MATERIALIZED (
       SELECT n.id,n.title,n.version,n.updated_at,s.heading,s.excerpt,s.ordinal,
+        COALESCE(n.category,'') AS category, COALESCE(n.tags,'{}'::text[]) AS tags,
         lower(n.title) AS normalized_title,lower(s.heading) AS normalized_heading,
         lower(s.excerpt) AS normalized_excerpt, false AS confidential
       FROM public.assistant_knowledge_notes n
@@ -792,6 +930,7 @@ export async function searchUserKnowledge(
       WHERE n.user_id=$1::bigint
       UNION ALL
       SELECT n.id,n.title,n.version,n.updated_at,s.heading,s.excerpt,s.ordinal,
+        COALESCE(n.category,'') AS category, COALESCE(n.tags,'{}'::text[]) AS tags,
         lower(n.title) AS normalized_title,lower(s.heading) AS normalized_heading,
         lower(s.excerpt) AS normalized_excerpt, true AS confidential
       FROM public.assistant_knowledge_user_grants ug
@@ -801,6 +940,7 @@ export async function searchUserKnowledge(
     )`
     : `candidates AS MATERIALIZED (
       SELECT n.id,n.title,n.version,n.updated_at,s.heading,s.excerpt,s.ordinal,
+        COALESCE(n.category,'') AS category, COALESCE(n.tags,'{}'::text[]) AS tags,
         lower(n.title) AS normalized_title,lower(s.heading) AS normalized_heading,
         lower(s.excerpt) AS normalized_excerpt, false AS confidential
       FROM public.assistant_knowledge_notes n
@@ -813,7 +953,7 @@ export async function searchUserKnowledge(
         `WITH terms AS (
           SELECT word,least(length(word),4) AS weight FROM unnest($2::text[]) word
         ), ${candidatesSql}
-        SELECT c.id,c.title,c.version,c.heading,c.excerpt,c.confidential FROM candidates c
+        SELECT c.id,c.title,c.version,c.heading,c.excerpt,c.category,c.tags,c.confidential FROM candidates c
         CROSS JOIN LATERAL (SELECT sum(weight * (
             CASE WHEN position(word in c.normalized_title)>0 THEN 5 ELSE 0 END +
             CASE WHEN position(word in c.normalized_heading)>0 THEN 4 ELSE 0 END +
@@ -822,15 +962,26 @@ export async function searchUserKnowledge(
         WHERE rank.score>0 ORDER BY rank.score DESC,c.updated_at DESC,c.id,c.ordinal LIMIT $3::int`,
         userId,
         terms,
-        limit,
+        candidateLimit,
       )
     : [];
-  return found.map((r) => ({
-    noteId: r.id,
-    title: r.title,
-    version: r.version,
-    heading: r.heading,
-    excerpt: r.excerpt,
-    ...(r.confidential === true ? { confidential: true } : {}),
-  }));
+  return found
+    .filter((r) =>
+      isKnowledgeHitRelevant(query, {
+        title: r.title,
+        heading: r.heading,
+        excerpt: r.excerpt,
+        category: typeof r.category === "string" ? r.category : "",
+        tags: Array.isArray(r.tags) ? r.tags : [],
+      }),
+    )
+    .slice(0, limit)
+    .map((r) => ({
+      noteId: r.id,
+      title: r.title,
+      version: r.version,
+      heading: r.heading,
+      excerpt: r.excerpt,
+      ...(r.confidential === true ? { confidential: true } : {}),
+    }));
 }
