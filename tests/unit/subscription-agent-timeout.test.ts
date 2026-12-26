@@ -88,10 +88,10 @@ describe("订阅岗位队列超时与精准诊断", () => {
     await fixture.db?.close();
   });
 
-  it("常量配置正确且领取后 deadline 延长至约 210 秒", async () => {
+  it("常量配置正确且领取后 deadline 延长至约 420 秒", async () => {
     expect(AGENT_QUEUE_WAIT_SECONDS).toBe(95);
-    expect(AGENT_EXECUTION_TIMEOUT_SECONDS).toBe(210);
-    expect(AGENT_TOTAL_WAIT_MS).toBeGreaterThanOrEqual(310_000);
+    expect(AGENT_EXECUTION_TIMEOUT_SECONDS).toBe(420);
+    expect(AGENT_TOTAL_WAIT_MS).toBeGreaterThanOrEqual(520_000);
 
     const owner = "77";
     const client = randomUUID();
@@ -111,7 +111,7 @@ describe("订阅岗位队列超时与精准诊断", () => {
         "assistant_employee",
         { messages: [{ role: "user", content: "拆解 52 周目标" }] },
         undefined,
-        210000,
+        420000,
         { agent: { name: "研究员", phase: "execute", title: "拆解全年周度业绩目标" } },
       ),
     );
@@ -138,8 +138,8 @@ describe("订阅岗位队列超时与精准诊断", () => {
         [taskId],
       )
     ).rows[0]!;
-    expect(Number(remaining.sec)).toBeGreaterThan(180);
-    expect(Number(remaining.sec)).toBeLessThanOrEqual(215);
+    expect(Number(remaining.sec)).toBeGreaterThan(390);
+    expect(Number(remaining.sec)).toBeLessThanOrEqual(425);
 
     await exchange(
       owner,
@@ -178,7 +178,7 @@ describe("订阅岗位队列超时与精准诊断", () => {
         "assistant_employee",
         { messages: [{ role: "user", content: "超长周度表" }] },
         undefined,
-        210000,
+        420000,
         { agent: { name: "研究员", phase: "execute" } },
       ),
     );
@@ -212,7 +212,7 @@ describe("订阅岗位队列超时与精准诊断", () => {
         "assistant_employee",
         { messages: [{ role: "user", content: "超长周度表-兼容" }] },
         undefined,
-        210000,
+        420000,
         { agent: { name: "研究员", phase: "execute" } },
       ),
     );
@@ -238,7 +238,7 @@ describe("订阅岗位队列超时与精准诊断", () => {
         "assistant_employee",
         { messages: [{ role: "user", content: "离线测试" }] },
         undefined,
-        210000,
+        420000,
         { agent: { name: "研究员", phase: "execute" } },
       ),
     );
@@ -261,7 +261,7 @@ describe("订阅岗位队列超时与精准诊断", () => {
         "assistant_employee",
         { messages: [{ role: "user", content: "切换窗口测试" }] },
         undefined,
-        210000,
+        420000,
         { agent: { name: "研究员", phase: "execute" } },
       ),
     );
@@ -286,20 +286,20 @@ describe("订阅岗位队列超时与精准诊断", () => {
     expect((await pending).outcome).toBe("offline");
   });
 
-  it("岗位任务支持 >48000 且 <=72000 字符，普通对话保持 48000 上限", async () => {
-    const longAgentContent = "数".repeat(52000);
+  it("岗位任务支持 >72000 且 <=96000 字符，普通对话保持 48000 上限", async () => {
+    const longAgentContent = "数".repeat(80000);
     const agentTask = await prepareSubscriptionTask(
       "assistant_employee",
       { messages: [{ role: "user", content: longAgentContent }] },
       { agent: { name: "研究员", phase: "execute" } },
     );
     expect(agentTask).toBeTruthy();
-    expect(agentTask!.material.length).toBeGreaterThan(48000);
-    expect(agentTask!.material.length).toBeLessThanOrEqual(72000);
+    expect(agentTask!.material.length).toBeGreaterThan(72000);
+    expect(agentTask!.material.length).toBeLessThanOrEqual(96000);
 
     const tooLongAgentTask = await prepareSubscriptionTask(
       "assistant_employee",
-      { messages: [{ role: "user", content: "超".repeat(72500) }] },
+      { messages: [{ role: "user", content: "超".repeat(96500) }] },
       { agent: { name: "研究员", phase: "execute" } },
     );
     expect(tooLongAgentTask).toBeUndefined();
@@ -353,7 +353,7 @@ describe("订阅岗位队列超时与精准诊断", () => {
         input: {
           attempt: { outcome: "timeout", answerLength: 0 },
         },
-        expectText: "超过 210 秒",
+        expectText: "超过 420 秒",
       },
       {
         input: {

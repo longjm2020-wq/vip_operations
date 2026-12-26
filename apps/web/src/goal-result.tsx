@@ -1,9 +1,20 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { DownloadOutlined, FileExcelOutlined } from "@ant-design/icons";
+import {
+  CodeOutlined,
+  DownloadOutlined,
+  ExpandOutlined,
+  FileExcelOutlined,
+} from "@ant-design/icons";
 import type { AgentFile } from "../../../packages/contracts/src/assistant-agent";
 import type { TeamArtifact } from "../../../packages/contracts/src/assistant-team";
 import { agentContentUrl } from "./assistant-agent-panel";
+import {
+  analyzeAgentArtifact,
+  buildAgentArtifactFrame,
+  buildStandaloneSafeHtml,
+  maxAgentArtifactPreviewBytes,
+} from "./assistant-artifact-document";
 import { useUser } from "./shared";
 import { chartNumber, type GoalSheet } from "./goal-chart";
 
@@ -181,9 +192,96 @@ function Workbook({ file }: { file: AgentFile }) {
   );
 }
 
+async function readHtmlArtifact(file: AgentFile, signal: AbortSignal) {
+  if (file.size <= 0 || file.size > maxAgentArtifactPreviewBytes) {
+    throw Error("文件超过在线预览大小限制，请直接下载查看");
+  }
+  const res = await fetch(agentContentUrl(file.id), {
+    credentials: "include",
+    signal,
+  });
+  if (!res.ok) throw Error("HTML 文件暂时无法读取");
+  const rawText = await res.text();
+  if (!rawText.trim()) throw Error("HTML 文件内容为空");
+  const artifact = analyzeAgentArtifact(file.name, rawText);
+  return {
+    artifact,
+    frame: buildAgentArtifactFrame(artifact),
+  };
+}
+
+function HtmlDeliveryPreview({ file }: { file: AgentFile }) {
+  const user = useUser();
+  const preview = useQuery({
+    queryKey: ["goal-html-preview", user.id, file.id],
+    queryFn: ({ signal }) => readHtmlArtifact(file, signal),
+    staleTime: 300000,
+    gcTime: 60000,
+  });
+  const openFullScreen = () => {
+    if (!preview.data) return;
+    const safeHtml = buildStandaloneSafeHtml(preview.data.artifact.code);
+    const blob = new Blob([safeHtml], { type: "text/html;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const win = window.open(url, "_blank", "noopener,noreferrer");
+    if (!win) {
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = file.name;
+      a.click();
+    }
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  };
+  if (preview.isLoading) {
+    return <p className="gw-html-status">正在加载 HTML 可视化预览…</p>;
+  }
+  if (!preview.data?.frame) {
+    return (
+      <p className="gw-html-status">
+        HTML 在线预览加载失败，请下载原文件打开。
+        <button className="gw-link" onClick={() => void preview.refetch()}>
+          重试
+        </button>
+      </p>
+    );
+  }
+  return (
+    <div className="gw-html-preview">
+      <div className="gw-html-preview-bar">
+        <span className="gw-html-preview-name" title={file.name}>
+          <CodeOutlined /> {file.name}
+        </span>
+        <button
+          type="button"
+          className="gw-html-fullscreen-btn"
+          onClick={openFullScreen}
+        >
+          <ExpandOutlined /> 新窗口全屏
+        </button>
+      </div>
+      <iframe
+        className="gw-html-frame"
+        title={file.name}
+        sandbox="allow-scripts"
+        referrerPolicy="no-referrer"
+        srcDoc={preview.data.frame.html}
+      />
+    </div>
+  );
+}
+
 export function GoalResult({ artifact }: { artifact: TeamArtifact }) {
   const [selected, setSelected] = useState("");
+  const [selectedHtml, setSelectedHtml] = useState("");
   const files = artifact.files;
+  const htmlFiles = files.filter(
+    (f) =>
+      (/\.html?$/i.test(f.name) || /^text\/html\b/i.test(f.mime)) &&
+      f.size > 0 &&
+      f.size <= maxAgentArtifactPreviewBytes,
+  );
+  const htmlFile =
+    htmlFiles.find((f) => f.id === selectedHtml) ?? htmlFiles[0];
   const books = files.filter(
     (f) =>
       f.source === "generated" &&
@@ -198,7 +296,20 @@ export function GoalResult({ artifact }: { artifact: TeamArtifact }) {
   return (
     <>
       <h3>{artifact.title}</h3>
-      {books.length > 1 && (
+      {htmlFiles.length > 1 && (
+        <select
+          aria-label="HTML 预览文件"
+          value={htmlFile.id}
+          onChange={(e) => setSelectedHtml(e.target.value)}
+        >
+          {htmlFiles.map((f) => (
+            <option key={f.id} value={f.id}>
+              {f.name}
+            </option>
+          ))}
+        </select>
+      )}
+      {!htmlFile && books.length > 1 && (
         <select
           aria-label="图表文件"
           value={book.id}
@@ -211,7 +322,9 @@ export function GoalResult({ artifact }: { artifact: TeamArtifact }) {
           ))}
         </select>
       )}
-      {book ? (
+      {htmlFile ? (
+        <HtmlDeliveryPreview file={htmlFile} key={htmlFile.id} />
+      ) : book ? (
         <Workbook file={book} key={book.id} />
       ) : media?.mime.startsWith("image/") ? (
         <img alt={media.name} src={agentContentUrl(media.id)} />
@@ -232,12 +345,18 @@ export function GoalResult({ artifact }: { artifact: TeamArtifact }) {
           href={agentContentUrl(f.id)}
           download={f.name}
         >
-          {books.includes(f) ? <FileExcelOutlined /> : <DownloadOutlined />}{" "}
+          {htmlFiles.includes(f) ? (
+            <CodeOutlined />
+          ) : books.includes(f) ? (
+            <FileExcelOutlined />
+          ) : (
+            <DownloadOutlined />
+          )}{" "}
           <span>{f.name}</span>
         </a>
       ))}
       {artifact.content &&
-        (book || media ? (
+        (htmlFile || book || media ? (
           <details>
             <summary>交付说明</summary>
             <p>{artifact.content}</p>

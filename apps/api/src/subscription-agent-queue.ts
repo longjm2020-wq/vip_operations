@@ -16,7 +16,7 @@ const maxQueue = 24;
 /** 入队等待桌面端领取的最大排队窗口（秒） */
 export const AGENT_QUEUE_WAIT_SECONDS = 95;
 /** 桌面端领取后单次复杂岗位执行的窗口（秒） */
-export const AGENT_EXECUTION_TIMEOUT_SECONDS = 210;
+export const AGENT_EXECUTION_TIMEOUT_SECONDS = 420;
 /** 队列总轮询等待上限（毫秒），覆盖排队与执行窗口并留出缓冲 */
 export const AGENT_TOTAL_WAIT_MS =
   (AGENT_QUEUE_WAIT_SECONDS + AGENT_EXECUTION_TIMEOUT_SECONDS + 10) * 1000;

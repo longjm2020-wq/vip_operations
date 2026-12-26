@@ -51,6 +51,7 @@ vi.mock("../../apps/api/src/ai-quota-router.js", async (original) => ({
 }));
 import {
   controlGoal,
+  goalInstruction,
   createGoal,
   goalDeliveries,
   operatingNotices,
@@ -471,5 +472,24 @@ describe("工作台目标", () => {
     await controlGoal(owner, g1.id, { action: "purge", version: 5 });
     expect(await listGoals(owner)).toHaveLength(0);
     expect(await listGoals(owner, { trashed: true })).toHaveLength(0);
+  });
+
+  it("goalInstruction 默认要求交付文件优先使用独立单文件 HTML", () => {
+    const prompt = goalInstruction(
+      {
+        id: randomUUID(),
+        goal: "输出全年周度实施计划与看板",
+        criteria: "",
+        mode: "once",
+        rounds: 1,
+        budget: 10,
+        review: false,
+        attachmentIds: [],
+      },
+      1,
+    );
+    expect(prompt).toContain("HTML");
+    expect(prompt).toContain('format="html"');
+    expect(prompt).toContain("明确指定");
   });
 });

@@ -370,7 +370,7 @@ function buildSubscriptionPayload(
           tools,
         },
   );
-  const maxPayloadChars = agent ? 72000 : 48000;
+  const maxPayloadChars = agent ? 96000 : 48000;
   if (data.length > maxPayloadChars) return;
   const effort = body.reasoning_effort ?? body.reasoning?.effort;
   const tier = inferSubscriptionTaskTier(feature, body, options?.tier);
