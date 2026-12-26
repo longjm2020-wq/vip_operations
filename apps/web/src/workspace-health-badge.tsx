@@ -14,6 +14,7 @@ import type {
   WorkspaceHealthStatus,
 } from "../../../packages/contracts/src/personal-assistant";
 import { api } from "./api";
+import { probeSkydiveCompanion } from "./skydive-companion-client";
 import { SUBSCRIPTION_ONLINE_EVENT } from "./subscription-stream";
 
 const STATUS_META: Record<
@@ -51,6 +52,14 @@ export function WorkspaceHealthBadge() {
     refetchInterval: 3 * 60 * 1000,
     staleTime: 60 * 1000,
     retry: 1,
+  });
+  // 可选探测本机 Skydive 实况伴侣；仅在弹窗内温和展示，绝不影响顶栏总灯状态。
+  const companion = useQuery({
+    queryKey: ["skydive-companion-health"],
+    queryFn: () => probeSkydiveCompanion(1200),
+    refetchInterval: 3 * 60 * 1000,
+    staleTime: 60 * 1000,
+    retry: false,
   });
 
   useEffect(() => {
@@ -130,8 +139,11 @@ export function WorkspaceHealthBadge() {
         <Button
           size="small"
           type="text"
-          icon={<ReloadOutlined spin={health.isFetching} />}
-          onClick={() => void health.refetch()}
+          icon={<ReloadOutlined spin={health.isFetching || companion.isFetching} />}
+          onClick={() => {
+            void health.refetch();
+            void companion.refetch();
+          }}
           style={{ color: "#93c5fd" }}
         >
           重新体检
@@ -218,6 +230,70 @@ export function WorkspaceHealthBadge() {
             </div>
           );
         })}
+        <div
+          style={{
+            padding: "8px 10px",
+            borderRadius: 10,
+            background: "rgba(30, 41, 59, 0.92)",
+            border: "1px solid rgba(148, 163, 184, 0.16)",
+            display: "flex",
+            flexDirection: "column",
+            gap: 4,
+          }}
+        >
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 6,
+            }}
+          >
+            <span
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 6,
+                fontSize: 12,
+                fontWeight: 600,
+                color: "#e2e8f0",
+              }}
+            >
+              {companion.data ? (
+                <CheckCircleFilled style={{ color: "#22c55e" }} />
+              ) : (
+                <ExclamationCircleFilled style={{ color: "#64748b" }} />
+              )}
+              本机 Skydive 实况伴侣（可选）
+            </span>
+            <Tag
+              color={companion.data ? "success" : "default"}
+              style={{ margin: 0, fontSize: 11, lineHeight: "16px" }}
+            >
+              {companion.data ? "已就绪" : "未启动"}
+            </Tag>
+          </div>
+          <div style={{ fontSize: 11.5, color: "#cbd5e1", lineHeight: 1.45 }}>
+            {companion.data
+              ? `本机 v${companion.data.version} 已连通（127.0.0.1:17890），支持悬浮条语音/看屏与后台采集`
+              : "未检测到本机 Skydive 伴侣（可选，不影响工作台其他功能）"}
+          </div>
+          {companion.data && (
+            <div style={{ display: "flex", justifyContent: "flex-end" }}>
+              <Button
+                size="small"
+                type="link"
+                style={{ padding: 0, height: 20, fontSize: 11.5 }}
+                onClick={() => {
+                  setOpen(false);
+                  navigate("/my-workspace?assistant=desktop");
+                }}
+              >
+                去使用 <RightOutlined style={{ fontSize: 10 }} />
+              </Button>
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

@@ -29,6 +29,7 @@ import {
 } from "../../../packages/contracts/src/assistant-desktop";
 import { AssistantDesktopTaskCard } from "./assistant-desktop-task-card";
 import { AssistantDesktopLiveStream } from "./assistant-desktop-live-stream";
+import { SkydiveCompanionCard } from "./skydive-companion-card";
 
 /**
  * 组装单台设备的 Python 环境简短提示与完整悬停详情。
@@ -502,6 +503,7 @@ export function AssistantDesktopPanel({
             )}
             onTaskChanged={() => refresh()}
           />
+          <SkydiveCompanionCard />
         </section>
       )}
 
