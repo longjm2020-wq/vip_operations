@@ -1066,24 +1066,23 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
 .assistant-panel-badge {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   height: 22px;
-  padding: 0 9px;
-  border-radius: 999px;
+  padding: 0 8px;
+  border-radius: 6px;
   font-size: 11px;
   font-weight: 500;
-  letter-spacing: 0.02em;
-  color: color-mix(in srgb, var(--app-accent) 88%, #ffffff);
-  background: color-mix(in srgb, var(--app-accent) 13%, transparent);
-  border: 1px solid color-mix(in srgb, var(--app-accent) 26%, transparent);
+  letter-spacing: 0;
+  color: var(--app-secondary);
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid var(--app-glass-border);
 }
 .assistant-panel-badge::before {
   content: "";
   width: 5px;
   height: 5px;
   border-radius: 50%;
-  background: currentColor;
-  box-shadow: 0 0 8px currentColor;
+  background: var(--app-accent);
 }
 
 .assistant-screen .sidebar-assistant-compact {
@@ -1297,29 +1296,28 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   color: var(--app-text);
 }
 
-/* 跨页对话悬浮抽屉：与「我的工作台」同源的通透深空/瓷白玻璃层次与悬浮输入舱 */
+/* 跨页对话悬浮抽屉：遵循 unslop 与 CJK 排版准则，对齐全站暗夜中性表面与 4px 栅格 */
 .assistant-screen .ant-drawer-mask {
-  background: rgba(6, 10, 20, 0.56);
-  backdrop-filter: blur(18px) saturate(125%);
-  -webkit-backdrop-filter: blur(18px) saturate(125%);
+  background: rgba(6, 8, 14, 0.62);
+  backdrop-filter: blur(14px) saturate(118%);
+  -webkit-backdrop-filter: blur(14px) saturate(118%);
 }
 
 .assistant-screen .ant-drawer-content-wrapper {
-  width: min(1040px, calc(100vw - 48px)) !important;
-  right: max(24px, calc((100vw - 1040px) / 2));
-  top: 44px;
+  width: min(960px, calc(100vw - 48px)) !important;
+  right: max(24px, calc((100vw - 960px) / 2));
+  top: 40px;
   bottom: 24px;
   height: auto;
   overflow: hidden;
-  border: 1px solid rgba(154, 184, 248, 0.16);
-  border-radius: 22px;
-  background: rgba(14, 21, 36, 0.72);
-  backdrop-filter: blur(28px) saturate(148%);
-  -webkit-backdrop-filter: blur(28px) saturate(148%);
+  border: 1px solid var(--app-glass-border-strong);
+  border-radius: 20px;
+  background: color-mix(in srgb, var(--app-surface) 90%, var(--app-bg) 10%);
+  backdrop-filter: var(--app-glass-frame-blur);
+  -webkit-backdrop-filter: var(--app-glass-frame-blur);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.11),
-    0 28px 80px rgba(0, 0, 0, 0.54),
-    0 0 0 1px rgba(0, 0, 0, 0.28);
+    inset 0 1px 0 var(--app-glass-highlight),
+    0 24px 64px rgba(0, 0, 0, 0.56);
 }
 
 .assistant-screen
@@ -1375,22 +1373,19 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
 .assistant-screen .ant-drawer-header {
   width: 100%;
   max-width: none;
+  min-height: 56px;
   margin-inline: auto;
-  padding: 12px 26px;
+  padding: 12px 24px;
   border: 0;
-  border-bottom: 1px solid rgba(154, 184, 248, 0.1);
-  background: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.035) 0%,
-    rgba(255, 255, 255, 0.01) 100%
-  );
+  border-bottom: 1px solid var(--app-shell-border);
+  background: rgba(255, 255, 255, 0.015);
 }
 
 .assistant-screen .assistant-panel-more,
 .assistant-screen .ant-drawer-close {
   width: 32px;
   height: 32px;
-  border-radius: 10px;
+  border-radius: 8px;
   color: var(--app-secondary);
   font-size: 15px;
   transition:
@@ -1400,21 +1395,21 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
 .assistant-screen .assistant-panel-more:hover,
 .assistant-screen .ant-drawer-close:hover {
   color: var(--app-text);
-  background: color-mix(in srgb, var(--app-secondary) 12%, transparent);
+  background: rgba(255, 255, 255, 0.06);
 }
 .assistant-screen .ant-drawer-close {
   margin-inline: 4px 0;
 }
 .assistant-screen .ant-drawer-body {
   background: transparent;
-  padding: 24px 28px 28px;
+  padding: 20px 24px 24px;
   scrollbar-gutter: stable;
-  scrollbar-width: auto;
-  scrollbar-color: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(152, 164, 184, 0.22) transparent;
 }
 .assistant-screen .ant-drawer-body::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
+  width: 6px;
+  height: 6px;
 }
 .assistant-screen .ant-drawer-body::-webkit-scrollbar-track,
 .assistant-screen .ant-drawer-body::-webkit-scrollbar-corner {
@@ -1426,73 +1421,87 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   height: 0;
 }
 .assistant-screen .ant-drawer-body::-webkit-scrollbar-thumb {
-  background: color-mix(in srgb, var(--app-secondary) 22%, transparent);
+  background: rgba(152, 164, 184, 0.16);
   border-radius: 999px;
 }
 .assistant-screen .ant-drawer-body:hover::-webkit-scrollbar-thumb,
 .assistant-screen .ant-drawer-body:focus-within::-webkit-scrollbar-thumb {
-  background: color-mix(in srgb, var(--app-secondary) 46%, transparent);
-}
-@supports not selector(::-webkit-scrollbar) {
-  .assistant-screen .ant-drawer-body {
-    scrollbar-width: thin;
-    scrollbar-color: color-mix(in srgb, var(--app-secondary) 30%, transparent)
-      transparent;
-  }
+  background: rgba(152, 164, 184, 0.34);
 }
 .assistant-screen .ant-drawer-footer {
   position: relative;
-  padding: 12px 28px 20px;
-  border-top: 0;
-  background: linear-gradient(
-    to top,
-    rgba(11, 16, 28, 0.94) 0%,
-    rgba(11, 16, 28, 0.7) 68%,
-    transparent 100%
-  );
+  padding: 12px 24px 20px;
+  border-top: 1px solid var(--app-shell-border);
+  background: color-mix(in srgb, var(--app-bg) 52%, transparent);
 }
 
 .assistant-screen .assistant-compose,
 .assistant-screen .assistant-privacy,
 .assistant-screen .assistant-chat-body > div,
 .assistant-screen .assistant-secondary-body > div {
-  max-width: 820px;
+  max-width: 780px;
   margin-inline: auto;
 }
 .assistant-screen .assistant-messages {
-  gap: 22px;
+  gap: 20px;
+}
+.assistant-screen .assistant-message .ant-bubble-header {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--app-subtle);
+  margin-bottom: 4px;
+  letter-spacing: 0;
 }
 .assistant-screen .assistant-message-text {
   font-size: 14px;
-  line-height: 1.82;
+  line-height: 1.72;
+  letter-spacing: 0;
+  line-break: strict;
 }
 .assistant-screen .assistant-message-user .ant-bubble-content {
-  background: linear-gradient(
-    135deg,
-    rgba(58, 118, 240, 0.26) 0%,
-    rgba(42, 86, 198, 0.2) 100%
-  );
-  border: 1px solid rgba(114, 162, 255, 0.34);
-  border-radius: 18px 18px 6px 18px;
+  background: color-mix(in srgb, var(--app-accent) 16%, var(--app-elevated));
+  border: 1px solid color-mix(in srgb, var(--app-accent) 30%, var(--app-border));
+  border-radius: 16px 16px 4px 16px;
   padding: 10px 16px;
   color: var(--app-text);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.14),
-    0 6px 20px rgba(14, 34, 88, 0.24);
+  box-shadow: none;
 }
 
 .assistant-screen .assistant-message-assistant .ant-bubble-content {
   background: transparent;
   border: 0;
-  border-radius: 14px;
-  padding: 4px 2px;
+  border-radius: 12px;
+  padding: 4px 0;
   color: var(--app-text);
 }
 .assistant-screen .assistant-evidence {
-  border-radius: 11px;
-  border: 1px solid rgba(154, 184, 248, 0.12);
-  background: rgba(255, 255, 255, 0.032);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.045);
+  border-radius: 8px;
+  padding: 6px 12px;
+  border: 1px solid var(--app-shell-border);
+  background: rgba(255, 255, 255, 0.025);
+  box-shadow: none;
+  font-variant-numeric: tabular-nums;
+}
+.assistant-screen .assistant-desktop-task {
+  margin-top: 8px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--app-border);
+  background: color-mix(in srgb, var(--app-elevated) 55%, var(--app-surface));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  font-variant-numeric: tabular-nums;
+}
+.assistant-screen .assistant-speech-btn.ant-btn {
+  opacity: 0.72;
+  border-radius: 8px;
+  transition:
+    opacity 150ms var(--app-ease),
+    background-color 150ms var(--app-ease),
+    border-color 150ms var(--app-ease),
+    color 150ms var(--app-ease);
+}
+.assistant-screen .assistant-speech-btn.ant-btn:not(:disabled):hover {
+  opacity: 1;
 }
 
 .assistant-screen .assistant-action,
@@ -1529,23 +1538,25 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   transform: translateY(-1px);
 }
 .assistant-screen .assistant-compose .ant-sender {
-  background: var(--app-glass-elevated);
-  border: 1px solid var(--app-glass-border-strong);
-  border-radius: 18px;
+  background: color-mix(in srgb, var(--app-surface) 92%, var(--app-elevated) 8%);
+  border: 1px solid var(--app-border-strong);
+  border-radius: 16px;
   backdrop-filter: var(--app-glass-blur-heavy);
   -webkit-backdrop-filter: var(--app-glass-blur-heavy);
   box-shadow:
-    inset 0 1px 0 var(--app-glass-highlight),
-    var(--app-overlay-shadow);
-  transition: border-color 160ms var(--app-ease), box-shadow 160ms var(--app-ease), background-color 160ms var(--app-ease);
+    inset 0 1px 0 rgba(255, 255, 255, 0.05),
+    0 8px 24px rgba(0, 0, 0, 0.24);
+  transition:
+    border-color 160ms var(--app-ease),
+    box-shadow 160ms var(--app-ease),
+    background-color 160ms var(--app-ease);
 }
 .assistant-screen .assistant-compose .ant-sender:focus-within {
-  background: rgba(20, 30, 50, 0.48);
-  border-color: color-mix(in srgb, var(--app-accent) 56%, var(--app-glass-border-strong));
+  background: color-mix(in srgb, var(--app-elevated) 72%, var(--app-surface));
+  border-color: color-mix(in srgb, var(--app-accent) 62%, var(--app-border-strong));
   box-shadow:
-    inset 0 1px 0 var(--app-glass-highlight),
-    0 0 0 2px color-mix(in srgb, var(--app-accent) 18%, transparent),
-    var(--app-overlay-shadow);
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 0 0 2px color-mix(in srgb, var(--app-accent) 16%, transparent);
 }
 
 .assistant-screen .assistant-compose-pill {
