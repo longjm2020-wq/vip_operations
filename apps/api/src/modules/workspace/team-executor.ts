@@ -1470,8 +1470,11 @@ function recruitedSnapshotToTeamMember(
     instructions: e.profile.instructions,
     skill: e.profile.skill,
     enabled: true,
-    modelMode: e.profile.workModel.mode === "auto" ? "auto" : "fixed",
-    modelId: e.profile.workModel.modelIds[0],
+    modelMode: e.profile.workModel.mode === "fixed" ? "fixed" : "auto",
+    modelId:
+      e.profile.workModel.mode === "fixed"
+        ? e.profile.workModel.modelIds[0]
+        : undefined,
     imageModelId: e.profile.imageModel.modelIds[0],
     videoModelId: e.profile.videoModel.modelIds[0],
   };
@@ -3272,8 +3275,11 @@ export async function runTeamExecution(
       routineGoal,
       policy: employee?.workModel,
       taskModel: input.model,
-      profileModel:
-        request.member.modelMode === "fixed"
+      profileModel: employee?.workModel
+        ? employee.workModel.mode === "fixed"
+          ? employee.workModel.modelIds[0]
+          : undefined
+        : request.member.modelMode === "fixed"
           ? request.member.modelId
           : undefined,
       difficulty: request.difficulty,
@@ -3835,7 +3841,9 @@ export async function runTeamExecution(
         useSubscriptionModel,
         hasConfidentialNotes,
         hasPdf: Boolean(modelOptions.pdf),
-        hasProfileModel: Boolean(modelOptions.profileModel),
+        hasProfileModel: useSubscriptionModel
+          ? false
+          : Boolean(modelOptions.profileModel),
       });
       if (!reserveGoalBudget && countCall) await reserveCall();
       const settleGoal = reserveGoalBudget
@@ -3858,7 +3866,7 @@ export async function runTeamExecution(
         ? ("confidential" as const)
         : modelOptions.pdf
           ? ("pdf" as const)
-          : modelOptions.profileModel
+          : !useSubscriptionModel && modelOptions.profileModel
             ? ("profile_model" as const)
             : undefined;
       let subAttempt: SubscriptionAttemptResult | undefined;

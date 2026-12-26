@@ -65,7 +65,10 @@ vi.mock("../../apps/api/src/modules/workspace/smart-models.js", () => ({
 }));
 
 import { resolveTeamModel } from "../../apps/api/src/modules/workspace/team-models.js";
-import { resolveTeamSubscriptionTier } from "../../apps/api/src/modules/workspace/team-executor.js";
+import {
+  resolveTeamSubscriptionTier,
+  shouldReserveGoalModelBudget,
+} from "../../apps/api/src/modules/workspace/team-executor.js";
 
 describe("团队质量优先智能路由 (team-quality-routing)", () => {
   beforeEach(() => {
@@ -236,5 +239,26 @@ describe("团队质量优先智能路由 (team-quality-routing)", () => {
       structured: true,
     });
     expect(selected.id).toBe("openrouter:anthropic/claude-opus-4.6");
+  });
+
+  it("shouldReserveGoalModelBudget 在走个人订阅主通道且无 profileModel 阻塞时返回 false", () => {
+    expect(
+      shouldReserveGoalModelBudget({
+        isGoal: true,
+        useSubscriptionModel: true,
+        hasConfidentialNotes: false,
+        hasPdf: false,
+        hasProfileModel: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldReserveGoalModelBudget({
+        isGoal: true,
+        useSubscriptionModel: false,
+        hasConfidentialNotes: false,
+        hasPdf: false,
+        hasProfileModel: false,
+      }),
+    ).toBe(true);
   });
 });

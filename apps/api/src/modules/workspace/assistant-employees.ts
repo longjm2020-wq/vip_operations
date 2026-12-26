@@ -575,8 +575,11 @@ export function employeeTeamSettings(
     instructions: e.profile.instructions,
     skill: e.profile.skill,
     enabled: true,
-    modelMode: e.profile.workModel.mode === "auto" ? "auto" : "fixed",
-    modelId: e.profile.workModel.modelIds[0],
+    modelMode: e.profile.workModel.mode === "fixed" ? "fixed" : "auto",
+    modelId:
+      e.profile.workModel.mode === "fixed"
+        ? e.profile.workModel.modelIds[0]
+        : undefined,
     imageModelId: e.profile.imageModel.modelIds[0],
     videoModelId: e.profile.videoModel.modelIds[0],
   });
@@ -1574,8 +1577,11 @@ export async function continueEmployeeTask(
             if (!latest) return m;
             return {
               ...m,
-              modelMode: latest.workModel.mode === "auto" ? "auto" : "fixed",
-              modelId: latest.workModel.modelIds[0],
+              modelMode: latest.workModel.mode === "fixed" ? "fixed" : "auto",
+              modelId:
+                latest.workModel.mode === "fixed"
+                  ? latest.workModel.modelIds[0]
+                  : undefined,
             };
           });
           nextInput = {
