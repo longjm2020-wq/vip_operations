@@ -553,7 +553,7 @@ export function goalInstruction(
     due
       ? "加急，期望交付时间为北京时间 " + due + "。优先关键任务，保留质量检查。"
       : "",
-    "交付文件优先使用独立单文件 HTML（调用 create_document 时优先设 format=\"html\"，采用零外链简洁直观的可视化排版、指标卡、表格或进度看板，便于在线直接预览与下载）；仅当用户明确指定 Excel/Word/PPT/CSV/Markdown 等特定格式时才按指定格式交付。",
+    "交付文件优先使用独立单文件 HTML（调用 create_document 时优先设 format=\"html\"，采用零外链简洁直观的可视化排版、指标卡、表格或进度看板，便于在线直接预览与下载）；数据表、排期表与结构化报告优先用 sections（heading/text/rows）交由系统自动渲染为带搜索筛选与吸顶表头的精美交互 HTML，仅定制可视化看板才手写精炼 htmlContent，且单文件交付时同步填写 deliverySummary 一步完结；仅当用户明确指定 Excel/Word/PPT/CSV/Markdown 等特定格式时才按指定格式交付。",
     "请按可独立验收的成果拆分子任务，明确负责人和依赖。无依赖的工作并行执行，简单任务避免重复分工。缺少必要资料时请指出，禁止擅自对外发布。",
   ]
     .filter(Boolean)

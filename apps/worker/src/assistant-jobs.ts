@@ -191,7 +191,7 @@ export function startAssistantJobs() {
         filling = undefined;
       });
   };
-  const timer = setInterval(tick, 3000);
+  const timer = setInterval(tick, 1000);
   tick();
   return async () => {
     clearInterval(timer);

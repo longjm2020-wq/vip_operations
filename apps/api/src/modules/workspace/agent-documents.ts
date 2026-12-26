@@ -54,6 +54,15 @@ export async function createAgentDocument(
         mime: "text/html",
       };
     }
+    const tocItems = data.sections
+      .map((sec, idx) =>
+        sec.heading
+          ? `<a href="#sec-${idx + 1}">${String(idx + 1).padStart(2, "0")} ${escapeHtml(sec.heading)}</a>`
+          : "",
+      )
+      .filter(Boolean)
+      .join("");
+    const hasTable = data.sections.some((sec) => sec.rows.length > 0);
     const sectionHtml = data.sections
       .map((sec, idx) => {
         const heading = sec.heading
@@ -67,7 +76,7 @@ export async function createAgentDocument(
               .join("")
           : "";
         const table = sec.rows.length
-          ? `<div class="table-wrap"><table><thead><tr>${sec.rows[0]
+          ? `<div class="table-wrap"><table class="filterable-table"><thead><tr>${sec.rows[0]
               .map((c) => `<th>${escapeHtml(String(c ?? ""))}</th>`)
               .join("")}</tr></thead><tbody>${sec.rows
               .slice(1)
@@ -79,7 +88,7 @@ export async function createAgentDocument(
               )
               .join("")}</tbody></table></div>`
           : "";
-        return `<section class="card">${heading}${paragraphs}${table}</section>`;
+        return `<section id="sec-${idx + 1}" class="card">${heading}${paragraphs}${table}</section>`;
       })
       .join("");
     const rendered = `<!DOCTYPE html>
@@ -89,26 +98,69 @@ export async function createAgentDocument(
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>${escapeHtml(data.title)}</title>
 <style>
-  :root { color-scheme: dark light; }
-  body { margin: 0; font-family: "Inter", "PingFang SC", "Microsoft YaHei", sans-serif; background: #0f1117; color: #eef2ff; line-height: 1.7; padding: 28px 24px 48px; }
-  .wrap { max-width: 920px; margin: 0 auto; display: grid; gap: 18px; }
-  header { padding: 20px 24px; border-radius: 14px; background: #171a23; border: 1px solid rgba(255,255,255,0.1); }
-  header h1 { margin: 0; font-size: 22px; font-weight: 700; color: #f8fafc; }
-  .card { padding: 20px 24px; border-radius: 12px; background: #171a23; border: 1px solid rgba(255,255,255,0.08); }
-  .card h2 { margin: 0 0 12px; font-size: 16px; display: flex; align-items: center; gap: 8px; color: #c7d2fe; }
-  .badge { font-size: 11px; padding: 2px 7px; border-radius: 999px; background: rgba(99,102,241,0.22); color: #a5b4fc; }
-  p { margin: 8px 0; color: #d5dceb; }
-  .table-wrap { overflow-x: auto; margin-top: 12px; }
+  :root {
+    color-scheme: dark;
+    --bg: #0b0d14;
+    --surface: #121622;
+    --raised: #1a2030;
+    --border: rgba(255, 255, 255, 0.08);
+    --text: #eef1f7;
+    --muted: #9aa6bc;
+    --accent: #4e8df5;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "Inter", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif; background: var(--bg); color: var(--text); line-height: 1.6; padding: 24px 20px 56px; font-variant-numeric: tabular-nums; }
+  .wrap { max-width: 1200px; margin: 0 auto; display: grid; gap: 16px; }
+  header { padding: 20px 24px; border-radius: 14px; background: var(--surface); border: 1px solid var(--border); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+  header h1 { margin: 0; font-size: 20px; font-weight: 600; color: var(--text); letter-spacing: -0.01em; }
+  .search-wrap { display: flex; align-items: center; gap: 8px; }
+  .search-input { height: 34px; width: 240px; max-width: 100%; padding: 0 12px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.14); background: var(--raised); color: var(--text); font-size: 13px; outline: none; }
+  .search-input:focus { border-color: var(--accent); }
+  .search-count { font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .toc { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 16px; border-radius: 12px; background: var(--surface); border: 1px solid var(--border); }
+  .toc a { font-size: 12px; color: var(--muted); text-decoration: none; padding: 4px 10px; border-radius: 6px; background: rgba(255,255,255,0.03); border: 1px solid var(--border); }
+  .toc a:hover { color: var(--text); border-color: var(--accent); }
+  .card { padding: 20px 24px; border-radius: 12px; background: var(--surface); border: 1px solid var(--border); scroll-margin-top: 16px; }
+  .card h2 { margin: 0 0 12px; font-size: 16px; font-weight: 600; display: flex; align-items: center; gap: 8px; color: var(--text); }
+  .badge { font-size: 11px; font-weight: 500; padding: 2px 7px; border-radius: 6px; background: rgba(78,141,245,0.18); color: #8ab6fb; }
+  p { margin: 8px 0; color: var(--muted); font-size: 14px; }
+  .table-wrap { overflow: auto; max-height: 70vh; margin-top: 12px; border: 1px solid var(--border); border-radius: 8px; }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  th, td { padding: 8px 10px; border: 1px solid rgba(255,255,255,0.1); text-align: left; }
-  th { background: rgba(99,102,241,0.14); color: #e2e8f0; font-weight: 600; }
+  th, td { padding: 9px 12px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+  th { position: sticky; top: 0; z-index: 1; background: var(--raised); color: var(--text); font-weight: 600; white-space: nowrap; }
+  tbody tr:hover { background: rgba(78,141,245,0.08); }
+  tbody tr:last-child td { border-bottom: 0; }
+  tr.is-hidden { display: none; }
 </style>
 </head>
 <body>
   <div class="wrap">
-    <header><h1>${escapeHtml(data.title)}</h1></header>
+    <header>
+      <h1>${escapeHtml(data.title)}</h1>
+      ${hasTable ? `<div class="search-wrap"><input id="table-filter" class="search-input" type="search" placeholder="筛选表格关键词…" aria-label="筛选表格关键词" /><span id="table-filter-count" class="search-count"></span></div>` : ""}
+    </header>
+    ${tocItems ? `<nav class="toc" aria-label="目录">${tocItems}</nav>` : ""}
     ${sectionHtml}
   </div>
+  ${hasTable ? `<script>
+  (function(){
+    var input=document.getElementById('table-filter');
+    var count=document.getElementById('table-filter-count');
+    var rows=[].slice.call(document.querySelectorAll('.filterable-table tbody tr'));
+    function update(){
+      var q=(input.value||'').trim().toLowerCase();
+      var shown=0;
+      for(var i=0;i<rows.length;i++){
+        var hit=!q||rows[i].textContent.toLowerCase().indexOf(q)!==-1;
+        rows[i].classList.toggle('is-hidden',!hit);
+        if(hit)shown++;
+      }
+      count.textContent=q?(shown+' / '+rows.length+' 行'):('共 '+rows.length+' 行');
+    }
+    input.addEventListener('input',update);
+    update();
+  })();
+  </script>` : ""}
 </body>
 </html>`;
     return {

@@ -201,6 +201,7 @@ export type EmployeeAssignment = {
 };
 type TaskOptions = {
   tier?: SubscriptionTaskTier;
+  effort?: "none" | "minimal" | "low" | "medium" | "high";
   search?: boolean;
   agent?: EmployeeAssignment;
   /** 非员工任务启用多账号并行槽位队列（复用桌面端 agent_slots）。 */
@@ -372,7 +373,8 @@ function buildSubscriptionPayload(
   );
   const maxPayloadChars = agent ? 96000 : 48000;
   if (data.length > maxPayloadChars) return;
-  const effort = body.reasoning_effort ?? body.reasoning?.effort;
+  const effort =
+    options?.effort ?? body.reasoning_effort ?? body.reasoning?.effort;
   const tier = inferSubscriptionTaskTier(feature, body, options?.tier);
   return {
     prompt,
@@ -516,6 +518,7 @@ export async function prepareSubscriptionTask(
 
   return buildSubscriptionPayload(feature, body, messages, {
     tier: options?.tier,
+    effort: options?.effort,
     search: options?.search,
     agent: options?.agent,
     parallel: options?.parallel,

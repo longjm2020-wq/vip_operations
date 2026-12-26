@@ -1283,6 +1283,7 @@ export type TeamModelRequest = {
   attempt?: number;
   privateDependencies?: boolean;
   onJob?: (id: string) => Promise<void>;
+  onStage?: (stage: string) => Promise<void>;
   onModel?: (
     selection: Pick<TeamModelResult, "model" | "modelId" | "routeReason">,
   ) => Promise<void>;
@@ -1372,6 +1373,57 @@ export function resolveTeamSubscriptionTier(input: {
     return "simple";
   }
   return "standard";
+}
+
+/** 在锁定对应能力档位模型的前提下，按阶段与返工轮次分配敏捷思考深度：首轮高效推进，返工攻坚拉满。 */
+export function resolveTeamSubscriptionEffort(input: {
+  purpose: "plan" | "knowledge" | "execute" | "review";
+  difficulty?: "simple" | "standard" | "complex";
+  deliverable?: string;
+  attempt?: number;
+}): "low" | "medium" | "high" {
+  const attempt = input.attempt ?? 1;
+  if (input.purpose === "knowledge" || input.difficulty === "simple") {
+    return "low";
+  }
+  if (input.purpose === "plan") {
+    return "medium";
+  }
+  if (input.purpose === "review") {
+    return attempt > 1 && input.difficulty === "complex" ? "high" : "medium";
+  }
+  if (
+    attempt > 1 ||
+    (input.difficulty === "complex" && input.deliverable === "research")
+  ) {
+    return "high";
+  }
+  return "medium";
+}
+
+/** 将已成功落盘的超大 create_document 工具参数压缩为精简摘要，避免后续总结轮次反复回传数万字符。 */
+export function compactCompletedToolHistoryArgs(
+  name: string,
+  rawArgs: string,
+  files: ReadonlyArray<{ id: string }>,
+): string {
+  if (name !== "create_document" || rawArgs.length <= 2000 || !files.length) {
+    return rawArgs;
+  }
+  try {
+    const parsed = JSON.parse(rawArgs) as Record<string, unknown>;
+    return JSON.stringify({
+      title: typeof parsed.title === "string" ? parsed.title : undefined,
+      format: typeof parsed.format === "string" ? parsed.format : undefined,
+      sectionsCount: Array.isArray(parsed.sections)
+        ? parsed.sections.length
+        : undefined,
+      omittedLargeContent: true,
+      savedFileIds: files.map((f) => f.id),
+    });
+  } catch {
+    return rawArgs;
+  }
 }
 
 /** 按个人订阅主通道失败原因生成精准的用户可见提示（始终保留不自动切换至 AiHubMix 的红线说明）。 */
@@ -2183,6 +2235,9 @@ export async function executeTeamRun(
           onJob: async (id) => {
             step.jobIds = distinct([...step.jobIds, id]);
             await save("RUNNING", `等待真实文件完成：${step.title}`);
+          },
+          onStage: async (stage) => {
+            await save("RUNNING", stage);
           },
           prompt: JSON.stringify({
             goal: input.goal,
@@ -3058,7 +3113,7 @@ export async function runTeamExecution(
   };
   const waitJob = async (id: string) => {
     const deadline = Date.now() + 65 * 60 * 1000;
-    let pollDelay = 1200;
+    let pollDelay = 450;
     while (Date.now() < deadline) {
       await check();
       const job = await one(
@@ -3087,7 +3142,7 @@ export async function runTeamExecution(
         Math.min(pollDelay, Math.max(0, deadline - Date.now())),
         signal,
       );
-      pollDelay = Math.min(pollDelay * 2, 5000);
+      pollDelay = Math.min(pollDelay * 2, 2500);
     }
     throw new TeamNeedsUser(
       "等待文件超过65分钟，未自动重跑；请在任务与文件中检查最终结果",
@@ -3459,7 +3514,7 @@ export async function runTeamExecution(
         const isGoalTask = Boolean(input.employeeContext?.goalId);
         const fn = tool.function;
         const nextDescription = isGoalTask
-          ? `${fn.description}\n【目标优先 HTML 交付】当前为工作台目标任务，凡涉及方案、计划表、分析报告、清单或监控看板的文件交付，除非用户明确要求 xlsx/docx/pptx/csv/md，一律优先将 format 设为 "html"，输出零外链自包含、简洁直观的可视化单文件 HTML（写入 htmlContent 或 sections 自动排版）。`
+          ? `${fn.description}\n【目标优先 HTML 交付】当前为工作台目标任务，凡涉及方案、计划表、分析报告、清单或监控看板的文件交付，除非用户明确要求 xlsx/docx/pptx/csv/md，一律优先将 format 设为 "html"。对于数据表、52周排期表、清单与结构化报告，强烈优先使用 sections（heading/text/rows）交由系统毫秒级自动渲染为带搜索筛选与吸顶表头的精美独立 HTML，不要手写数万字符的原始 htmlContent 标签；仅在最终交互看板需要自定义图表/布局时才写精炼 htmlContent。`
           : fn.description;
         if (!inlineDocument) {
           return isGoalTask
@@ -3477,7 +3532,7 @@ export async function runTeamExecution(
                 ...fn.parameters.properties,
                 deliverySummary: {
                   type: "string",
-                  description: "若这一个文件已满足本步骤全部要求，请同时给出最终交付说明（含关键结论、限制和适用的 [K编号] 引用）。还需其他文件、工具或核实结果时留空。只有生成成功才会提交独立验收。",
+                  description: "【强烈建议一步完结】若这一个文件已满足本步骤全部要求，请务必在本次调用中同步填写最终交付说明（精炼交付摘要、关键结论、限制和适用的 [K编号] 引用），生成成功后直接提交验收，避免多跑一轮总结。还需其他文件、工具或核实结果时留空。",
                 },
               },
             },
@@ -3899,6 +3954,12 @@ export async function runTeamExecution(
         deliverable: request.step?.deliverable,
         payloadChars: JSON.stringify(effectiveMessages).length,
       });
+      const subEffort = resolveTeamSubscriptionEffort({
+        purpose: request.purpose,
+        difficulty: request.difficulty,
+        deliverable: request.step?.deliverable,
+        attempt: request.attempt,
+      });
       const restrictedReason = hasConfidentialNotes
         ? ("confidential" as const)
         : modelOptions.pdf
@@ -3955,7 +4016,7 @@ export async function runTeamExecution(
           modelBody,
           requestSignal,
           420000,
-          { tier: subTier, agent: subAgentMeta },
+          { tier: subTier, effort: subEffort, agent: subAgentMeta },
         );
         const firstEval = evalSubscription(subAttempt);
         local = firstEval.payload;
@@ -3982,7 +4043,7 @@ export async function runTeamExecution(
             healBody,
             requestSignal,
             420000,
-            { tier: subTier, agent: subAgentMeta },
+            { tier: subTier, effort: subEffort, agent: subAgentMeta },
           );
           subAttempt = healedAttempt;
           const healedEval = evalSubscription(healedAttempt);
@@ -4275,14 +4336,16 @@ export async function runTeamExecution(
           throw new TeamNeedsUser(
             "此步骤达到工具调用上限，已停止自动执行，请缩小任务",
           );
-        messages.push({
+        const assistantHistoryEntry: Row = {
           role: "assistant",
           content: message.content || null,
           tool_calls: message.tool_calls,
           ...(message.reasoning_details
             ? { reasoning_details: message.reasoning_details }
             : {}),
-        });
+        };
+        messages.push(assistantHistoryEntry);
+        const compactedArgsById = new Map<string, string>();
         // 预先校验同轮全部工具调用合法性并登记 executed，随后真正并发执行，按原始顺序回填 tool 消息
         const batchTools = message.tool_calls as Array<{
           id: string;
@@ -5143,6 +5206,14 @@ export async function runTeamExecution(
                 }
                 const generated = await waitJob(job.id);
                 outputFiles.push(...generated);
+                const compacted = compactCompletedToolHistoryArgs(
+                  name,
+                  args,
+                  generated,
+                );
+                if (compacted !== args) {
+                  compactedArgsById.set(tool.id, compacted);
+                }
                 result = { status: "DONE", files: generated };
               }
             }
@@ -5159,14 +5230,34 @@ export async function runTeamExecution(
         for (const toolMsg of batchToolResults) {
           messages.push(toolMsg);
         }
+        if (compactedArgsById.size > 0) {
+          assistantHistoryEntry.tool_calls = (
+            message.tool_calls as Array<{
+              id: string;
+              function?: { name?: string; arguments?: string };
+              [key: string]: unknown;
+            }>
+          ).map((callItem) => {
+            const compacted = compactedArgsById.get(callItem.id);
+            if (!compacted || !callItem.function) return callItem;
+            return {
+              ...callItem,
+              function: { ...callItem.function, arguments: compacted },
+            };
+          });
+        }
         if (forcedTool) {
           forcedTool = undefined;
           finalOutput = true;
         }
         // Continue normally for intermediate files and missing summaries. A successful
         // final document still goes through schema, citation, evidence and independent review.
-        if (!documentSummary || !hasTeamDeliverableEvidence("document", outputFiles, citations))
+        if (!documentSummary || !hasTeamDeliverableEvidence("document", outputFiles, citations)) {
+          if (outputFiles.length && request.step?.title) {
+            await request.onStage?.(`文件已生成，整理交付说明：${request.step.title}`);
+          }
           continue;
+        }
         await confirmNotes();
       }
       if (publicPass) continue;

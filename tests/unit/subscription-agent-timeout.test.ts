@@ -52,7 +52,12 @@ import {
   AGENT_TOTAL_WAIT_MS,
 } from "../../apps/api/src/subscription-agent-queue.js";
 import { runWithAiUser } from "../../apps/api/src/ai-user-context.js";
-import { formatSubscriptionTeamFailureMessage } from "../../apps/api/src/modules/workspace/team-executor.js";
+import {
+  compactCompletedToolHistoryArgs,
+  formatSubscriptionTeamFailureMessage,
+  resolveTeamSubscriptionEffort,
+} from "../../apps/api/src/modules/workspace/team-executor.js";
+import { createAgentDocument } from "../../apps/api/src/modules/workspace/agent-documents.js";
 
 describe("订阅岗位队列超时与精准诊断", () => {
   beforeAll(async () => {
@@ -380,5 +385,112 @@ describe("订阅岗位队列超时与精准诊断", () => {
       expect(msg).toContain(c.expectText);
       expect(msg).toContain("未自动切换至 AiHubMix");
     }
+  });
+
+  it("resolveTeamSubscriptionEffort 按阶段与返工动态分配思考深度并透传至订阅载荷", async () => {
+    expect(
+      resolveTeamSubscriptionEffort({ purpose: "knowledge", difficulty: "complex" }),
+    ).toBe("low");
+    expect(
+      resolveTeamSubscriptionEffort({ purpose: "execute", difficulty: "simple" }),
+    ).toBe("low");
+    expect(
+      resolveTeamSubscriptionEffort({ purpose: "plan", difficulty: "complex" }),
+    ).toBe("medium");
+    expect(
+      resolveTeamSubscriptionEffort({
+        purpose: "execute",
+        difficulty: "complex",
+        deliverable: "document",
+        attempt: 1,
+      }),
+    ).toBe("medium");
+    expect(
+      resolveTeamSubscriptionEffort({
+        purpose: "review",
+        difficulty: "complex",
+        attempt: 1,
+      }),
+    ).toBe("medium");
+    expect(
+      resolveTeamSubscriptionEffort({
+        purpose: "execute",
+        difficulty: "complex",
+        deliverable: "document",
+        attempt: 2,
+      }),
+    ).toBe("high");
+    expect(
+      resolveTeamSubscriptionEffort({
+        purpose: "execute",
+        difficulty: "complex",
+        deliverable: "research",
+        attempt: 1,
+      }),
+    ).toBe("high");
+    expect(
+      resolveTeamSubscriptionEffort({
+        purpose: "review",
+        difficulty: "complex",
+        attempt: 2,
+      }),
+    ).toBe("high");
+
+    const task = await prepareSubscriptionTask(
+      "assistant_employee",
+      { messages: [{ role: "user", content: "生成周度计划" }] },
+      { tier: "complex", effort: "medium" },
+    );
+    expect(task?.tier).toBe("complex");
+    expect(task?.effort).toBe("medium");
+  });
+
+  it("compactCompletedToolHistoryArgs 仅压缩已落盘的超大 create_document 参数", () => {
+    const huge = JSON.stringify({
+      title: "52周排期表",
+      format: "html",
+      sections: [{ heading: "排期", text: "a".repeat(2500), rows: [] }],
+    });
+    const compacted = compactCompletedToolHistoryArgs("create_document", huge, [
+      { id: "file-1" },
+    ]);
+    expect(compacted.length).toBeLessThan(200);
+    expect(JSON.parse(compacted)).toMatchObject({
+      title: "52周排期表",
+      format: "html",
+      sectionsCount: 1,
+      omittedLargeContent: true,
+      savedFileIds: ["file-1"],
+    });
+
+    const small = JSON.stringify({ title: "短表", format: "html", sections: [] });
+    expect(
+      compactCompletedToolHistoryArgs("create_document", small, [{ id: "file-2" }]),
+    ).toBe(small);
+    expect(
+      compactCompletedToolHistoryArgs("search_web", huge, [{ id: "file-3" }]),
+    ).toBe(huge);
+  });
+
+  it("createAgentDocument 内置 sections HTML 渲染具备搜索筛选与吸顶表头", async () => {
+    const doc = await createAgentDocument({
+      title: "2027年周度执行计划",
+      format: "html",
+      sections: [
+        {
+          heading: "周度排期",
+          text: "按 W01-W52 推进",
+          rows: [
+            ["周次", "目标"],
+            ["W01", "启动复盘"],
+          ],
+        },
+      ],
+    });
+    const html = doc.content.toString("utf8");
+    expect(doc.mime).toBe("text/html");
+    expect(html).toContain('id="table-filter"');
+    expect(html).toContain("position: sticky");
+    expect(html).toContain("周度排期");
   });
 });
