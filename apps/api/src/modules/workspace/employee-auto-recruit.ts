@@ -269,6 +269,25 @@ const ROLE_BLUEPRINTS: readonly RoleBlueprint[] = [
     knowledgeCategoryHints: ["后期与剪辑", "运营与执行"],
     knowledgeKeywordRe: /桌面|软件|客户端|剪映|千牛|聚水潭|引导|RPA/i,
   },
+  {
+    key: "fashion_stylist",
+    name: "时尚搭配师",
+    kind: "custom",
+    color: "rose",
+    triggerRe:
+      /时尚搭配|服装搭配|穿搭|OOTD|连带搭配|一衣多穿|胶囊衣橱|私服|衣橱顾问|个人色彩|12季|四季色彩|身形比例|造型师|搭配师|Lookbook|叠穿/i,
+    coveredByNameRe: /时尚搭配|服装搭配|穿搭顾问|造型师|搭配师/i,
+    coveredByInstructionRe:
+      /60-30-10|12\s*季色彩|Fashionpedia|连带搭配|一衣多穿|胶囊衣橱/i,
+    instructions:
+      "负责服装电商/品牌导购连带搭配（主售主权保护、一衣多穿场景矩阵与异议应答）、自媒体/小红书 OOTD 图文与 7 槽位结构化生图提示词编写，以及个人私服/数字衣橱顾问（5 问建档、12 季色彩与身形平衡、TPO 与气温叠穿、近 7 日去重及差旅胶囊打包）。输出须使用精准服装本体属性词并严守正向身体友好审美。",
+    skill: "",
+    acceptance:
+      "交付完整成套搭配方案（锚点单品 + 上下装/叠穿层 + 鞋履 + 至少 1 类非鞋履配饰）；属性具体无空泛玄学词，无虚构库存/货号，电商模式不遮挡主售卖点，视觉提示词不含内部编号或状态标记。",
+    knowledgeCategoryHints: ["视觉与品牌", "剧本与内容"],
+    knowledgeKeywordRe:
+      /时尚搭配|服装搭配|穿搭|色彩|体型|衣橱|小红书|电商导购|视觉|审美|盘扣|面料/i,
+  },
 ];
 
 const COLOR_CYCLE: readonly EmployeeProfile["color"][] = [
@@ -395,7 +414,7 @@ export async function autoGrantResourcesForNewEmployee(
       const roleTokens = [
         profile.name,
         ...String(profile.instructions || "").match(
-          /编剧|剧本|短剧|导演|分镜|镜头|视频|剪辑|后期|修图|视觉|品牌|配音|音效|故事|世界观/gu,
+          /编剧|剧本|短剧|导演|分镜|镜头|视频|剪辑|后期|修图|视觉|品牌|配音|音效|故事|世界观|时尚|搭配|穿搭|色彩|体型|衣橱|造型|小红书/gu,
         ) || [],
       ]
         .map((s) => s.trim())

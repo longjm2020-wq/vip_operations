@@ -1,0 +1,92 @@
+{
+  "schema_version": "1.0.0",
+  "profile_id": "user-demo-001",
+  "updated_at": "2026-12-26",
+  "mode_preference": "wardrobe_first_with_optional_gaps",
+  "body_profile": {
+    "height_cm": 165,
+    "weight_kg": 56,
+    "body_shape": "pear",
+    "scale_level": "medium",
+    "styling_focus": [
+      "拉长下半身纵向比例",
+      "通过正肩与领口结构平衡上下量感",
+      "清晰提示三七分高腰线"
+    ],
+    "fit_preferences": [
+      "合体直筒",
+      "高腰微阔腿",
+      "适度留白不紧绷"
+    ]
+  },
+  "color_profile": {
+    "season_12": "warm_autumn",
+    "undertone": "warm",
+    "value": "medium_deep",
+    "chroma": "medium_soft",
+    "contrast_level": "medium",
+    "best_metals": [
+      "古铜金",
+      "拉丝暖金",
+      "玳瑁"
+    ],
+    "flattering_colors": [
+      "暖米白",
+      "焦糖棕",
+      "苔藓绿",
+      "铁锈红",
+      "燕麦驼",
+      "深巧克力"
+    ],
+    "caution_near_face_colors": [
+      "荧光玫红",
+      "冷调冰灰",
+      "刺眼纯蓝"
+    ],
+    "verified_by_natural_light": false
+  },
+  "lifestyle_tpo": {
+    "city": "上海",
+    "weekly_ratio": {
+      "commute_business": 0.6,
+      "casual_weekend": 0.3,
+      "social_dinner_formal": 0.1
+    },
+    "foot_comfort_priority": "low_heel_under_4cm"
+  },
+  "style_preferences": {
+    "target_styles": [
+      "静奢通勤",
+      "Clean Fit",
+      "新中式轻国风"
+    ],
+    "avoid_styles": [
+      "大面积蕾丝甜妹风",
+      "夸大街头涂鸦"
+    ],
+    "avoid_materials_or_cuts": [
+      "刺肤粗羊毛",
+      "紧身包臀超短裙",
+      "低腰紧身裤"
+    ]
+  },
+  "budget_cn": {
+    "tops": "300-800",
+    "bottoms": "400-1000",
+    "outerwear": "1000-2500",
+    "footwear_and_bags": "500-1800"
+  },
+  "recent_wear_history": [
+    {
+      "date": "2026-12-23",
+      "occasion": "日常通勤",
+      "item_ids": [
+        "TOP-001",
+        "BTM-002",
+        "SHO-001",
+        "ACC-002"
+      ],
+      "notes": "炭灰西裤与米白衬衫重复率高，未来 2 日建议换用暖驼或丹宁下装"
+    }
+  ]
+}

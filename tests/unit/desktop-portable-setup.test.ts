@@ -45,3 +45,31 @@ test("a clean install ships native libraries, worker launchers and the complete 
     ),
   ).toBe(false);
 });
+
+test("bundled portable skills match source files with normalized line endings", async () => {
+  const zip = await JSZip.loadAsync(archive, { checkCRC32: true });
+  const expectedSkills = [
+    "create-xuti-ecommerce-images/SKILL.md",
+    "create-xuti-ecommerce-images/agents/openai.yaml",
+    "create-xuti-ecommerce-images/references/v8.3-master-control.md",
+    "fashion-stylist/SKILL.md",
+    "fashion-stylist/assets/outfit-brief.template.yaml",
+    "fashion-stylist/assets/user-profile.template.json",
+    "fashion-stylist/assets/wardrobe-item.template.json",
+    "fashion-stylist/references/01-taxonomy-and-ontology.md",
+    "fashion-stylist/references/02-color-and-body-rules.md",
+    "fashion-stylist/references/03-ecommerce-brand-playbook.md",
+    "fashion-stylist/references/04-xiaohongshu-visual-playbook.md",
+    "fashion-stylist/references/05-personal-wardrobe-playbook.md",
+  ];
+  for (const rel of expectedSkills) {
+    const entry = zip.file(`skills/${rel}`);
+    expect(entry, `missing skills/${rel}`).toBeTruthy();
+    const packedText = (await entry!.async("string")).replace(/\r\n/g, "\n");
+    const sourceText = readFileSync(`apps/desktop/skills/${rel}`, "utf8").replace(
+      /\r\n/g,
+      "\n",
+    );
+    expect(packedText, `content mismatch for skills/${rel}`).toBe(sourceText);
+  }
+});

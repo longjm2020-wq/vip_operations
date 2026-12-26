@@ -22,6 +22,7 @@ import type { Row, Tx } from "../../packages/database/src/index.js";
 import { type Context } from "../../apps/api/src/core.js";
 import {
   employeeMemberId,
+  employeeProfileSchema,
   employeeTemplate,
   type EmployeeProfile,
 } from "../../packages/contracts/src/assistant-employees.js";
@@ -599,5 +600,94 @@ describe("小序缺岗自动新建相关职能 AI 员工", () => {
     expect(doneTask.status).toBe("DONE");
     expect(phase2Call).toBe(2); // 仅跑了导演执行 + 导演验收，第 1 步编剧未重复重跑！
     expect(doneTask.artifacts.filter((a) => a.status === "ACCEPTED")).toHaveLength(2);
+  });
+
+  it("下达服装穿搭与小红书任务时自动招募时尚搭配师，关联技能与知识库且二次派单幂等复用", async () => {
+    await seedEmployee("image", "修图师");
+    await seedEmployee("review", "质检员");
+
+    const stylingNote = await saveKnowledge(ctx, {
+      id: randomUUID(),
+      version: 0,
+      title: "XUTI 服装视觉审美与色彩规范",
+      content: "## 色彩规范\n主售款保持原色，避免过度滤镜污染与空泛形容词。",
+      employeeIds: [],
+    });
+
+    const firstTask = await createEmployeeTask(ctx, {
+      id: randomUUID(),
+      employeeIds: [],
+      goal: "为新款米白醋酸盘扣衬衫做服装搭配与小红书 OOTD 种草方案，含 7 槽位生图提示词",
+      attachmentIds: [],
+    });
+    expect(
+      firstTask.recruitedEmployees?.some((e) => e.name === "时尚搭配师"),
+    ).toBe(true);
+
+    const dir = await listEmployees(ctx);
+    const stylists = dir.employees.filter((e) => e.name === "时尚搭配师");
+    expect(stylists).toHaveLength(1);
+    const stylist = stylists[0];
+    const expectedSkill = (
+      await readFile("docs/employee-skills/xuti-fashion-stylist/SKILL.md", "utf8")
+    ).trim();
+    expect(stylist.skill).toBe(expectedSkill);
+
+    const grantRows = await f.db!.query<{ note_id: string }>(
+      "SELECT note_id FROM assistant_knowledge_grants WHERE user_id=1 AND employee_id=$1::uuid",
+      [stylist.id],
+    );
+    expect(grantRows.rows.map((r) => r.note_id)).toContain(stylingNote.id);
+
+    // 二次派单应直接复用已建好的时尚搭配师，不重复新建
+    await createEmployeeTask(ctx, {
+      id: randomUUID(),
+      employeeIds: [],
+      goal: "再给这件衬衫做一套 12 季色彩差旅胶囊穿搭方案",
+      attachmentIds: [],
+    });
+    const dirAfter = await listEmployees(ctx);
+    expect(
+      dirAfter.employees.filter((e) => e.name === "时尚搭配师"),
+    ).toHaveLength(1);
+  });
+
+  it("172 迁移幂等补建时尚搭配师、写入专业规范知识库手册及章节并自动授权", async () => {
+    await seedEmployee("image", "修图师");
+    const sql = await readFile(
+      "packages/database/migrations/172_fashion_stylist_employee_and_knowledge.sql",
+      "utf8",
+    );
+
+    // 连续执行两次以验证幂等性
+    await f.db!.exec(sql);
+    await f.db!.exec(sql);
+
+    const empRows = await f.db!.query<{ id: string; profile: unknown }>(
+      "SELECT id, profile FROM personal_assistant_employees WHERE user_id=1 AND NOT archived AND profile->>'name'='时尚搭配师'",
+    );
+    expect(empRows.rows).toHaveLength(1);
+    const parsedProfile = employeeProfileSchema.parse(empRows.rows[0].profile);
+    expect(parsedProfile.name).toBe("时尚搭配师");
+    expect(parsedProfile.skill).toContain("xuti-fashion-stylist");
+    expect(parsedProfile.skill.length).toBeLessThanOrEqual(4000);
+
+    const noteRows = await f.db!.query<{ id: string; category: string }>(
+      "SELECT id, category FROM assistant_knowledge_notes WHERE user_id=1 AND title='时尚搭配师专业规范与服装本体色彩手册'",
+    );
+    expect(noteRows.rows).toHaveLength(1);
+    expect(noteRows.rows[0].category).toBe("视觉与品牌");
+
+    const sectionRows = await f.db!.query<{ ordinal: number }>(
+      "SELECT ordinal FROM assistant_knowledge_sections WHERE user_id=1 AND note_id=$1::uuid ORDER BY ordinal",
+      [noteRows.rows[0].id],
+    );
+    expect(sectionRows.rows).toHaveLength(5);
+
+    const grantRows = await f.db!.query<{ note_id: string }>(
+      "SELECT note_id FROM assistant_knowledge_grants WHERE user_id=1 AND note_id=$1::uuid AND employee_id=$2::uuid",
+      [noteRows.rows[0].id, empRows.rows[0].id],
+    );
+    expect(grantRows.rows).toHaveLength(1);
   });
 });

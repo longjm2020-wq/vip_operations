@@ -1,0 +1,86 @@
+{
+  "schema_version": "1.0.0",
+  "record_type": "wardrobe_or_sku_item",
+  "item_id": "SKU-TOP-001",
+  "source": "ecommerce_inventory",
+  "name": "象牙白重磅醋酸立领盘扣衬衫",
+  "stock_status": "in_stock",
+  "is_anchor_candidate": true,
+  "taxonomy": {
+    "primary_group": "tops",
+    "category": "衬衫",
+    "silhouette": "合体直筒微宽松",
+    "neckline": "小立领",
+    "shoulder_sleeve": "正肩长袖",
+    "length": "臀中常规款",
+    "waistline": "无明显收腰（可塞衣摆或外放）",
+    "closure_and_details": [
+      "暗门襟",
+      "3 粒同色手工盘扣",
+      "微光泽滚边袖口"
+    ],
+    "do_not_cover_zones": [
+      "领口立领",
+      "门襟盘扣区域"
+    ]
+  },
+  "material_and_color": {
+    "standard_color_name": "象牙白",
+    "color_family": "neutral_warm_white",
+    "color_role_default": "30_percent_secondary",
+    "main_fabric": "重磅醋酸混纺缎面",
+    "texture": "丝光微哑、垂坠抗皱",
+    "transparency_note": "微透，建议搭肤色无痕内搭",
+    "care_note": "冷水轻柔手洗或干洗，低温蒸汽挂烫"
+  },
+  "fit_and_climate": {
+    "temperature_range_c": {
+      "min": 15,
+      "max": 28
+    },
+    "seasons": [
+      "spring",
+      "autumn",
+      "early_winter_layer"
+    ],
+    "suitable_tpo": [
+      "职场通勤",
+      "商务会议",
+      "轻正式晚宴",
+      "城市周末"
+    ],
+    "style_tags": [
+      "新中式轻国风",
+      "智性通勤",
+      "静奢"
+    ]
+  },
+  "ontology_relations": {
+    "pairs_with": [
+      "高腰垂感炭灰双褶西裤",
+      "深巧克力色醋酸直筒迷笛裙",
+      "复古水洗蓝直筒牛仔裤"
+    ],
+    "layered_with": [
+      "燕麦驼羊绒 V 领马甲",
+      "炭黑精纺短款驳领西装",
+      "焦糖棕双面呢长款大衣"
+    ],
+    "accents_with": [
+      "8mm 淡水珍珠小耳钉",
+      "极细深棕哑光植鞣牛皮腰带",
+      "酒红色硬挺小号腋下包"
+    ],
+    "conflicts_with": [
+      "遮盖领口的粗链条长项链",
+      "宽肩带厚重斜挎包压住盘扣",
+      "高领厚重卫衣式马甲"
+    ]
+  },
+  "commercial_meta": {
+    "brand": "待填写",
+    "spu_code": "待填写",
+    "price_cny": null,
+    "purchase_url": null
+  }
+}

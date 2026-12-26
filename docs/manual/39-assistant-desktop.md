@@ -1,5 +1,10 @@
 # 小序桌面客户端与电脑操作
 
+## 换机自动配置便携 SKILL（2026-12-26，Windows 1.24.1）
+
+- **零手工换机部署**：Windows 桌面端 1.24.1 起随客户端内置打包 `fashion-stylist`（时尚搭配师三模式完整规范与模板）与 `create-xuti-ecommerce-images`（序缇电商高保真生图 V8.3 规范）。在新电脑安装或首次启动小序桌面端后，后台会静默将上述技能同步至当前用户的 3 个全局目录：`~/.gemini/config/skills`（Antigravity）、`~/.codex/skills`（Codex）与 `~/.agents/skills`（开放 Agent Skills 标准），并在小序托管的私有 Codex / Antigravity 订阅引擎启动前同步至对应隔离目录。
+- **幂等校验与安全边界**：同步采用 SHA-256 内容比对与临时文件原子替换——文件完整时零写入，缺失或损坏时自动修复；仅更新内置技能自身子目录，绝不覆盖、修改或删除用户已有的其他无关技能，亦不会在权限受限时阻断客户端正常启动。可通过 `XutiDesktop.exe --environment-check` 查看 `PortableSkills` 状态。
+
 ## 动态窗口追踪、本机实时 OCR 感知与 Gemini Live 视频流看屏（2026-12-25，Windows 1.24.0）
 
 Windows 1.24.0 一次性落地三大核心能力：

@@ -16,8 +16,24 @@ export const extensionFiles = [
   "icons/icon-48.png",
   "icons/icon-128.png",
 ];
+export const skillBundleFiles = [
+  "create-xuti-ecommerce-images/SKILL.md",
+  "create-xuti-ecommerce-images/agents/openai.yaml",
+  "create-xuti-ecommerce-images/references/v8.3-master-control.md",
+  "fashion-stylist/SKILL.md",
+  "fashion-stylist/assets/outfit-brief.template.yaml",
+  "fashion-stylist/assets/user-profile.template.json",
+  "fashion-stylist/assets/wardrobe-item.template.json",
+  "fashion-stylist/references/01-taxonomy-and-ontology.md",
+  "fashion-stylist/references/02-color-and-body-rules.md",
+  "fashion-stylist/references/03-ecommerce-brand-playbook.md",
+  "fashion-stylist/references/04-xiaohongshu-visual-playbook.md",
+  "fashion-stylist/references/05-personal-wardrobe-playbook.md",
+];
 export const sourceFiles = [
   "apps/desktop/XutiDesktop.cs",
+  "apps/desktop/PortableSkillsSetup.cs",
+  ...skillBundleFiles.map((file) => "apps/desktop/skills/" + file),
   "apps/desktop/DesktopCopilotEngine.cs",
   "apps/desktop/DesktopLivePerception.cs",
   "apps/desktop/DesktopSkillCache.cs",

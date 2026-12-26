@@ -39,7 +39,7 @@ static class Program {
         if(args.Length==1 && args[0]=="--self-test-file-plan")return FilePlanRunner.ChildMain(true);
         if(args.Length==1 && args[0]=="--mcp-stdio")return LocalMcpBridge.RunStdioMain();
         if (args.Length >= 4 && args[0] == "--apply-update") return DesktopUpdater.ApplyUpdateMain(args);
-        if (args.Length == 1 && args[0] == "--self-test") return Native.SelfTest() + ShellPolicy.SelfTest() + LocalPythonRunner.SelfTest() + AssistantForm.ConnectionSelfTest() + MachineSetup.SelfTest() + SubscriptionEngines.SelfTest() + DesktopCopilotEngine.SelfTest() + DesktopSkillCache.SelfTest() + DesktopLocalPlanner.SelfTest() + DesktopLivePerception.SelfTest();
+        if (args.Length == 1 && args[0] == "--self-test") return Native.SelfTest() + ShellPolicy.SelfTest() + LocalPythonRunner.SelfTest() + AssistantForm.ConnectionSelfTest() + MachineSetup.SelfTest() + SubscriptionEngines.SelfTest() + DesktopCopilotEngine.SelfTest() + DesktopSkillCache.SelfTest() + DesktopLocalPlanner.SelfTest() + DesktopLivePerception.SelfTest() + PortableSkillsSetup.SelfTest();
         if (args.Length == 1 && args[0] == "--runtime-check") return DesktopShell.CheckRuntime();
         if (args.Length == 1 && args[0]=="--self-test-independent-browser")return IndependentBrowser.TestWebView();
         if (args.Length == 1 && args[0]=="--self-test-chrome-devtools")return ChromeDevToolsBridge.LiveSelfTest();

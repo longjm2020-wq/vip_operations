@@ -86,6 +86,11 @@ const documents = [
       "客户端操作员",
     ],
   },
+  {
+    id: "xuti-fashion-stylist",
+    name: "时尚搭配师",
+    aliases: ["时尚搭配师", "服装搭配师", "穿搭顾问", "造型师", "搭配师"],
+  },
 ] as const;
 
 export function employeeSkillDocumentId(

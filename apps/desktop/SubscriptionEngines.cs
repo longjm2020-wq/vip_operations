@@ -899,6 +899,7 @@ static partial class SubscriptionEngines {
         bool codex=engine==Codex, interactive=op=="login", readOnly=op=="quota"||op=="models";
         string data=Path.Combine(home,"data"), work=Path.Combine(home,"chat");
         Directory.CreateDirectory(data);Directory.CreateDirectory(work);
+        try{PortableSkillsSetup.SyncEngineDataDir(engine,data);}catch{}
         var p=new ProcessStartInfo(Binary(engine)){
             WorkingDirectory=work,UseShellExecute=false,CreateNoWindow=!interactive,
             RedirectStandardInput=!interactive,RedirectStandardOutput=!interactive,RedirectStandardError=!interactive

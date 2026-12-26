@@ -8,6 +8,7 @@ import {
   sha256,
   sourceFiles,
   extensionFiles,
+  skillBundleFiles,
   desktopSourceHashes,
 } from "./desktop-artifact.mjs";
 
@@ -155,6 +156,7 @@ const args = [
     path.join(build, "Microsoft.Web.WebView2.WinForms.dll"),
   ].map((n) => `/reference:${n}`),
   path.join(root, "apps/desktop/XutiDesktop.cs"),
+  path.join(root, "apps/desktop/PortableSkillsSetup.cs"),
   path.join(root, "apps/desktop/DesktopCopilotEngine.cs"),
   path.join(root, "apps/desktop/DesktopLivePerception.cs"),
   path.join(root, "apps/desktop/DesktopSkillCache.cs"),
@@ -200,6 +202,14 @@ for (const pyName of [
   await fs.copyFile(
     path.join(root, "apps/desktop/scripts", pyName),
     path.join(build, "scripts", pyName),
+  );
+}
+for (const skillFile of skillBundleFiles) {
+  const destSkillPath = path.join(build, "skills", skillFile);
+  await fs.mkdir(path.dirname(destSkillPath), { recursive: true });
+  await fs.copyFile(
+    path.join(root, "apps/desktop/skills", skillFile),
+    destSkillPath,
   );
 }
 const test = spawnSync(exe, ["--self-test"], {
@@ -258,6 +268,17 @@ for (const file of extensionFiles) {
     await fs.readFile(path.join(root, "apps/browser-extension", file)),
   );
 }
+for (const skillFile of skillBundleFiles) {
+  add(
+    "skills/" + skillFile,
+    (
+      await fs.readFile(
+        path.join(root, "apps/desktop/skills", skillFile),
+        "utf8",
+      )
+    ).replace(/\r\n/g, "\n"),
+  );
+}
 const readmeText = await fs.readFile(
   path.join(root, "apps/desktop/README.txt"),
   "utf8",
@@ -269,7 +290,10 @@ if (!readmeText.startsWith(`小序桌面端 ${config.version} `))
 add("使用说明.txt", readmeText);
 add("source/ReleaseVersion.cs", await fs.readFile(versionSource));
 for (const file of sourceFiles.filter(
-  (n) => n.startsWith("apps/desktop/") && !n.endsWith(".cmd"),
+  (n) =>
+    n.startsWith("apps/desktop/") &&
+    !n.startsWith("apps/desktop/skills/") &&
+    !n.endsWith(".cmd"),
 ))
   add(
     "source/" + path.basename(file),

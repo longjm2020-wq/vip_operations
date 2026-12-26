@@ -1,0 +1,73 @@
+# 时尚搭配师标准提案与下游生图交接单（Outfit Brief）
+# 注意：下方 metadata 与内部标记（如 source_status）严禁直接复制进入 visual_prompt_slots 的画面描述中。
+
+schema_version: "1.0.0"
+outfit_id: "LOOK-20261226-001"
+mode: "hybrid_ecommerce_xhs" # 可选: ecommerce | xiaohongshu | personal_wardrobe | hybrid_ecommerce_xhs
+title: "早秋智性轻国风｜160+ 显比例通勤方案"
+target_tpo: "职场通勤 / 客户沟通 / 轻正式饭局"
+temperature_c: "16-21℃"
+style_tag: "新中式轻国风 × 智性通勤"
+
+# 1. 锚点主售单品（电商及复合模式下视为真值锁定对象，严禁篡改）
+anchor_garment:
+  item_id: "SKU-TOP-001"
+  source_status: "locked_main_product" # locked_main_product | wardrobe_existing | gap_suggestion
+  exact_description: "象牙白重磅醋酸混纺缎面、正肩直筒微宽松、小立领暗门襟配 3 粒同色手工盘扣、臀中长款衬衫"
+  locked_attributes:
+    color_truth: "象牙白（保持自然固有色，禁止环境滤镜偏黄或青灰）"
+    fabric_truth: "重磅醋酸缎面（微光泽垂坠肌理）"
+    structure_truth: "正肩立领、门襟 3 粒同色手工盘扣"
+  do_not_occlude_zones:
+    - "领口立领轮廓"
+    - "前襟盘扣完整数量与走向"
+
+# 2. 辅助搭配单品（须服从主售款，明确语义关系）
+pairing_items:
+  - relation: "PAIRS_WITH"
+    source_status: "wardrobe_or_addon_sku"
+    item_id: "SKU-BTM-002"
+    exact_description: "炭黑色 280g 精纺斜纹羊毛、高腰双褶微阔腿、垂地全长西裤"
+    styling_tip: "衬衫前下摆整齐轻塞进裤腰，明确三七分高腰线"
+  - relation: "LAYERED_WITH"
+    source_status: "optional_warmth_layer"
+    item_id: "SKU-OUT-003"
+    exact_description: "（早晚 15℃ 可选）深燕麦驼双面呢大翻领 H 型中长外套，敞开披穿"
+    styling_tip: "保持敞开穿着，确保内搭领口与盘扣完整露出"
+
+# 3. 鞋履
+footwear:
+  source_status: "styling_reference"
+  exact_description: "黑色方头哑光植鞣小牛皮低跟（2.5cm）乐福鞋"
+
+# 4. 非鞋履配饰（至少 1 类，严禁遮挡主售锚点关键结构）
+accessories:
+  - relation: "ACCENTS_WITH"
+    category: "包袋"
+    exact_description: "酒红色细纹植鞣牛皮硬挺梯形小号腋下包（单肩腋下背，不压前襟）"
+  - relation: "ACCENTS_WITH"
+    category: "耳饰"
+    exact_description: "8mm 温润天然淡水珍珠小耳钉（提亮面部光线，不与立领打架）"
+
+# 5. 色彩与比例逻辑核验
+color_architecture:
+  rule: "60-30-10"
+  base_60: "炭黑色（高腰垂地西裤）"
+  secondary_30: "象牙白（锚点衬衫，贴脸提亮）"
+  accent_10: "酒红色（小号腋下包，小面积温润提色）"
+  harmony_type: "无彩色 + 1 个低饱和暖红点缀"
+
+proportion_and_texture:
+  silhouette_balance: "正肩合体直筒上装 + 高腰双褶垂地阔腿下装，前摆轻塞显高"
+  texture_contrast: "丝光垂坠醋酸缎面 × 哑光挺阔精纺羊毛 × 细纹植鞣牛皮"
+  body_friendly_note: "拉长纵向线条、自然顺滑修饰胯部与腿部比例"
+
+# 6. 下游出图 7 槽位提示词（仅写纯净画面语言，不含任何内部编号/状态标签）
+visual_prompt_slots:
+  slot_1_framing_and_ratio: "9:16 竖版全身街拍，机位略低平视显修长比例，人物居画面中偏下，顶部预留约 20% 干净建筑空间"
+  slot_2_subject_and_pose: "28 岁东亚女性，低马尾自然垂落，清透哑光淡妆，迈步微回头看向侧前方，一手轻插裤袋、一手自然弯臂拎腋下包"
+  slot_3_anchor_garment: "上身穿象牙白重磅醋酸缎面立领长袖衬衫，正肩直筒剪裁，门襟 3 粒同色手工盘扣清晰完整，前下摆轻塞入裤腰"
+  slot_4_pairing_and_accessories: "下身穿炭黑色精纺斜纹羊毛高腰双褶垂地阔腿西裤，脚踩黑色方头哑光牛皮低跟乐福鞋；单肩背酒红色硬挺梯形小号牛皮腋下包，耳戴小号淡水珍珠耳钉"
+  slot_5_scene_and_props: "秋季城市美术馆外浅灰米色石材廊柱步道，地面零星几片梧桐落叶，背景干净虚化，无杂乱路人及文字广告牌"
+  slot_6_lighting_and_color_temp: "午后 4 点斜射自然日光，轻侧逆光勾勒衬衫缎面微光与发丝边缘，面部补光柔和通透，保持服装原本的象牙白与炭黑不偏色"
+  slot_7_camera_and_negatives: "50mm 定焦镜头 f/2.8 浅景深，真实微单抓拍质感，保留皮肤与织物天然纹理；避免过度磨皮、畸变手指脚趾、盘扣数量错乱或融化、滤镜篡改服装原色、水印与乱码文字"

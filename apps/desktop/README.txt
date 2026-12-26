@@ -1,4 +1,8 @@
-小序桌面端 1.24.0 · Windows 10/11 x64
+小序桌面端 1.24.1 · Windows 10/11 x64
+
+换机自动静默配置便携 SKILL（v1.24.1）
+安装或首次启动小序桌面端后，自动检测并静默同步内置便携技能包（fashion-stylist 与 create-xuti-ecommerce-images）至当前用户的 Antigravity（~/.gemini/config/skills）、Codex（~/.codex/skills）、开放 Agent Skills（~/.agents/skills）以及小序托管的私有订阅引擎隔离目录。支持 SHA-256 幂等校验与损坏自动修复，绝不覆盖或删除用户已有的其他无关技能，换电脑无需手工拷贝配置。
+
 
 动态窗口追踪、本机实时 OCR 感知与 Gemini Live 视频流看屏（v1.24.0）
 1. 解除「窗口位置或大小变化即中断任务」的刚性限制：操作执行与连续 batch 每步均实时读取目标窗口最新矩形与 UIA 控件真实位置并平滑重映射坐标（保留进程身份、WindowFromPoint 防遮挡、GuardElement 敏感控件物理拦截与 Esc 急停）；截图采集期间窗口拖动或缩放动画自动重试 3 次并允许几何偏移收敛，不再无故弹出「需要你接手」。
