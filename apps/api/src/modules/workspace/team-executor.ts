@@ -1343,6 +1343,36 @@ export type TeamExecutionDependencies = {
 };
 export class TeamNeedsUser extends Error {}
 
+/** 按任务阶段、难度、交付类型及上下文长度动态判定个人订阅路由能力档位（保证复杂/长文档任务优先匹配旗舰强模型）。 */
+export function resolveTeamSubscriptionTier(input: {
+  modelTier: "fast" | "standard" | "strong";
+  purpose: "plan" | "knowledge" | "execute" | "review";
+  difficulty?: "simple" | "standard" | "complex";
+  deliverable?: string;
+  payloadChars?: number;
+}): "simple" | "standard" | "complex" {
+  if (
+    input.purpose === "plan" ||
+    input.difficulty === "complex" ||
+    input.modelTier === "strong"
+  ) {
+    return "complex";
+  }
+  if (
+    input.purpose === "execute" &&
+    input.difficulty !== "simple" &&
+    (input.deliverable === "research" ||
+      input.deliverable === "document" ||
+      (input.payloadChars ?? 0) > 12000)
+  ) {
+    return "complex";
+  }
+  if (input.modelTier === "fast" && input.difficulty === "simple") {
+    return "simple";
+  }
+  return "standard";
+}
+
 /** 按个人订阅主通道失败原因生成精准的用户可见提示（始终保留不自动切换至 AiHubMix 的红线说明）。 */
 export function formatSubscriptionTeamFailureMessage(input: {
   attempt?: SubscriptionAttemptResult;
@@ -2380,9 +2410,11 @@ export async function executeTeamRun(
           difficulty:
             step.deliverable === "image" || step.deliverable === "video"
               ? step.difficulty
-              : attempt > 1
-                ? "standard"
-                : "simple",
+              : step.difficulty === "complex" && attempt > 1
+                ? "complex"
+                : step.difficulty === "simple" && attempt <= 1
+                  ? "simple"
+                  : "standard",
           schema: reviewSchema,
           fileIds: reviewFiles,
           prompt: JSON.stringify({
@@ -3253,7 +3285,25 @@ export async function runTeamExecution(
       promptText: [request.purpose, request.step?.title, request.step?.instruction,
         subject].filter(Boolean).join("\n").slice(0, 1200),
     };
-    let model = await resolveTeamModel(modelOptions);
+    let model: Awaited<ReturnType<typeof resolveTeamModel>>;
+    try {
+      model = await resolveTeamModel(modelOptions);
+    } catch (err) {
+      if (err instanceof HttpException) {
+        const res = err.getResponse() as {
+          error?: { code?: string; message?: string };
+        };
+        if (
+          res?.error?.code === "TEAM_MODEL_UNAVAILABLE" ||
+          res?.error?.code === "TEAM_MODEL_CAPABILITY"
+        ) {
+          throw new TeamNeedsUser(
+            `${res.error.message || "员工工作模型不可用"}（涉及岗位：${request.member.name}）`,
+          );
+        }
+      }
+      throw err;
+    }
     const attemptedModels = new Set([model.id]);
     const exhaustedProviders = new Set<string>();
     const providerAccessFailures = new Map<string, number>();
@@ -3692,19 +3742,24 @@ export async function runTeamExecution(
             },
           ]
         : messages;
-      const effort = expandedTokenBudget || publicPass
-        ? model.reasoningEffort === "none"
-          ? "none"
-          : "low"
-        : request.purpose === "execute" && request.difficulty === "complex"
-          ? "medium"
-          : request.purpose === "plan" ||
-              request.purpose === "review" ||
-              request.purpose === "knowledge"
-            ? model.reasoningEffort === "none"
-              ? "none"
-              : "low"
-            : model.reasoningEffort || "low";
+      const effort =
+        expandedTokenBudget || publicPass
+          ? model.reasoningEffort === "none"
+            ? "none"
+            : "low"
+          : request.purpose === "plan"
+            ? "high"
+            : request.purpose === "execute" && request.difficulty === "complex"
+              ? "high"
+              : request.purpose === "execute" && request.difficulty !== "simple"
+                ? "medium"
+                : request.purpose === "review"
+                  ? request.difficulty === "complex"
+                    ? "high"
+                    : request.difficulty === "simple"
+                      ? "low"
+                      : "medium"
+                  : model.reasoningEffort || "low";
       const strictSchema = sanitizeStrictJsonSchema(
         z.toJSONSchema(request.schema),
       );
@@ -3792,12 +3847,13 @@ export async function runTeamExecution(
         : undefined;
       if (settleGoal === null)
         throw new TeamNeedsUser("本轮剩余预算不足以预留下一次工作模型费用，已暂停新请求。请核对预算及在途用量。");
-      const subTier =
-        model.tier === "strong"
-          ? "complex"
-          : model.tier === "fast"
-            ? "simple"
-            : "standard";
+      const subTier = resolveTeamSubscriptionTier({
+        modelTier: model.tier,
+        purpose: request.purpose,
+        difficulty: request.difficulty,
+        deliverable: request.step?.deliverable,
+        payloadChars: JSON.stringify(effectiveMessages).length,
+      });
       const restrictedReason = hasConfidentialNotes
         ? ("confidential" as const)
         : modelOptions.pdf

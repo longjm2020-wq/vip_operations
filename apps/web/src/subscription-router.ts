@@ -254,44 +254,46 @@ export function effectiveRemainingPercent(
   return Math.min(...pool.map((w) => Number(w.remaining)));
 }
 
-/** 评估模型对指定任务难易度（simple / standard / complex）的匹配亲和分。 */
+/** 评估模型对指定任务难易度（simple / standard / complex）的匹配亲和分（效果与质量优先）。 */
 function tierAffinityScore(
   engine: SubscriptionEngine,
   modelId: string,
   tier: SubscriptionTaskTier,
 ): number {
   const lower = (modelId || "").toLowerCase();
-  const isLight = /(?:luna|helium|hydrogen|carbon|flash|mini|nano|haiku|lite|low)/i.test(
-    lower,
-  );
-  const isFlagship =
-    /(?:6\.3-astra|6\.2-astra|opus|4-neon-high|4-neon-xhigh|pro-high|xhigh)/i.test(
+  const isLight =
+    /(?:luna|hydrogen|carbon|flash|mini|nano|haiku|lite|-low$|\blow\b)/i.test(
       lower,
     );
-  const isMid = /(?:6\.2-sol|sonnet|4-neon|medium|pro)/i.test(lower);
+  const isFlagship =
+    /(?:6\.3-astra|6\.2-astra|gpt-5\.[2-9]|gpt-5-codex|5\.[2-9]-codex|\bo[34](?:[-.]|$)|opus|4-neon-high|4-neon-xhigh|3\.1-pro|2\.5-pro|pro-high|xhigh|\bmax\b)/i.test(
+      lower,
+    );
+  const isMid =
+    /(?:6\.2-sol|sonnet|4-neon|helium|gpt-5(?:\.1)?(?![.\d])|pro|medium)/i.test(
+      lower,
+    );
 
   if (tier === "simple") {
-    if (/(?:luna|helium|hydrogen|flash|mini|haiku|lite)/i.test(lower)) return 75;
-    if (isLight) return 68;
-    if (isMid && !isFlagship) return 45;
-    if (isFlagship) return 15;
-    return engine === "antigravity" ? 50 : 48;
+    if (isLight) return 145;
+    if (isMid && !isFlagship) return 105;
+    if (isFlagship) return 55;
+    return engine === "antigravity" ? 105 : 100;
   }
   if (tier === "complex") {
-    if (isFlagship) return 80;
-    if (isMid) return 58;
-    if (isLight) return 22;
-    return engine === "codex" ? 54 : 52;
+    if (isFlagship) return 180;
+    if (isMid && !isLight) return 115;
+    if (isLight) return 20;
+    return engine === "codex" ? 105 : 100;
   }
-  // standard
-  if (isMid && !isFlagship) return 76;
-  if (/(?:helium|sol|sonnet|4-neon)/i.test(lower)) return 72;
-  if (isFlagship) return 50;
-  if (isLight) return 48;
-  return 52;
+  // standard：主力优先，不可用或低余量时平滑上探旗舰而非降级到轻量
+  if (isMid && !isFlagship && !isLight) return 155;
+  if (isFlagship) return 148;
+  if (isLight) return 65;
+  return 115;
 }
 
-/** 根据任务难易度与模型可用档位选定最佳推理强度参数。 */
+/** 根据任务难易度与模型可用档位选定最佳推理强度参数（保护高难度任务思考深度）。 */
 export function pickTierEffort(
   tier: SubscriptionTaskTier,
   allowedEfforts: readonly SubscriptionEffortLevel[],
@@ -299,7 +301,15 @@ export function pickTierEffort(
 ): string {
   if (!allowedEfforts.length) return "";
   const normalizedTask = (taskEffort || "").trim().toLowerCase();
+  const skipTaskEffort =
+    (tier === "complex" &&
+      (normalizedTask === "none" ||
+        normalizedTask === "minimal" ||
+        normalizedTask === "low")) ||
+    (tier === "standard" &&
+      (normalizedTask === "none" || normalizedTask === "minimal"));
   if (
+    !skipTaskEffort &&
     normalizedTask &&
     allowedEfforts.includes(normalizedTask as SubscriptionEffortLevel)
   ) {
@@ -440,8 +450,16 @@ export function planSubscriptionRoute(
       );
       const effort = pickTierEffort(input.tier, allowedEfforts, input.taskEffort);
 
+      // 余量分限制在 0~45（低余量 <15% 额外 -25），确保同能力档位优先高余量负载均衡，
+      // 但绝不让满额弱模型在 complex/standard 任务中反杀健康旗舰模型。
       const remainingScore =
-        remaining === null ? 60 : Math.min(100, Math.max(0, remaining)) * 1.2;
+        remaining === null
+          ? 24
+          : remaining <= EXHAUSTED_THRESHOLD
+            ? remaining * 0.45
+            : remaining < 15
+              ? Math.round(remaining * 0.45) - 25
+              : Math.round(Math.min(100, remaining) * 0.45);
       const affinity = tierAffinityScore(
         account.engine,
         modelChoice.id,

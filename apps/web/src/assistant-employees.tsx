@@ -1112,7 +1112,7 @@ function EmployeeEditor({
                   />
                 )}
                 <p className="employee-note">
-                  自动模式由「AI 模型管理 → 智选模型」按稳定、价格、速度、质量 4 维度自动优选并屏蔽低分渠道（编排/质检重能力，执行/研究重速度成本，图像优先最新高质模型）。固定型号不替换；目录列出不代表调用已验证。
+                  自动模式按任务难易度智能匹配最强模型与思考深度（绝不自动切换至 AiHubMix）：高难任务 / 主脑规划 / 长文档拆解 → 自动匹配最强旗舰模型 + 高思考深度；常规任务 / 独立验收 → 自动匹配高质主力模型（余量或能力不足时自动上探旗舰）；简单任务 → 自动匹配轻量高速模型，高效省额度。固定型号不替换；目录列出不代表调用已验证。
                 </p>
               </>
             ),
@@ -1791,6 +1791,7 @@ export function AssistantEmployeesPanel({
     }
   };
   const [applyingSkills, setApplyingSkills] = useState(false),
+    [switchingSmartRoute, setSwitchingSmartRoute] = useState(false),
     [skillResult, setSkillResult] = useState<EmployeeSkillsApplied>();
   const [employeeSearch, setEmployeeSearch] = useState("");
   const [directoryPage, setDirectoryPage] = useState(1);
@@ -2275,6 +2276,79 @@ export function AssistantEmployeesPanel({
                     onClick={() => setActuaryOpen(true)}
                   >
                     Token 精算审计
+                  </Button>
+                  <Button
+                    size="small"
+                    loading={switchingSmartRoute}
+                    disabled={
+                      !activeEmployees.length ||
+                      directory.isFetching ||
+                      activeEmployees.every((e) => e.workModel.mode === "auto")
+                    }
+                    title={
+                      activeEmployees.length &&
+                      activeEmployees.every((e) => e.workModel.mode === "auto")
+                        ? "全部在职员工已启用智能难度路由"
+                        : "将全部未启用自动匹配的在职员工切换为按任务难易度智能匹配强模型"
+                    }
+                    onClick={async () => {
+                      const targets = activeEmployees.filter(
+                        (e) => e.workModel.mode !== "auto",
+                      );
+                      if (!targets.length) {
+                        message.info("全部在职员工已启用智能难度路由");
+                        return;
+                      }
+                      setSwitchingSmartRoute(true);
+                      let updatedCount = 0;
+                      const failedNames: string[] = [];
+                      try {
+                        for (const emp of targets) {
+                          const baseProfile = Object.fromEntries(
+                            Object.keys(employeeProfileSchema.shape).map(
+                              (k) => [k, emp[k as keyof Employee]],
+                            ),
+                          );
+                          const parsed = employeeProfileSchema.safeParse({
+                            ...baseProfile,
+                            knowledge: "",
+                            workModel: { mode: "auto", modelIds: [] },
+                          });
+                          if (!parsed.success) {
+                            failedNames.push(emp.name);
+                            continue;
+                          }
+                          try {
+                            await api(root, "POST", {
+                              id: emp.id,
+                              version: emp.version,
+                              profile: parsed.data,
+                            });
+                            updatedCount += 1;
+                          } catch {
+                            failedNames.push(emp.name);
+                          }
+                        }
+                        await refresh();
+                        if (updatedCount > 0) {
+                          message.success(
+                            `已将 ${updatedCount} 位在职员工切换为按任务难易度智能匹配强模型`,
+                          );
+                        }
+                        if (failedNames.length > 0) {
+                          message.warning(
+                            `以下员工切换失败，请单独编辑：${failedNames.join("、")}`,
+                          );
+                        }
+                      } finally {
+                        setSwitchingSmartRoute(false);
+                      }
+                    }}
+                  >
+                    {activeEmployees.length > 0 &&
+                    activeEmployees.every((e) => e.workModel.mode === "auto")
+                      ? "已启用智能路由"
+                      : "一键设为智能路由"}
                   </Button>
                   <Button
                     size="small"

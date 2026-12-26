@@ -337,7 +337,7 @@ export async function resolveTeamModel(options: {
     const pool = unshielded.length ? unshielded : smart.ranked;
     const rankIndex = new Map(smart.ranked.map((m, i) => [m.id, i]));
     const expensiveFlagship = (m: AgentInternalModel) =>
-      /(?:opus|fable)/i.test(m.actual) ? 1 : 0;
+      desired === "strong" ? 0 : /(?:opus|fable)/i.test(m.actual) ? 1 : 0;
     available = [...pool].sort(
       (left, right) =>
         priorities.indexOf(teamModelTier(left)) -
@@ -346,10 +346,20 @@ export async function resolveTeamModel(options: {
         (rankIndex.get(left.id) ?? 0) - (rankIndex.get(right.id) ?? 0),
     );
     const top = available[0];
-    if (options.routineGoal && top?.aiHubMix && decision?.deliveryPriority !== "quality_first" &&
-        !decision?.needsVision && !options.orchestrator && !options.vision && !options.pdf &&
-        options.difficulty !== "complex" && top?.provider === "relay" &&
-        top.stationId && (top.actual === "gpt-6.2-astra" || top.actual === "gpt-6.3-astra")) {
+    if (
+      options.routineGoal &&
+      options.difficulty === "simple" &&
+      desired !== "strong" &&
+      top?.aiHubMix &&
+      decision?.deliveryPriority !== "quality_first" &&
+      !decision?.needsVision &&
+      !options.orchestrator &&
+      !options.vision &&
+      !options.pdf &&
+      top?.provider === "relay" &&
+      top.stationId &&
+      (top.actual === "gpt-6.2-astra" || top.actual === "gpt-6.3-astra")
+    ) {
       // Only reorder the already verified, eligible pool. Do not widen access or change channels.
       const sol = available.find(m => m.provider === "relay" && m.stationId === top.stationId &&
         m.actual === "gpt-6.2-sol" && teamModelTier(m) === teamModelTier(top) &&
@@ -377,6 +387,22 @@ export async function resolveTeamModel(options: {
             candidate.reasoningEffort === "none",
         ) || preferred
       : preferred;
+  // 若员工配置了 candidates/fallback 候选列表但当前均未接通（非 fixed、非 PDF），
+  // 自动平滑回退至本机个人订阅主通道（绝不自动切至 AiHubMix），避免任务链被失效候选列表卡死。
+  if (!model && restricted && policy.mode !== "fixed" && !options.pdf) {
+    const fallbackTier: TeamModelTier =
+      options.orchestrator || options.difficulty === "complex"
+        ? "strong"
+        : options.difficulty === "simple"
+          ? "fast"
+          : "standard";
+    return {
+      ...SUBSCRIPTION_PRIMARY_MODEL,
+      tier: fallbackTier,
+      selectionReason:
+        "员工原候选模型当前不可用，已自动回退至个人订阅主通道按难易度匹配强模型",
+    };
+  }
   if (!model)
     fail(
       "TEAM_MODEL_UNAVAILABLE",

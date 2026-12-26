@@ -465,4 +465,86 @@ describe("subscription-router 自由路由策略", () => {
     expect(strictVisionPlan.every((item) => item.engine === "codex" && !item.stripImages)).toBe(true);
     expect(strictVisionPlan.some((item) => item.profile === "ag-full")).toBe(false);
   });
+
+  it("complex 复杂任务下，即使轻量账号 100% 余量而旗舰账号仅 30% 余量，仍稳选旗舰模型", () => {
+    const lightOnlyAccount: SubscriptionRouteAccount = {
+      profile: "ag-light",
+      engine: "antigravity",
+      label: "AG-轻量满额",
+      status: "对话已验证",
+      busy: false,
+    };
+    const flagshipAccount: SubscriptionRouteAccount = {
+      profile: "cx-flagship",
+      engine: "codex",
+      label: "CX-旗舰30%",
+      status: "对话已验证",
+      busy: false,
+    };
+    const plan = planSubscriptionRoute({
+      accounts: [lightOnlyAccount, flagshipAccount],
+      readyEngines: new Set(["codex", "antigravity"]),
+      quotasByProfile: {
+        "ag-light": [{ group: "Gemini Models", window: "每周", remaining: 100, reset: null }],
+        "cx-flagship": [{ group: "Codex", window: "每周", remaining: 30, reset: null }],
+      },
+      modelsByProfile: {
+        "ag-light": [
+          { id: "gemini-helium-low", label: "Gemini Helium Low", isDefault: true, defaultEffort: "low", efforts: ["low"] },
+        ],
+        "cx-flagship": codexModels,
+      },
+      cooldownsByKey: {},
+      tier: "complex",
+      supportsModels: true,
+    });
+    expect(plan[0]?.profile).toBe("cx-flagship");
+    expect(plan[0]?.model).toBe("gpt-6.3-astra");
+  });
+
+  it("standard 常规任务下，主力不可用时平滑上探旗舰而非落入轻量", () => {
+    const lightAccount: SubscriptionRouteAccount = {
+      profile: "ag-light",
+      engine: "antigravity",
+      label: "AG-轻量",
+      status: "对话已验证",
+      busy: false,
+    };
+    const flagshipAccount: SubscriptionRouteAccount = {
+      profile: "cx-flagship",
+      engine: "codex",
+      label: "CX-旗舰",
+      status: "对话已验证",
+      busy: false,
+    };
+    const plan = planSubscriptionRoute({
+      accounts: [lightAccount, flagshipAccount],
+      readyEngines: new Set(["codex", "antigravity"]),
+      quotasByProfile: {
+        "ag-light": [{ group: "Gemini Models", window: "每周", remaining: 100, reset: null }],
+        "cx-flagship": [{ group: "Codex", window: "每周", remaining: 80, reset: null }],
+      },
+      modelsByProfile: {
+        "ag-light": [
+          { id: "gemini-helium-low", label: "Gemini Helium Low", isDefault: true, defaultEffort: "low", efforts: ["low"] },
+        ],
+        "cx-flagship": [
+          { id: "gpt-6.3-astra", label: "GPT-6.3 Astra", isDefault: true, defaultEffort: "high", efforts: ["medium", "high", "xhigh"] },
+        ],
+      },
+      cooldownsByKey: {},
+      tier: "standard",
+      supportsModels: true,
+    });
+    expect(plan[0]?.profile).toBe("cx-flagship");
+    expect(plan[0]?.model).toBe("gpt-6.3-astra");
+  });
+
+  it("pickTierEffort 保护高难与常规任务的思考深度不被过低 taskEffort 压低", () => {
+    expect(pickTierEffort("complex", ["low", "medium", "high"], "low")).toBe("high");
+    expect(pickTierEffort("complex", ["low", "medium", "high"], "none")).toBe("high");
+    expect(pickTierEffort("standard", ["none", "minimal", "low", "medium", "high"], "minimal")).toBe("medium");
+    expect(pickTierEffort("standard", ["none", "minimal", "low", "medium", "high"], "none")).toBe("medium");
+    expect(pickTierEffort("simple", ["none", "minimal", "low", "medium"], "low")).toBe("low");
+  });
 });

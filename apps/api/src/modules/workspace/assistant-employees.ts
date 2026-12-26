@@ -1526,6 +1526,69 @@ export async function continueEmployeeTask(
       Number(run.model_calls || 0) + 32,
     );
 
+    // 恢复老任务时热同步对应在职员工的最新工作模型策略与首选引擎，避免修改员工配置后继续推进仍卡在旧快照上
+    let nextInput = {
+      ...run.input,
+      goal,
+      attachmentIds,
+    };
+    if (Array.isArray(run.employee_ids) && run.employee_ids.length > 0) {
+      const latestEmployees = await rows(
+        tx,
+        "SELECT id::text AS id, profile FROM public.personal_assistant_employees WHERE user_id=$1::bigint AND id=ANY($2::uuid[]) AND NOT archived",
+        c.actor.id,
+        run.employee_ids,
+      );
+      if (latestEmployees.length > 0) {
+        const latestMap = new Map(
+          latestEmployees.map((emp) => [String(emp.id), emp.profile as EmployeeProfile]),
+        );
+        const empCtx = run.input?.employeeContext;
+        if (empCtx && Array.isArray(empCtx.employees)) {
+          const syncedEmployees = empCtx.employees.map((entry: any) => {
+            const latest = latestMap.get(String(entry.id));
+            if (!latest) return entry;
+            return {
+              ...entry,
+              profile: {
+                ...entry.profile,
+                workModel: latest.workModel,
+                preferredEngine: latest.preferredEngine,
+              },
+            };
+          });
+          nextInput = {
+            ...nextInput,
+            employeeContext: {
+              ...empCtx,
+              employees: syncedEmployees,
+            },
+          };
+        }
+        const prevSettings = run.input?.settings;
+        if (prevSettings && Array.isArray(prevSettings.members)) {
+          const syncedMembers = prevSettings.members.map((m: any) => {
+            const idStr = String(m?.id || "");
+            if (!idStr.startsWith("emp:")) return m;
+            const latest = latestMap.get(idStr.slice(4));
+            if (!latest) return m;
+            return {
+              ...m,
+              modelMode: latest.workModel.mode === "auto" ? "auto" : "fixed",
+              modelId: latest.workModel.modelIds[0],
+            };
+          });
+          nextInput = {
+            ...nextInput,
+            settings: {
+              ...prevSettings,
+              members: syncedMembers,
+            },
+          };
+        }
+      }
+    }
+
     await tx.$executeRawUnsafe(
       `UPDATE public.personal_assistant_team_runs
        SET input=$3::jsonb, state=$4::jsonb, status='QUEUED', stage='已恢复排队，继续推进未完成步骤',
@@ -1533,11 +1596,7 @@ export async function continueEmployeeTask(
        WHERE id=$1::uuid AND user_id=$2::bigint`,
       id,
       c.actor.id,
-      JSON.stringify({
-        ...run.input,
-        goal,
-        attachmentIds,
-      }),
+      JSON.stringify(nextInput),
       JSON.stringify(nextState),
     );
     await tx.$executeRawUnsafe(
