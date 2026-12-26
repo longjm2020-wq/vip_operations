@@ -87,6 +87,7 @@ function call<T>(
   action: string,
   fields: Record<string, string> = {},
   onProgress?: (phase: string, text: string) => void,
+  customTimeoutMs?: number,
 ) {
   const bridge = window.chrome?.webview;
   if (!bridge || !window.xutiDesktop?.subscriptionEngines)
@@ -96,7 +97,9 @@ function call<T>(
     { owner, action: "engine-" + action, ...fields },
     {
       onProgress,
-      timeout: ["chat", "login", "logout"].includes(action) ? 660000 : 90000,
+      timeout:
+        customTimeoutMs ??
+        (["chat", "login", "logout"].includes(action) ? 660000 : 90000),
       timeoutMessage: "等待桌面端超时，请刷新状态。",
       failureMessage: "操作未完成，请重试。",
       valid: (value) =>
@@ -924,6 +927,7 @@ export function useSubscriptionPriority(owner: string) {
           needsSearch,
           antigravityVision,
           antigravitySearch,
+          preferCodexForVision: Boolean(task.agent && needsVision),
           allowVisionTextFallback:
             needsVision && !needsSearch && task.feature !== "product_titles",
           supportsModels,
@@ -970,6 +974,7 @@ export function useSubscriptionPriority(owner: string) {
           needsSearch,
           antigravityVision,
           antigravitySearch,
+          preferCodexForVision: Boolean(task.agent && needsVision),
           allowVisionTextFallback:
             needsVision && !needsSearch && task.feature !== "product_titles",
           supportsModels,
@@ -1010,7 +1015,7 @@ export function useSubscriptionPriority(owner: string) {
         if (closed || !running.has(task.id)) return;
         if (
           attemptIndex > 0 &&
-          Date.now() - runStartedAt > (isQueuedJob ? 120_000 : 58_000)
+          Date.now() - runStartedAt > (isQueuedJob ? 220_000 : 58_000)
         )
           break;
         if (
@@ -1055,58 +1060,68 @@ export function useSubscriptionPriority(owner: string) {
         if (supportsModels && step.model) {
           chatFields.model = step.model;
         }
+        let sawStreamText = false;
         try {
           const result = await call<Reply>(
             owner,
             "chat",
             chatFields,
-            streamToMainChat
-              ? (phase, chunk) => {
-                  if (closed || !running.has(task.id)) return;
-                  if (
-                    phase === "starting" ||
-                    phase === "thinking" ||
-                    phase === "resumed"
-                  ) {
-                    if (!rawBuffer) {
-                      emitSubscriptionLiveStream({
-                        owner,
-                        taskId: task.id,
-                        phase: "thinking",
-                        text: "",
-                        engine: step.engine,
-                        modelLabel: step.modelLabel,
-                      });
-                    }
-                    return;
-                  }
-                  rawBuffer = applyDesktopProgressToBuffer(
-                    rawBuffer,
-                    phase,
-                    chunk,
-                  );
-                  const preview = extractSubscriptionStreamPreview(rawBuffer);
-                  if (preview.isToolCall) {
-                    emitSubscriptionLiveStream({
-                      owner,
-                      taskId: task.id,
-                      phase: "tool",
-                      text: "",
-                      engine: step.engine,
-                      modelLabel: step.modelLabel,
-                    });
-                  } else if (preview.text) {
-                    emitSubscriptionLiveStream({
-                      owner,
-                      taskId: task.id,
-                      phase: "streaming",
-                      text: preview.text,
-                      engine: step.engine,
-                      modelLabel: step.modelLabel,
-                    });
-                  }
+            (phase, chunk) => {
+              if (closed || !running.has(task.id)) return;
+              if (
+                phase !== "starting" &&
+                phase !== "thinking" &&
+                phase !== "resumed" &&
+                typeof chunk === "string" &&
+                chunk.trim().length > 0
+              ) {
+                sawStreamText = true;
+              }
+              if (!streamToMainChat) return;
+              if (
+                phase === "starting" ||
+                phase === "thinking" ||
+                phase === "resumed"
+              ) {
+                if (!rawBuffer) {
+                  emitSubscriptionLiveStream({
+                    owner,
+                    taskId: task.id,
+                    phase: "thinking",
+                    text: "",
+                    engine: step.engine,
+                    modelLabel: step.modelLabel,
+                  });
                 }
-              : undefined,
+                return;
+              }
+              rawBuffer = applyDesktopProgressToBuffer(
+                rawBuffer,
+                phase,
+                chunk,
+              );
+              const preview = extractSubscriptionStreamPreview(rawBuffer);
+              if (preview.isToolCall) {
+                emitSubscriptionLiveStream({
+                  owner,
+                  taskId: task.id,
+                  phase: "tool",
+                  text: "",
+                  engine: step.engine,
+                  modelLabel: step.modelLabel,
+                });
+              } else if (preview.text) {
+                emitSubscriptionLiveStream({
+                  owner,
+                  taskId: task.id,
+                  phase: "streaming",
+                  text: preview.text,
+                  engine: step.engine,
+                  modelLabel: step.modelLabel,
+                });
+              }
+            },
+            task.agent ? 180_000 : undefined,
           );
           if (closed || !running.has(task.id)) return;
           if (result.busy && isQueuedJob) {
@@ -1149,9 +1164,10 @@ export function useSubscriptionPriority(owner: string) {
             createCooldownTimestamp(),
           );
           void fetchAccountQuota(owner, step.profile, true);
-          // The CLI might already have consumed quota. Only an explicit
-          // "busy" before launch is safe to automatically retry for agents.
-          if (task.agent) break;
+          // 仅当本账号已产生实质输出时保守停止自动切换；零输出（启动/审批/限流挂起）允许自动故障转移
+          const hadSubstantialOutput =
+            sawStreamText || rawBuffer.trim().length > 0;
+          if (task.agent && hadSubstantialOutput) break;
         } catch {
           if (closed || !running.has(task.id)) return;
           if (streamToMainChat) {
@@ -1170,7 +1186,9 @@ export function useSubscriptionPriority(owner: string) {
             createCooldownTimestamp(),
           );
           void fetchAccountQuota(owner, step.profile, true);
-          if (task.agent) break;
+          const hadSubstantialOutput =
+            sawStreamText || rawBuffer.trim().length > 0;
+          if (task.agent && hadSubstantialOutput) break;
         }
       }
 

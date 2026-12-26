@@ -547,4 +547,53 @@ describe("subscription-router 自由路由策略", () => {
     expect(pickTierEffort("standard", ["none", "minimal", "low", "medium", "high"], "none")).toBe("medium");
     expect(pickTierEffort("simple", ["none", "minimal", "low", "medium"], "low")).toBe("low");
   });
+
+  it("带图岗位任务（preferCodexForVision）在 Codex 健康时优先原生直传识图，不可用时回退 Antigravity", () => {
+    const planWithCodex = planSubscriptionRoute({
+      accounts: baseAccounts,
+      readyEngines: new Set(["codex", "antigravity"]),
+      quotasByProfile: {
+        "ag-full": [{ group: "Gemini Models", window: "每周", remaining: 100, reset: null }],
+        "cx-high": [{ group: "Codex", window: "每周", remaining: 60, reset: null }],
+      },
+      modelsByProfile: {
+        "ag-full": antigravityModels,
+        "cx-high": codexModels,
+      },
+      cooldownsByKey: {},
+      tier: "simple",
+      needsVision: true,
+      antigravityVision: true,
+      preferCodexForVision: true,
+      supportsModels: true,
+    });
+    expect(planWithCodex[0]?.engine).toBe("codex");
+    expect(planWithCodex[0]?.profile).toBe("cx-high");
+    expect(planWithCodex.some((item) => item.engine === "antigravity")).toBe(true);
+
+    const now = 1_700_000_000_000;
+    const planFallback = planSubscriptionRoute({
+      accounts: baseAccounts,
+      readyEngines: new Set(["codex", "antigravity"]),
+      quotasByProfile: {
+        "ag-full": [{ group: "Gemini Models", window: "每周", remaining: 100, reset: null }],
+        "cx-high": [{ group: "Codex", window: "每周", remaining: 0, reset: null }],
+      },
+      modelsByProfile: {
+        "ag-full": antigravityModels,
+        "cx-high": codexModels,
+      },
+      cooldownsByKey: {
+        [subscriptionCooldownKey("cx-low", "codex")]: now + 60_000,
+      },
+      tier: "simple",
+      needsVision: true,
+      antigravityVision: true,
+      preferCodexForVision: true,
+      supportsModels: true,
+      now,
+    });
+    expect(planFallback[0]?.engine).toBe("antigravity");
+    expect(planFallback[0]?.profile).toBe("ag-full");
+  });
 });

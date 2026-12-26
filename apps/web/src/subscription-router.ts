@@ -100,6 +100,8 @@ export interface PlanSubscriptionRouteInput {
   antigravityVision?: boolean;
   /** 桌面端 v1.22.0+ 支持 Antigravity 原生 search_web 联网检索。 */
   antigravitySearch?: boolean;
+  /** 岗位带图任务优先路由至 Codex 原生 Base64 直传识图，避免无头 read_file 工具审批挂起。 */
+  preferCodexForVision?: boolean;
   /** 是否允许在带图（且非联网）任务中，于 Codex 全部耗尽或冷却时降级剥离图片转交 Antigravity。 */
   allowVisionTextFallback?: boolean;
   supportsModels?: boolean;
@@ -482,6 +484,12 @@ export function planSubscriptionRoute(
       const isCoolingDown = accountCooldown > now || groupCooldown > now;
       const cooldownPenalty = isCoolingDown ? -1000 : 0;
       const visionFallbackPenalty = stripImages ? VISION_FALLBACK_PENALTY : 0;
+      const directVisionBonus =
+        input.needsVision &&
+        input.preferCodexForVision &&
+        account.engine === "codex"
+          ? 80
+          : 0;
 
       const score = Math.round(
         remainingScore +
@@ -489,7 +497,8 @@ export function planSubscriptionRoute(
           healthBonus +
           exhaustedPenalty +
           cooldownPenalty +
-          visionFallbackPenalty,
+          visionFallbackPenalty +
+          directVisionBonus,
       );
       const remainingLabel =
         remaining === null
