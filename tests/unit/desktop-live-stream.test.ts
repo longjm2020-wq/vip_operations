@@ -6,6 +6,12 @@ import {
   getDesktopLiveStreamStatus,
   revokeDesktopLiveStreamToken,
 } from "../../apps/api/src/modules/workspace/desktop-live-stream.js";
+import {
+  buildSilentPcm16kBase64,
+  buildWsConnectEvent,
+  extractServerLiveEvents,
+  unwrapLiveStreamEnvelope,
+} from "../../apps/web/src/desktop-live-stream-helpers.js";
 
 const mockActorContext = {
   requestId: "req-live-test-1",
@@ -155,5 +161,109 @@ describe("Gemini Live v1beta desktop live stream", () => {
       authToken: "auth_tokens/tok_123456",
     });
     expect(revoked).toEqual({ revoked: true });
+  });
+
+  it("前端辅助函数正确解包 Envelope data 包装并兼容裸对象与异常输入", () => {
+    const wrapped = {
+      data: {
+        configured: true,
+        source: "env",
+        defaultModel: "gemini-live-1",
+        supportedModels: ["gemini-live-1", "gemini-live-duplex-1"],
+        apiVersion: "v1beta",
+        hint: "ready",
+      },
+      requestId: "req-1",
+    };
+    expect(
+      unwrapLiveStreamEnvelope<{ configured: boolean; source: string }>(wrapped),
+    ).toMatchObject({ configured: true, source: "env" });
+
+    const bare = { configured: false, apiVersion: "v1beta" };
+    expect(unwrapLiveStreamEnvelope<{ configured: boolean }>(bare)).toEqual(bare);
+
+    expect(unwrapLiveStreamEnvelope(null)).toBeNull();
+    expect(unwrapLiveStreamEnvelope("invalid")).toBeNull();
+    expect(unwrapLiveStreamEnvelope([])).toBeNull();
+    expect(unwrapLiveStreamEnvelope({ data: null })).toBeNull();
+    expect(unwrapLiveStreamEnvelope({ data: [] })).toBeNull();
+  });
+
+  it("buildWsConnectEvent 生成官方 interaction.connect 握手帧", () => {
+    expect(buildWsConnectEvent("inter_live_123")).toEqual({
+      event_type: "interaction.connect",
+      id: "inter_live_123",
+    });
+  });
+
+  it("extractServerLiveEvents 同时支持单事件、批帧与损坏 JSON 容错", () => {
+    expect(
+      extractServerLiveEvents(
+        JSON.stringify({ event_type: "output.transcript.delta", text: "你好" }),
+      ),
+    ).toEqual([{ event_type: "output.transcript.delta", text: "你好" }]);
+
+    expect(
+      extractServerLiveEvents(
+        JSON.stringify({
+          events: [
+            { event_type: "interaction.connected" },
+            null,
+            "skip",
+            { event_type: "output.interrupted" },
+          ],
+        }),
+      ),
+    ).toEqual([
+      { event_type: "interaction.connected" },
+      { event_type: "output.interrupted" },
+    ]);
+
+    expect(extractServerLiveEvents("{broken json")).toEqual([]);
+    expect(extractServerLiveEvents("[]")).toEqual([]);
+  });
+
+  it("buildSilentPcm16kBase64(200) 生成 6400 字节全零 PCM 的合法 Base64", () => {
+    const b64 = buildSilentPcm16kBase64(200);
+    const decoded = Buffer.from(b64, "base64");
+    expect(decoded.length).toBe(6400);
+    expect(decoded.every((byte) => byte === 0)).toBe(true);
+  });
+
+  it("上游返回 401/403 时抛出含鉴权失败提示的 502 错误且不泄露主密钥", async () => {
+    process.env.GEMINI_API_KEY = "AIzaSy-invalid-secret-key-999";
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    globalThis.fetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            error: {
+              status: "PERMISSION_DENIED",
+              message: "API key AIzaSy-invalid-secret-key-999 rejected",
+            },
+          }),
+          { status: 403, headers: { "Content-Type": "application/json" } },
+        ),
+    ) as typeof fetch;
+
+    await expect(
+      createDesktopLiveStreamSession(mockActorContext, {
+        model: "gemini-live-1",
+      }),
+    ).rejects.toSatisfy((err: unknown) => {
+      const e = err as { status?: number; response?: { error?: { message?: string } }; message?: string };
+      const msg = e.response?.error?.message || e.message || "";
+      return (
+        e.status === 502 &&
+        msg.includes("鉴权失败") &&
+        !JSON.stringify(e).includes("AIzaSy-invalid-secret-key-999")
+      );
+    });
+
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    const logLine = String(warnSpy.mock.calls[0]?.[0] ?? "");
+    expect(logLine).not.toContain("AIzaSy-invalid-secret-key-999");
+    expect(logLine).toContain("PERMISSION_DENIED");
+    expect(logLine).toContain("[REDACTED_KEY]");
   });
 });

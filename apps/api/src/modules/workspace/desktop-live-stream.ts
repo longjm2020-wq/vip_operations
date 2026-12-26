@@ -140,6 +140,56 @@ function normalizeTokenSegment(rawToken: string): string {
   return tail;
 }
 
+/** 对上游错误文本脱敏并截断，防止任何密钥或临时令牌泄露到日志或前端。 */
+function sanitizeUpstreamText(raw: string): string {
+  return raw
+    .replace(/AIza[A-Za-z0-9_-]+/g, "[REDACTED_KEY]")
+    .replace(/auth_tokens\/[^\s"'&]+/g, "auth_tokens/[REDACTED]")
+    .replace(/Bearer\s+[^\s"']+/gi, "Bearer [REDACTED]")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 160);
+}
+
+/** 安全提取上游非 2xx 响应中的错误码与脱敏说明。 */
+async function readSafeUpstreamError(resp: Response): Promise<{
+  upstreamCode?: string;
+  upstreamMessage?: string;
+}> {
+  try {
+    const body = (await resp.json()) as {
+      error?: { status?: unknown; code?: unknown; message?: unknown };
+    };
+    const err = body?.error;
+    const rawCode =
+      typeof err?.status === "string"
+        ? err.status
+        : typeof err?.code === "string" || typeof err?.code === "number"
+          ? String(err.code)
+          : "";
+    const rawMessage = typeof err?.message === "string" ? err.message : "";
+    return {
+      ...(rawCode ? { upstreamCode: sanitizeUpstreamText(rawCode) } : {}),
+      ...(rawMessage
+        ? { upstreamMessage: sanitizeUpstreamText(rawMessage) }
+        : {}),
+    };
+  } catch {
+    return {};
+  }
+}
+
+/** 按 HTTP 状态码生成清晰的中文错误提示。 */
+function formatUpstreamFailureMessage(action: string, status: number): string {
+  if (status === 401 || status === 403) {
+    return `Gemini Live 鉴权失败（HTTP ${status}），请检查服务端 GEMINI_API_KEY 是否有效且具备 Gemini Live API 权限。`;
+  }
+  if (status === 429) {
+    return `Gemini Live 触发配额限流（HTTP 429），请稍后重试或检查 API 配额。`;
+  }
+  return `Gemini Live ${action}失败（HTTP ${status}），请检查 API Key 与模型配额。`;
+}
+
 /** 创建 Gemini Live v1beta 实时看屏会话并签发 interaction-scoped 临时令牌。 */
 export async function createDesktopLiveStreamSession(
   c: Context,
@@ -183,17 +233,19 @@ export async function createDesktopLiveStreamSession(
     signal: AbortSignal.timeout(20_000),
   });
   if (!createResp.ok) {
+    const detail = await readSafeUpstreamError(createResp);
     console.warn(
       JSON.stringify({
         event: "desktop_live_stream_create_failed",
         requestId: c.requestId,
         model,
         upstreamStatus: createResp.status,
+        ...detail,
       }),
     );
     fail(
       "LIVE_STREAM_UPSTREAM_ERROR",
-      `Gemini Live 会话创建失败（HTTP ${createResp.status}），请检查 API Key 与模型配额。`,
+      formatUpstreamFailureMessage("会话创建", createResp.status),
       502,
     );
   }
@@ -216,16 +268,18 @@ export async function createDesktopLiveStreamSession(
     },
   );
   if (!tokenResp.ok) {
+    const detail = await readSafeUpstreamError(tokenResp);
     console.warn(
       JSON.stringify({
         event: "desktop_live_stream_token_failed",
         requestId: c.requestId,
         upstreamStatus: tokenResp.status,
+        ...detail,
       }),
     );
     fail(
       "LIVE_STREAM_UPSTREAM_ERROR",
-      `Gemini Live 临时令牌签发失败（HTTP ${tokenResp.status}）。`,
+      formatUpstreamFailureMessage("临时令牌签发", tokenResp.status),
       502,
     );
   }
@@ -268,9 +322,18 @@ export async function exchangeDesktopLiveWebRtcSdp(
     },
   );
   if (!resp.ok) {
+    const detail = await readSafeUpstreamError(resp);
+    console.warn(
+      JSON.stringify({
+        event: "desktop_live_stream_webrtc_failed",
+        requestId: c.requestId,
+        upstreamStatus: resp.status,
+        ...detail,
+      }),
+    );
     fail(
       "LIVE_STREAM_WEBRTC_ERROR",
-      `Gemini Live WebRTC 握手失败（HTTP ${resp.status}）。`,
+      formatUpstreamFailureMessage("WebRTC 握手", resp.status),
       502,
     );
   }

@@ -22,6 +22,12 @@ import {
   type LivePerceptionStatus,
   type LiveStreamOcrToken,
 } from "./desktop-client";
+import {
+  buildSilentPcm16kBase64,
+  buildWsConnectEvent,
+  extractServerLiveEvents,
+  unwrapLiveStreamEnvelope,
+} from "./desktop-live-stream-helpers";
 
 type RollingCaption = {
   key: string;
@@ -43,6 +49,7 @@ export function AssistantDesktopLiveStream({
   const [expanded, setExpanded] = useState(false);
   const [perception, setPerception] = useState<LivePerceptionStatus | null>(null);
   const [liveStatus, setLiveStatus] = useState<DesktopLiveStreamStatus | null>(null);
+  const [statusError, setStatusError] = useState("");
   const [ocrWatching, setOcrWatching] = useState(false);
   const [ocrFrame, setOcrFrame] = useState<{
     title: string;
@@ -69,6 +76,7 @@ export function AssistantDesktopLiveStream({
   const ocrTimerRef = useRef<number | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const wsFrameTimerRef = useRef<number | null>(null);
+  const wsKeepaliveTimerRef = useRef<number | null>(null);
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const dcRef = useRef<RTCDataChannel | null>(null);
   const mediaTracksRef = useRef<MediaStreamTrack[]>([]);
@@ -209,37 +217,40 @@ export function AssistantDesktopLiveStream({
 
   const handleServerEvent = useCallback(
     (rawText: string) => {
-      let msg: Record<string, unknown>;
-      try {
-        msg = JSON.parse(rawText) as Record<string, unknown>;
-      } catch {
-        return;
-      }
-      const evType = typeof msg.event_type === "string" ? msg.event_type : "";
-      if (evType === "output.transcript.start" || evType === "output.transcript.delta" || evType === "output.transcript.stop") {
-        const tid = String(msg.transcript_id ?? "default");
-        const src = msg.source === "user" ? "user" : "model";
-        const text = typeof msg.text === "string" ? msg.text : "";
-        appendCaption(tid, src, text, evType === "output.transcript.stop");
-        return;
-      }
-      if (evType === "output.interrupted") {
-        if (audioElRef.current) {
-          audioElRef.current.muted = false;
+      const events = extractServerLiveEvents(rawText);
+      for (const msg of events) {
+        const evType = typeof msg.event_type === "string" ? msg.event_type : "";
+        if (
+          evType === "output.transcript.start" ||
+          evType === "output.transcript.delta" ||
+          evType === "output.transcript.stop"
+        ) {
+          const tid = String(msg.transcript_id ?? "default");
+          const src = msg.source === "user" ? "user" : "model";
+          const text = typeof msg.text === "string" ? msg.text : "";
+          appendCaption(tid, src, text, evType === "output.transcript.stop");
+          continue;
         }
-        return;
-      }
-      if (evType === "function_call") {
-        void handleFunctionCall(msg);
-        return;
-      }
-      if (evType === "interaction.requires_reconnection") {
-        setStreamError("会话正在自动续连，请保持画面共享…");
-        return;
-      }
-      if (evType === "error") {
-        const errObj = msg.error as { message?: string; code?: string } | undefined;
-        setStreamError(errObj?.message || errObj?.code || "实时视频流出现异常");
+        if (evType === "output.interrupted") {
+          if (audioElRef.current) {
+            audioElRef.current.muted = false;
+          }
+          continue;
+        }
+        if (evType === "function_call") {
+          void handleFunctionCall(msg);
+          continue;
+        }
+        if (evType === "interaction.requires_reconnection") {
+          setStreamError("会话正在自动续连，请保持画面共享…");
+          continue;
+        }
+        if (evType === "error") {
+          const errObj = msg.error as
+            | { message?: string; code?: string }
+            | undefined;
+          setStreamError(errObj?.message || errObj?.code || "实时视频流出现异常");
+        }
       }
     },
     [appendCaption, handleFunctionCall],
@@ -250,16 +261,22 @@ export function AssistantDesktopLiveStream({
       window.clearInterval(wsFrameTimerRef.current);
       wsFrameTimerRef.current = null;
     }
+    if (wsKeepaliveTimerRef.current !== null) {
+      window.clearInterval(wsKeepaliveTimerRef.current);
+      wsKeepaliveTimerRef.current = null;
+    }
     if (wsRef.current) {
+      // 先清空引用再关闭，确保 onclose 能准确区分主动停止与异常断开
+      const socket = wsRef.current;
+      wsRef.current = null;
       try {
-        if (wsRef.current.readyState === WebSocket.OPEN) {
-          wsRef.current.send(JSON.stringify({ event_type: "interaction.complete" }));
+        if (socket.readyState === WebSocket.OPEN) {
+          socket.send(JSON.stringify({ event_type: "interaction.complete" }));
         }
-        wsRef.current.close();
+        socket.close();
       } catch {
         /* 忽略关闭异常 */
       }
-      wsRef.current = null;
     }
     if (dcRef.current) {
       try {
@@ -324,9 +341,21 @@ export function AssistantDesktopLiveStream({
 
   useEffect(() => {
     if (!expanded) return;
+    setStatusError("");
     void api("/my-workspace/assistant/desktop/live-stream/status", "GET")
-      .then((res) => setLiveStatus(res as DesktopLiveStreamStatus))
-      .catch(() => {});
+      .then((res) => {
+        const status = unwrapLiveStreamEnvelope<DesktopLiveStreamStatus>(res);
+        if (!status || typeof status.configured !== "boolean") {
+          setStatusError("读取 Gemini Live 状态返回格式异常，请稍后重试。");
+          return;
+        }
+        setLiveStatus(status);
+      })
+      .catch((err) => {
+        setStatusError(
+          (err as Error)?.message || "读取 Gemini Live 配置状态失败，请稍后重试。",
+        );
+      });
     if (hasBridge) {
       void getLivePerceptionStatus()
         .then((res) => setPerception(res))
@@ -375,15 +404,21 @@ export function AssistantDesktopLiveStream({
     setStreamState("connecting");
     setStreamMode("desktop-ws");
     try {
-      const session = (await api(
+      const rawSession = await api(
         "/my-workspace/assistant/desktop/live-stream/session",
         "POST",
         { model: selectedModel },
-      )) as DesktopLiveStreamSession;
+      );
+      const session = unwrapLiveStreamEnvelope<DesktopLiveStreamSession>(rawSession);
+      if (!session?.wsUrl || !session.interactionId || !session.authToken) {
+        throw new Error("服务端未返回有效的 Gemini Live 会话信息，请稍后重试。");
+      }
       sessionRef.current = session;
       const ws = new WebSocket(session.wsUrl);
       wsRef.current = ws;
       ws.onopen = () => {
+        // 按官方 Live Interactions 协议先发送 interaction.connect 握手帧
+        ws.send(JSON.stringify(buildWsConnectEvent(session.interactionId)));
         setStreamState("connected");
         // 按 1 FPS 推送 <= 44KB 的自适应 JPEG 帧（不抢焦点、无需选屏弹窗）
         const pushFrame = async () => {
@@ -407,6 +442,23 @@ export function AssistantDesktopLiveStream({
         wsFrameTimerRef.current = window.setInterval(() => {
           void pushFrame();
         }, 1000);
+        // gemini-live-duplex-1 直连 WebSocket 需持续发送 16kHz 静音 PCM 帧保活
+        if (selectedModel === "gemini-live-duplex-1") {
+          const silentPcmB64 = buildSilentPcm16kBase64(200);
+          wsKeepaliveTimerRef.current = window.setInterval(() => {
+            if (ws.readyState !== WebSocket.OPEN) return;
+            try {
+              ws.send(
+                JSON.stringify({
+                  event_type: "input.audio.append",
+                  data: silentPcmB64,
+                }),
+              );
+            } catch {
+              /* 连接中断将由 onclose 统一清理 */
+            }
+          }, 200);
+        }
       };
       ws.onmessage = (ev) => {
         if (typeof ev.data === "string") handleServerEvent(ev.data);
@@ -415,12 +467,29 @@ export function AssistantDesktopLiveStream({
         setStreamError("Gemini Live WebSocket 连接失败，请检查网络或 API Key 配置。");
         setStreamState("error");
       };
-      ws.onclose = () => {
+      ws.onclose = (ev) => {
+        const unexpected =
+          wsRef.current === ws && ev.code !== 1000 && ev.code !== 1005;
+        if (wsRef.current === ws) {
+          wsRef.current = null;
+        }
         if (wsFrameTimerRef.current !== null) {
           window.clearInterval(wsFrameTimerRef.current);
           wsFrameTimerRef.current = null;
         }
-        setStreamState((prev) => (prev === "error" ? prev : "idle"));
+        if (wsKeepaliveTimerRef.current !== null) {
+          window.clearInterval(wsKeepaliveTimerRef.current);
+          wsKeepaliveTimerRef.current = null;
+        }
+        if (unexpected) {
+          const reasonText = ev.reason ? `：${ev.reason}` : "";
+          setStreamError(
+            `Gemini Live WebSocket 已断开（代码 ${ev.code}${reasonText}），请检查网络或服务端 API Key。`,
+          );
+          setStreamState("error");
+        } else {
+          setStreamState((prev) => (prev === "error" ? prev : "idle"));
+        }
         setStreamMode("none");
       };
     } catch (err) {
@@ -461,17 +530,26 @@ export function AssistantDesktopLiveStream({
         vTrack.onended = () => stopLiveStream();
       }
 
-      const session = (await api(
+      const rawSession = await api(
         "/my-workspace/assistant/desktop/live-stream/session",
         "POST",
         { model: selectedModel },
-      )) as DesktopLiveStreamSession;
+      );
+      const session = unwrapLiveStreamEnvelope<DesktopLiveStreamSession>(rawSession);
+      if (!session?.interactionId || !session.authToken) {
+        throw new Error("服务端未返回有效的 Gemini Live 会话信息，请稍后重试。");
+      }
       sessionRef.current = session;
 
       const pc = new RTCPeerConnection();
       pcRef.current = pc;
       for (const track of tracks) {
         pc.addTrack(track, track.kind === "video" ? displayStream : micStream!);
+      }
+      // 无麦克风时显式声明 recvonly 音频轨，确保仍可接收模型语音流
+      const hasLocalAudio = tracks.some((tr) => tr.kind === "audio");
+      if (!hasLocalAudio && typeof pc.addTransceiver === "function") {
+        pc.addTransceiver("audio", { direction: "recvonly" });
       }
       pc.ontrack = (ev) => {
         if (audioElRef.current && ev.streams[0]) {
@@ -486,21 +564,35 @@ export function AssistantDesktopLiveStream({
         if (typeof ev.data === "string") handleServerEvent(ev.data);
       };
       pc.onconnectionstatechange = () => {
-        if (pc.connectionState === "failed" || pc.connectionState === "closed") {
+        if (pc.connectionState === "failed") {
+          stopLiveStream();
+          setStreamError(
+            "Gemini Live WebRTC 连接失败，请检查网络环境或防火墙设置。",
+          );
+          setStreamState("error");
+          return;
+        }
+        if (pc.connectionState === "closed") {
           stopLiveStream();
         }
       };
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
-      const { answerSdp } = (await api(
+      const offerSdp = pc.localDescription?.sdp || offer.sdp || "";
+      const rawSdp = await api(
         "/my-workspace/assistant/desktop/live-stream/webrtc-sdp",
         "POST",
         {
           interactionId: session.interactionId,
           authToken: session.authToken,
-          offerSdp: offer.sdp || "",
+          offerSdp,
         },
-      )) as { answerSdp: string };
+      );
+      const sdpPayload = unwrapLiveStreamEnvelope<{ answerSdp?: string }>(rawSdp);
+      const answerSdp = sdpPayload?.answerSdp || "";
+      if (!answerSdp) {
+        throw new Error("Gemini Live 未返回有效的 WebRTC Answer SDP。");
+      }
       await pc.setRemoteDescription({ type: "answer", sdp: answerSdp });
     } catch (err) {
       stopLiveStream();
@@ -745,6 +837,14 @@ export function AssistantDesktopLiveStream({
               )}
             </Space>
 
+            {statusError && (
+              <Alert
+                type="warning"
+                showIcon
+                style={{ marginTop: 6 }}
+                title={statusError}
+              />
+            )}
             {streamError && (
               <Alert
                 type="error"
@@ -754,25 +854,31 @@ export function AssistantDesktopLiveStream({
               />
             )}
 
-            {streamState === "connected" && (
-              <div style={{ marginTop: 6, display: "flex", gap: 6 }}>
-                <Input
-                  size="small"
-                  value={promptText}
-                  onChange={(e) => setPromptText(e.target.value)}
-                  onPressEnter={sendTextBargeIn}
-                  placeholder="即时打断提问，如：我该点哪里播放歌单？"
-                />
-                <Button
-                  size="small"
-                  type="primary"
-                  icon={<SendOutlined />}
-                  onClick={sendTextBargeIn}
-                >
-                  发送
-                </Button>
-              </div>
-            )}
+            {streamState === "connected" &&
+              (selectedModel === "gemini-live-duplex-1" ? (
+                <p style={{ margin: "6px 0 0", fontSize: 11, opacity: 0.72 }}>
+                  当前为 gemini-live-duplex-1 全双工模式，不支持离散文字打断；请使用
+                  WebRTC 语音实时打断，或切回 gemini-live-1 使用文字提问。
+                </p>
+              ) : (
+                <div style={{ marginTop: 6, display: "flex", gap: 6 }}>
+                  <Input
+                    size="small"
+                    value={promptText}
+                    onChange={(e) => setPromptText(e.target.value)}
+                    onPressEnter={sendTextBargeIn}
+                    placeholder="即时打断提问，如：我该点哪里播放歌单？"
+                  />
+                  <Button
+                    size="small"
+                    type="primary"
+                    icon={<SendOutlined />}
+                    onClick={sendTextBargeIn}
+                  >
+                    发送
+                  </Button>
+                </div>
+              ))}
 
             {captions.length > 0 && (
               <div
