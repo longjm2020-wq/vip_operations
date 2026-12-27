@@ -743,9 +743,18 @@ test("经营决策可直接填写三端反馈，保存压仓标记后继续销�
   await expect(drawer.getByText("继续销售", { exact: true })).toBeVisible();
   await expect(drawer.getByText("高退货率", { exact: true })).toBeVisible();
   const evidence = drawer.getByText("统计窗口", { exact: true });
-  await expect(evidence).toBeHidden();
-  await drawer.getByText("销售数据端 · 自动判断依据", { exact: true }).click();
   await expect(evidence).toBeVisible();
+  const salesHeading = await drawer
+    .getByRole("heading", { name: "销售数据与确认" })
+    .boundingBox();
+  const supplyHeading = await drawer
+    .getByRole("heading", { name: "生产采购端" })
+    .boundingBox();
+  expect(salesHeading!.y).toBeLessThan(supplyHeading!.y);
+  await expect(
+    drawer.locator(".product-decision-verdict").first(),
+  ).toBeVisible();
+  await expect(drawer.getByText("不达标", { exact: true })).toBeVisible();
   await expect(
     drawer.getByRole("link", { name: "查看经营分析" }),
   ).toHaveAttribute("href", "/analytics/compass?styleNo=XFA32102");
@@ -785,7 +794,9 @@ test("从三端反馈进入经营分析时按该款号查询", async ({ page }) 
     route.fulfill({ json: { data: { empty: true, sources: [] } } }),
   );
   const drawer = page.getByRole("dialog");
-  await drawer.getByText("销售数据端 · 自动判断依据", { exact: true }).click();
+  await expect(
+    drawer.getByText("销售数据端 · 自动判断依据", { exact: true }),
+  ).toBeVisible();
   const dashboardResponse = (styleNo: string) =>
     page.waitForResponse((response) => {
       const url = new URL(response.url());
@@ -851,9 +862,9 @@ for (const stock of ["available", "interrupted"] as const) {
     await expect(
       judgment.getByText("待补退货数据", { exact: true }),
     ).toHaveCount(0);
-    await drawer
-      .getByText("销售数据端 · 自动判断依据", { exact: true })
-      .click();
+    await expect(
+      drawer.getByText("销售数据端 · 自动判断依据", { exact: true }),
+    ).toBeVisible();
     const details = drawer
       .getByRole("alert")
       .filter({ hasText: "零销量 · 在售与库存核实" });

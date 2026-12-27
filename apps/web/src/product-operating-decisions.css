@@ -180,13 +180,19 @@ body:has(.product-decision-drawer) .workspace-companion-host {
 }
 .product-decision-overview,
 .product-decision-card {
-  padding: 12px;
-  border: 1px solid var(--app-glass-border);
-  border-radius: 8px;
+  padding: 14px;
+  border: 1px solid var(--app-glass-border-strong, var(--app-glass-border));
+  border-radius: 10px;
+  background: rgba(16, 23, 39, 0.42);
+  box-shadow: inset 0 1px 0 var(--app-glass-highlight);
 }
 .product-decision-overview {
-  background: var(--app-glass-muted);
-  margin-bottom: 10px;
+  background: linear-gradient(
+    145deg,
+    rgba(24, 36, 62, 0.56) 0%,
+    rgba(13, 19, 34, 0.42) 100%
+  );
+  margin-bottom: 12px;
 }
 .product-decision-status-grid {
   display: grid;
@@ -195,7 +201,7 @@ body:has(.product-decision-drawer) .workspace-companion-host {
   margin: 0 0 8px;
 }
 .product-decision-status-grid dt {
-  margin-bottom: 3px;
+  margin-bottom: 4px;
   color: var(--app-secondary);
   font-size: 12px;
 }
@@ -203,19 +209,276 @@ body:has(.product-decision-drawer) .workspace-companion-host {
   margin: 0;
 }
 .product-decision-overview .product-decision-muted {
-  margin: 6px 0 0;
+  margin: 8px 0 0;
   overflow-wrap: anywhere;
 }
 .product-decision-feedback {
   display: grid;
-  gap: 10px;
+  gap: 12px;
 }
 .product-decision-card {
   min-width: 0;
 }
 .product-decision-card h3 {
-  margin: 0 0 8px;
+  margin: 0 0 10px;
   font-size: 14px;
+  font-weight: 600;
+  color: var(--app-text);
+}
+/* 销售数据与确认：置顶常驻展开，强化判断指标的语义层次 */
+.product-decision-sales-card {
+  background: linear-gradient(
+    160deg,
+    rgba(18, 28, 49, 0.58) 0%,
+    rgba(12, 18, 32, 0.46) 100%
+  );
+}
+.product-decision-sales-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.product-decision-sales-head h3 {
+  margin: 0;
+}
+.product-decision-head-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.product-decision-meta-chip,
+.product-decision-window-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--app-glass-border);
+  background: rgba(10, 16, 28, 0.48);
+  font-size: 12px;
+  color: var(--app-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.product-decision-meta-chip strong,
+.product-decision-window-chip strong {
+  color: var(--app-text);
+  font-weight: 500;
+}
+.product-decision-evidence-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--app-glass-border);
+  border-radius: 9px;
+  background: rgba(9, 14, 26, 0.46);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+.product-decision-evidence-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--app-glass-border);
+}
+.product-decision-evidence-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--app-text);
+}
+.product-decision-judge-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+@media (max-width: 520px) {
+  .product-decision-judge-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.product-decision-judge-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--app-glass-border);
+  border-left: 3px solid var(--app-border-strong);
+  background: rgba(18, 27, 46, 0.46);
+  transition: border-color 140ms var(--app-ease), background-color 140ms var(--app-ease);
+}
+.product-decision-judge-item[data-verdict="pass"] {
+  border-color: color-mix(in srgb, var(--app-success) 24%, var(--app-glass-border));
+  border-left-color: var(--app-success);
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--app-success) 8%, transparent) 0%,
+    rgba(16, 25, 42, 0.44) 60%
+  );
+}
+.product-decision-judge-item[data-verdict="fail"] {
+  border-color: color-mix(in srgb, var(--app-danger) 28%, var(--app-glass-border));
+  border-left-color: var(--app-danger);
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--app-danger) 10%, transparent) 0%,
+    rgba(16, 25, 42, 0.44) 60%
+  );
+}
+.product-decision-judge-item[data-verdict="pending"] {
+  border-color: color-mix(in srgb, var(--app-warning) 26%, var(--app-glass-border));
+  border-left-color: var(--app-warning);
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--app-warning) 9%, transparent) 0%,
+    rgba(16, 25, 42, 0.44) 60%
+  );
+}
+.product-decision-judge-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.product-decision-judge-label {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.product-decision-judge-label span {
+  font-size: 12px;
+  color: var(--app-secondary);
+}
+.product-decision-judge-label small {
+  font-size: 11px;
+  color: var(--app-subtle);
+  font-variant-numeric: tabular-nums;
+}
+.product-decision-verdict {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+  border: 1px solid transparent;
+  white-space: nowrap;
+  cursor: help;
+}
+.product-decision-verdict.is-pass {
+  color: var(--app-success);
+  background: color-mix(in srgb, var(--app-success) 14%, transparent);
+  border-color: color-mix(in srgb, var(--app-success) 34%, transparent);
+}
+.product-decision-verdict.is-fail {
+  color: var(--app-danger);
+  background: color-mix(in srgb, var(--app-danger) 15%, transparent);
+  border-color: color-mix(in srgb, var(--app-danger) 36%, transparent);
+}
+.product-decision-verdict.is-pending {
+  color: var(--app-warning);
+  background: color-mix(in srgb, var(--app-warning) 14%, transparent);
+  border-color: color-mix(in srgb, var(--app-warning) 34%, transparent);
+}
+.product-decision-metric-value {
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--app-text);
+  font-variant-numeric: tabular-nums;
+}
+.product-decision-ref-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.product-decision-ref-title {
+  font-size: 11.5px;
+  color: var(--app-subtle);
+}
+.product-decision-ref-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+@media (max-width: 520px) {
+  .product-decision-ref-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.product-decision-ref-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  background: rgba(18, 26, 44, 0.28);
+  font-variant-numeric: tabular-nums;
+}
+.product-decision-ref-label {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--app-secondary);
+}
+.product-decision-ref-label small {
+  font-size: 10.5px;
+  color: var(--app-subtle);
+}
+.product-decision-ref-item strong {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--app-text);
+}
+.product-decision-evidence-note {
+  margin: 0;
+  padding-top: 6px;
+  border-top: 1px dashed rgba(255, 255, 255, 0.07);
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--app-subtle);
+}
+.product-decision-quick-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.product-decision-quick-link {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--app-accent) 30%, var(--app-glass-border));
+  background: color-mix(in srgb, var(--app-accent) 10%, rgba(12, 18, 32, 0.4));
+  color: var(--app-accent-hover, var(--app-accent));
+  font-size: 12px;
+  line-height: 1.5;
+  text-decoration: none;
+  transition: background-color 140ms var(--app-ease), border-color 140ms var(--app-ease), color 140ms var(--app-ease);
+}
+.product-decision-quick-link:hover {
+  border-color: var(--app-accent-border);
+  background: var(--app-accent-soft);
+  color: var(--app-text);
+}
+.product-decision-confirm-block {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--app-glass-border);
+}
+.product-decision-confirm-block > .ant-form-item:last-child {
+  margin-bottom: 0;
 }
 .product-decision-drawer .ant-alert {
   margin: 8px 0;

@@ -6,7 +6,6 @@ import {
   Button,
   Checkbox,
   Collapse,
-  Descriptions,
   Drawer,
   Empty,
   Form,
@@ -37,10 +36,13 @@ import {
 } from "../../../packages/contracts/src/vip-operations-hub";
 import {
   clearanceReasonLabels,
+  evaluateOperatingEvidenceMetrics,
   operatingFeedbackSchema,
+  operatingMetricVerdictLabels,
   supplyReasonLabels,
   type OperatingDecisionHistory,
   type OperatingDecisionItem,
+  type OperatingEvidenceMetricKey,
   type OperatingFeedback,
 } from "../../../packages/contracts/src/product-operating-decisions";
 import { invalidSelectionImage } from "./selection-image-links";
@@ -891,7 +893,7 @@ function DecisionDrawer({
   return (
     <Drawer
       open
-      width="min(610px, 100vw)"
+      width="min(640px, 100vw)"
       title={
         item ? (
           <>
@@ -1007,6 +1009,259 @@ function DecisionDrawer({
             layout="vertical"
             disabled={!writable}
           >
+            {(() => {
+              const metricEvals = evaluateOperatingEvidenceMetrics(item.decision);
+              const evidenceDefs: {
+                key: OperatingEvidenceMetricKey;
+                label: string;
+                value: string;
+              }[] = [
+                {
+                  key: "coverage",
+                  label: "记录覆盖",
+                  value: `${evidence.coveredDays}/${evidence.expectedDays}天`,
+                },
+                {
+                  key: "salesQty",
+                  label: "销售量",
+                  value: metric(evidence.salesQty),
+                },
+                {
+                  key: "exposure",
+                  label: "曝光UV",
+                  value: metric(evidence.exposure),
+                },
+                {
+                  key: "detailViews",
+                  label: "商详UV",
+                  value: metric(evidence.detailViews),
+                },
+                {
+                  key: "clickRate",
+                  label: "CTR",
+                  value: metric(evidence.clickRate, true),
+                },
+                {
+                  key: "cartRate",
+                  label: "加购率",
+                  value: metric(evidence.cartRate, true),
+                },
+                {
+                  key: "returnsQty",
+                  label: "退货件数",
+                  value: metric(evidence.returnsQty),
+                },
+                {
+                  key: "returnRate",
+                  label: "期间退货率",
+                  value: metric(evidence.returnRate, true),
+                },
+              ];
+              const judgedMetrics = evidenceDefs.filter(
+                (def) => metricEvals[def.key].participates,
+              );
+              const referenceMetrics = evidenceDefs.filter(
+                (def) => !metricEvals[def.key].participates,
+              );
+              return (
+                <section
+                  className="product-decision-card product-decision-sales-card"
+                  aria-labelledby="product-decision-sales"
+                >
+                  <div className="product-decision-sales-head">
+                    <h3 id="product-decision-sales">销售数据与确认</h3>
+                    <div className="product-decision-head-chips">
+                      <span className="product-decision-meta-chip">
+                        <span>售龄</span>{" "}
+                        <strong>
+                          {evidence.age == null ? "—" : `${evidence.age}天`}
+                        </strong>
+                      </span>
+                      <span className="product-decision-meta-chip">
+                        <span>数据截止</span>{" "}
+                        <strong>{evidence.source?.endDate || "—"}</strong>
+                      </span>
+                    </div>
+                  </div>
+                  <div
+                    className="product-decision-evidence-panel"
+                    aria-label="销售数据端 · 自动判断依据"
+                  >
+                    <div className="product-decision-evidence-meta">
+                      <span className="product-decision-evidence-title">
+                        销售数据端 · 自动判断依据
+                      </span>
+                      <span className="product-decision-window-chip">
+                        <span>统计窗口</span>{" "}
+                        <strong>
+                          {evidence.startDate
+                            ? `${evidence.startDate} 至 ${evidence.endDate}`
+                            : "—"}
+                        </strong>
+                      </span>
+                    </div>
+                    {evidence.issue && (
+                      <Alert type="warning" showIcon title={evidence.issue} />
+                    )}
+                    <div className="product-decision-judge-grid">
+                      {judgedMetrics.map((def) => {
+                        const evalItem = metricEvals[def.key];
+                        const verdict = evalItem.verdict ?? "pending";
+                        return (
+                          <div
+                            key={def.key}
+                            className="product-decision-judge-item"
+                            data-verdict={verdict}
+                          >
+                            <div className="product-decision-judge-top">
+                              <div className="product-decision-judge-label">
+                                <span>{def.label}</span>
+                                {evalItem.thresholdText && (
+                                  <small>{evalItem.thresholdText}</small>
+                                )}
+                              </div>
+                              <Tooltip title={evalItem.note}>
+                                <span
+                                  className={`product-decision-verdict is-${verdict}`}
+                                >
+                                  {operatingMetricVerdictLabels[verdict]}
+                                </span>
+                              </Tooltip>
+                            </div>
+                            <div className="product-decision-metric-value">
+                              {def.value}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                    {referenceMetrics.length > 0 && (
+                      <div className="product-decision-ref-section">
+                        <div className="product-decision-ref-title">
+                          其他参考指标（当前阶段不参与自动判断）
+                        </div>
+                        <div className="product-decision-ref-grid">
+                          {referenceMetrics.map((def) => {
+                            const evalItem = metricEvals[def.key];
+                            return (
+                              <div
+                                key={def.key}
+                                className="product-decision-ref-item"
+                              >
+                                <span className="product-decision-ref-label">
+                                  {def.label}
+                                  {evalItem.thresholdText && (
+                                    <small>{evalItem.thresholdText}</small>
+                                  )}
+                                </span>
+                                <strong>{def.value}</strong>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                    {availability && (
+                      <Alert
+                        type={
+                          availability.availableDays === evidence.expectedDays
+                            ? "info"
+                            : "warning"
+                        }
+                        title="零销量 · 在售与库存核实"
+                        description={
+                          <>
+                            <p className="product-decision-muted">
+                              每日在售库存和可售库存均大于 0：
+                              {availability.availableDays}/
+                              {evidence.expectedDays}天
+                              <br />
+                              可售库存为 0：{availability.zeroSaleableDays}
+                              天 · 在售库存为 0：
+                              {availability.zeroOnSaleDays}天 ·
+                              库存记录缺失：{availability.unknownDays}天
+                            </p>
+                            <p className="product-decision-muted">
+                              以上是罗盘每日库存快照。若有零值或缺失，请核对该款观察期内的库存变动和上下架记录。
+                            </p>
+                          </>
+                        }
+                      />
+                    )}
+                    <p className="product-decision-evidence-note">
+                      人工反馈优先，未给出人工结论的部分采用销售数据判断。按款号完整匹配罗盘款号报表，跨日UV累计未去重。CTR=商详UV/曝光UV，加购率=加购UV/商详UV。期间退货率可能超过100%，不等于同一批订单退货率。
+                    </p>
+                    {(canProductArchive || canAnalytics || canInventory) && (
+                      <div className="product-decision-quick-links">
+                        {canProductArchive && (
+                          <Link
+                            className="product-decision-quick-link"
+                            to="/products"
+                          >
+                            查看商品档案
+                          </Link>
+                        )}
+                        {canAnalytics && (
+                          <Link
+                            className="product-decision-quick-link"
+                            to={{
+                              pathname: "/analytics/compass",
+                              search: styleSearch,
+                            }}
+                          >
+                            查看经营分析
+                          </Link>
+                        )}
+                        {canInventory && (
+                          <Link
+                            className="product-decision-quick-link"
+                            to={{
+                              pathname: "/operations/vip/inventory",
+                              search: styleSearch,
+                            }}
+                          >
+                            查看库存与补货数量
+                          </Link>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                  <div className="product-decision-confirm-block">
+                    <Form.Item label="人工确认销售状态">
+                      <Radio.Group
+                        role="radiogroup"
+                        aria-label="人工确认销售状态"
+                        className="product-decision-options"
+                        optionType="button"
+                        size="small"
+                        value={draft.salesConfirmation}
+                        options={[
+                          { value: "auto", label: "采用规则建议" },
+                          { value: "keep", label: "确认继续销售" },
+                          { value: "stop", label: "确认停售" },
+                        ]}
+                        onChange={(event) =>
+                          change({ salesConfirmation: event.target.value })
+                        }
+                      />
+                    </Form.Item>
+                    {draft.salesConfirmation !== "auto" && (
+                      <Form.Item label="确认原因" required>
+                        <Input.TextArea
+                          aria-label="销售状态确认原因"
+                          rows={2}
+                          maxLength={1000}
+                          value={draft.confirmationReason}
+                          onChange={(event) =>
+                            change({ confirmationReason: event.target.value })
+                          }
+                        />
+                      </Form.Item>
+                    )}
+                  </div>
+                </section>
+              );
+            })()}
             <section
               className="product-decision-card"
               aria-labelledby="product-decision-supply"
@@ -1096,182 +1351,6 @@ function DecisionDrawer({
                 hasSavedNote={!!item.feedback.clearanceNote}
                 value={draft.clearanceNote}
                 onChange={(clearanceNote) => change({ clearanceNote })}
-              />
-            </section>
-            <section
-              className="product-decision-card"
-              aria-labelledby="product-decision-sales"
-            >
-              <h3 id="product-decision-sales">销售数据与确认</h3>
-              <Form.Item label="人工确认销售状态">
-                <Radio.Group
-                  role="radiogroup"
-                  aria-label="人工确认销售状态"
-                  className="product-decision-options"
-                  optionType="button"
-                  size="small"
-                  value={draft.salesConfirmation}
-                  options={[
-                    { value: "auto", label: "采用规则建议" },
-                    { value: "keep", label: "确认继续销售" },
-                    { value: "stop", label: "确认停售" },
-                  ]}
-                  onChange={(event) =>
-                    change({ salesConfirmation: event.target.value })
-                  }
-                />
-              </Form.Item>
-              {draft.salesConfirmation !== "auto" && (
-                <Form.Item label="确认原因" required>
-                  <Input.TextArea
-                    aria-label="销售状态确认原因"
-                    rows={2}
-                    maxLength={1000}
-                    value={draft.confirmationReason}
-                    onChange={(event) =>
-                      change({ confirmationReason: event.target.value })
-                    }
-                  />
-                </Form.Item>
-              )}
-              <Collapse
-                size="small"
-                items={[
-                  {
-                    key: "evidence",
-                    label: "销售数据端 · 自动判断依据",
-                    children: (
-                      <>
-                        {evidence.issue && (
-                          <Alert type="warning" title={evidence.issue} />
-                        )}
-                        <Descriptions
-                          size="small"
-                          column={2}
-                          items={[
-                            {
-                              key: "age",
-                              label: "售龄",
-                              children:
-                                evidence.age == null
-                                  ? "—"
-                                  : `${evidence.age}天`,
-                            },
-                            {
-                              key: "date",
-                              label: "数据截止",
-                              children: evidence.source?.endDate || "—",
-                            },
-                            {
-                              key: "window",
-                              label: "统计窗口",
-                              span: 2,
-                              children: evidence.startDate
-                                ? `${evidence.startDate} 至 ${evidence.endDate}`
-                                : "—",
-                            },
-                            {
-                              key: "coverage",
-                              label: "记录覆盖",
-                              children: `${evidence.coveredDays}/${evidence.expectedDays}天`,
-                            },
-                            {
-                              key: "sales",
-                              label: "销售量",
-                              children: metric(evidence.salesQty),
-                            },
-                            {
-                              key: "exposure",
-                              label: "曝光UV",
-                              children: metric(evidence.exposure),
-                            },
-                            {
-                              key: "detail",
-                              label: "商详UV",
-                              children: metric(evidence.detailViews),
-                            },
-                            {
-                              key: "ctr",
-                              label: "CTR",
-                              children: metric(evidence.clickRate, true),
-                            },
-                            {
-                              key: "cart",
-                              label: "加购率",
-                              children: metric(evidence.cartRate, true),
-                            },
-                            {
-                              key: "returns",
-                              label: "退货件数",
-                              children: metric(evidence.returnsQty),
-                            },
-                            {
-                              key: "rate",
-                              label: "期间退货率",
-                              children: metric(evidence.returnRate, true),
-                            },
-                          ]}
-                        />
-                        {availability && (
-                          <Alert
-                            type={
-                              availability.availableDays ===
-                              evidence.expectedDays
-                                ? "info"
-                                : "warning"
-                            }
-                            title="零销量 · 在售与库存核实"
-                            description={
-                              <>
-                                <p className="product-decision-muted">
-                                  每日在售库存和可售库存均大于 0：
-                                  {availability.availableDays}/
-                                  {evidence.expectedDays}天
-                                  <br />
-                                  可售库存为 0：{availability.zeroSaleableDays}
-                                  天 · 在售库存为 0：
-                                  {availability.zeroOnSaleDays}天 ·
-                                  库存记录缺失：{availability.unknownDays}天
-                                </p>
-                                <p className="product-decision-muted">
-                                  以上是罗盘每日库存快照。若有零值或缺失，请核对该款观察期内的库存变动和上下架记录。
-                                </p>
-                              </>
-                            }
-                          />
-                        )}
-                        <p className="product-decision-muted">
-                          人工反馈优先，未给出人工结论的部分采用销售数据判断。按款号完整匹配罗盘款号报表，跨日UV累计未去重。CTR=商详UV/曝光UV，加购率=加购UV/商详UV。期间退货率可能超过100%，不等于同一批订单退货率。
-                        </p>
-                        <Space wrap>
-                          {canProductArchive && (
-                            <Link to="/products">查看商品档案</Link>
-                          )}
-                          {canAnalytics && (
-                            <Link
-                              to={{
-                                pathname: "/analytics/compass",
-                                search: styleSearch,
-                              }}
-                            >
-                              查看经营分析
-                            </Link>
-                          )}
-                          {canInventory && (
-                            <Link
-                              to={{
-                                pathname: "/operations/vip/inventory",
-                                search: styleSearch,
-                              }}
-                            >
-                              查看库存与补货数量
-                            </Link>
-                          )}
-                        </Space>
-                      </>
-                    ),
-                  },
-                ]}
               />
             </section>
           </Form>

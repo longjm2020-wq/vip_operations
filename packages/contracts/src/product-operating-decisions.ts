@@ -395,3 +395,274 @@ export type OperatingDecisionHistory = {
   feedback: OperatingFeedback;
   decision: OperatingDecision | null;
 };
+
+export type OperatingMetricVerdict = "pass" | "fail" | "pending";
+export const operatingMetricVerdictLabels: Record<
+  OperatingMetricVerdict,
+  string
+> = {
+  pass: "达标",
+  fail: "不达标",
+  pending: "等待反馈",
+};
+export type OperatingEvidenceMetricKey =
+  | "coverage"
+  | "salesQty"
+  | "exposure"
+  | "detailViews"
+  | "clickRate"
+  | "cartRate"
+  | "returnsQty"
+  | "returnRate";
+export type OperatingEvidenceMetricEvaluation = {
+  key: OperatingEvidenceMetricKey;
+  /** 当前测试阶段该指标是否参与系统自动数据判断 */
+  participates: boolean;
+  verdict: OperatingMetricVerdict | null;
+  thresholdText: string | null;
+  note: string | null;
+};
+
+/**
+ * 与 evaluateOperatingDecision 严格同源的指标级达标评估：
+ * 仅对当前测试阶段真正参与自动判断的指标输出「达标 / 不达标 / 等待反馈」状态，
+ * 辅助参考指标标记 participates: false，避免误标。
+ */
+export function evaluateOperatingEvidenceMetrics(
+  decision: OperatingDecision,
+): Record<OperatingEvidenceMetricKey, OperatingEvidenceMetricEvaluation> {
+  const { phase, evidence, tags } = decision;
+  const allStockAvailable =
+    evidence.expectedDays > 0 &&
+    evidence.zeroSalesAvailability?.availableDays === evidence.expectedDays;
+  const zeroSalesUnverified = tags.includes("零销量待核实");
+  const isFirstPhase = phase === "首测";
+  const isRetestPhase = phase === "回测";
+  const isObservePhase = phase === "观察期";
+  const isRegularPhase = phase === "常测";
+  const hasSales = evidence.salesQty != null && evidence.salesQty > 0;
+  const exposureReady = evidence.exposure != null && evidence.exposure >= 2000;
+  const firstPhaseFull = evidence.age === 10 && exposureReady;
+
+  // 1. 记录覆盖（全阶段参与）
+  let coverageVerdict: OperatingMetricVerdict = "pending";
+  let coverageNote = "暂无有效观察窗口或缺少完整款号报表";
+  if (evidence.source && evidence.expectedDays > 0) {
+    if (evidence.coveredDays < evidence.expectedDays) {
+      coverageVerdict = "fail";
+      coverageNote = "观察窗口数据覆盖不足，缺失日期不补零";
+    } else if (evidence.issue && evidence.issue.includes("重复记录")) {
+      coverageVerdict = "fail";
+      coverageNote = evidence.issue;
+    } else {
+      coverageVerdict = "pass";
+      coverageNote = "观察窗口每日记录完整";
+    }
+  }
+
+  // 2. 销售量（全阶段参与）
+  let salesVerdict: OperatingMetricVerdict = "pending";
+  let salesNote = "观察窗口缺少有效销量";
+  if (evidence.salesQty != null) {
+    if (evidence.salesQty > 0) {
+      salesVerdict = "pass";
+      salesNote = "观察窗口已有销售，形成销售端允许补货依据";
+    } else if (isFirstPhase) {
+      if (
+        firstPhaseFull &&
+        evidence.detailViews != null &&
+        evidence.detailViews < 100 &&
+        evidence.cartRate != null &&
+        evidence.cartRate < 0.08 &&
+        allStockAvailable &&
+        !zeroSalesUnverified
+      ) {
+        salesVerdict = "fail";
+        salesNote = "首测满10天且全期在售有货无销量";
+      } else {
+        salesVerdict = "pending";
+        salesNote = zeroSalesUnverified
+          ? "零销量待核实：请确认观察期是否缺货或未上线"
+          : "首测继续观察中";
+      }
+    } else if (isRetestPhase) {
+      if (evidence.age === 20 && allStockAvailable && !zeroSalesUnverified) {
+        salesVerdict = "fail";
+        salesNote = "第11—20天全期在售有货无销量，回测失败";
+      } else {
+        salesVerdict = "pending";
+        salesNote =
+          evidence.age === 20
+            ? "零销量待核实：请核实观察期库存或上下架"
+            : "回测尚未满10天，继续观察";
+      }
+    } else if (isObservePhase) {
+      salesVerdict = "pending";
+      salesNote = "第21—30天为观察期，暂不自动判停售";
+    } else if (isRegularPhase) {
+      if (allStockAvailable && !zeroSalesUnverified) {
+        salesVerdict = "fail";
+        salesNote = "近30天全期在售有货但无销量";
+      } else {
+        salesVerdict = "pending";
+        salesNote = "零销量待核实：观察期存在缺货或库存记录缺失";
+      }
+    } else {
+      salesVerdict = "pending";
+      salesNote = "等待完整报表与售龄数据";
+    }
+  }
+
+  // 3. 曝光UV（仅首测参与）
+  const exposureEval: OperatingEvidenceMetricEvaluation = isFirstPhase
+    ? {
+        key: "exposure",
+        participates: true,
+        thresholdText: "≥ 2,000",
+        verdict:
+          evidence.exposure == null
+            ? "pending"
+            : evidence.exposure >= 2000
+              ? "pass"
+              : "pending",
+        note:
+          evidence.exposure == null
+            ? "缺少曝光样本"
+            : evidence.exposure >= 2000
+              ? "达到首测有效流量判断门槛"
+              : "曝光未满2,000，流量不足继续观察",
+      }
+    : {
+        key: "exposure",
+        participates: false,
+        verdict: null,
+        thresholdText: null,
+        note: null,
+      };
+
+  // 4. 商详UV（仅首测参与）
+  const detailViewsEval: OperatingEvidenceMetricEvaluation = isFirstPhase
+    ? {
+        key: "detailViews",
+        participates: true,
+        thresholdText: "≥ 100",
+        verdict:
+          evidence.detailViews == null
+            ? "pending"
+            : evidence.detailViews >= 100
+              ? "pass"
+              : firstPhaseFull
+                ? "fail"
+                : "pending",
+        note:
+          evidence.detailViews == null
+            ? "商详样本不足，暂不判首测失败"
+            : evidence.detailViews >= 100
+              ? "达到首测商详潜力门槛"
+              : firstPhaseFull
+                ? "首测满10天且曝光达标，商详UV低于100"
+                : "商详UV暂低于100，未满10天或曝光不足继续观察",
+      }
+    : {
+        key: "detailViews",
+        participates: false,
+        verdict: null,
+        thresholdText: null,
+        note: null,
+      };
+
+  // 5. 加购率（仅首测参与）
+  const cartRateEval: OperatingEvidenceMetricEvaluation = isFirstPhase
+    ? {
+        key: "cartRate",
+        participates: true,
+        thresholdText: "≥ 8%",
+        verdict:
+          evidence.cartRate == null
+            ? "pending"
+            : evidence.cartRate >= 0.08
+              ? "pass"
+              : firstPhaseFull
+                ? "fail"
+                : "pending",
+        note:
+          evidence.cartRate == null
+            ? "加购样本不足，暂不判首测失败"
+            : evidence.cartRate >= 0.08
+              ? "达到首测加购率潜力门槛"
+              : firstPhaseFull
+                ? "首测满10天且曝光达标，加购率低于8%"
+                : "加购率暂低于8%，未满10天或曝光不足继续观察",
+      }
+    : {
+        key: "cartRate",
+        participates: false,
+        verdict: null,
+        thresholdText: null,
+        note: null,
+      };
+
+  // 6. 期间退货率（仅常测且有销量时参与）
+  const returnRateParticipates = isRegularPhase && hasSales;
+  const returnRateEval: OperatingEvidenceMetricEvaluation =
+    returnRateParticipates
+      ? {
+          key: "returnRate",
+          participates: true,
+          thresholdText: "≤ 80%",
+          verdict:
+            evidence.returnRate == null
+              ? "pending"
+              : evidence.returnRate > 0.8
+                ? "fail"
+                : "pass",
+          note:
+            evidence.returnRate == null
+              ? "待补退货数据，销售端补货资格暂待确认"
+              : evidence.returnRate > 0.8
+                ? "近30天期间退货率超过80%，需人工复核停售"
+                : "近30天期间退货率未超过80%红线",
+        }
+      : {
+          key: "returnRate",
+          participates: false,
+          verdict: null,
+          thresholdText: null,
+          note: null,
+        };
+
+  return {
+    coverage: {
+      key: "coverage",
+      participates: true,
+      verdict: coverageVerdict,
+      thresholdText: "窗口全覆盖",
+      note: coverageNote,
+    },
+    salesQty: {
+      key: "salesQty",
+      participates: true,
+      verdict: salesVerdict,
+      thresholdText: "销量 > 0",
+      note: salesNote,
+    },
+    exposure: exposureEval,
+    detailViews: detailViewsEval,
+    clickRate: {
+      key: "clickRate",
+      participates: false,
+      verdict: null,
+      thresholdText: isFirstPhase ? "参考 ≥5%" : null,
+      note: null,
+    },
+    cartRate: cartRateEval,
+    returnsQty: {
+      key: "returnsQty",
+      participates: false,
+      verdict: null,
+      thresholdText: null,
+      note: null,
+    },
+    returnRate: returnRateEval,
+  };
+}

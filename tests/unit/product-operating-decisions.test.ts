@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   emptyOperatingFeedback,
   evaluateOperatingDecision,
+  evaluateOperatingEvidenceMetrics,
   operatingFeedbackSchema,
   type OperatingDay,
   type OperatingFeedback,
@@ -371,5 +372,121 @@ describe("product decisions: independent replenishment and sales rules", () => {
       operatingFeedbackSchema.parse({ ...allow, supplyReasons: ["fast"] })
         .supply,
     ).toBe("allow");
+  });
+
+  it("evaluates metric verdicts in lockstep with each testing phase rule", () => {
+    // 常测正常有销量且退货率 ≤ 80%
+    const regularPass = evaluateOperatingEvidenceMetrics(
+      decide(103, { salesQty: 1, returnsQty: 0.6 }),
+    );
+    expect(regularPass.coverage).toMatchObject({
+      participates: true,
+      verdict: "pass",
+    });
+    expect(regularPass.salesQty).toMatchObject({
+      participates: true,
+      verdict: "pass",
+    });
+    expect(regularPass.returnRate).toMatchObject({
+      participates: true,
+      verdict: "pass",
+    });
+    expect(regularPass.exposure.participates).toBe(false);
+    expect(regularPass.detailViews.participates).toBe(false);
+    expect(regularPass.cartRate.participates).toBe(false);
+    expect(regularPass.clickRate.participates).toBe(false);
+    expect(regularPass.returnsQty.participates).toBe(false);
+
+    // 常测高退货率 > 80% 与待补退货数据
+    expect(
+      evaluateOperatingEvidenceMetrics(decide(60, { salesQty: 10, returnsQty: 9 }))
+        .returnRate.verdict,
+    ).toBe("fail");
+    expect(
+      evaluateOperatingEvidenceMetrics(
+        decide(60, { salesQty: 10, returnsQty: null }),
+      ).returnRate.verdict,
+    ).toBe("pending");
+
+    // 常测零销量：全期有货 -> fail；存在缺货 -> pending；退货率不参与
+    const regularZeroAvail = evaluateOperatingEvidenceMetrics(
+      decide(60, { salesQty: 0, onSaleStock: 5, saleableStock: 5 }),
+    );
+    expect(regularZeroAvail.salesQty.verdict).toBe("fail");
+    expect(regularZeroAvail.returnRate.participates).toBe(false);
+    const regularZeroMissing = evaluateOperatingEvidenceMetrics(
+      decide(60, { salesQty: 0, onSaleStock: 0, saleableStock: 5 }),
+    );
+    expect(regularZeroMissing.salesQty.verdict).toBe("pending");
+
+    // 首测潜力款（8天×15=120 ≥ 100，加购 2/15=13.3% ≥ 8%）
+    const firstPotential = evaluateOperatingEvidenceMetrics(
+      decide(8, { exposure: 250, detailViews: 15, cartUsers: 2, salesQty: 1 }),
+    );
+    expect(firstPotential.exposure.verdict).toBe("pass");
+    expect(firstPotential.detailViews.verdict).toBe("pass");
+    expect(firstPotential.cartRate.verdict).toBe("pass");
+    expect(firstPotential.salesQty.verdict).toBe("pass");
+
+    // 首测满10天曝光达标，商详与加购不达标且全期有货零销
+    const firstFail = evaluateOperatingEvidenceMetrics(
+      decide(10, {
+        exposure: 250,
+        detailViews: 5,
+        cartUsers: 0,
+        salesQty: 0,
+        onSaleStock: 5,
+        saleableStock: 5,
+      }),
+    );
+    expect(firstFail.exposure.verdict).toBe("pass");
+    expect(firstFail.detailViews.verdict).toBe("fail");
+    expect(firstFail.cartRate.verdict).toBe("fail");
+    expect(firstFail.salesQty.verdict).toBe("fail");
+
+    // 首测未满10天曝光不足 -> pending
+    const firstPending = evaluateOperatingEvidenceMetrics(
+      decide(5, {
+        exposure: 100,
+        detailViews: 2,
+        cartUsers: 0,
+        salesQty: 0,
+      }),
+    );
+    expect(firstPending.exposure.verdict).toBe("pending");
+    expect(firstPending.detailViews.verdict).toBe("pending");
+    expect(firstPending.cartRate.verdict).toBe("pending");
+    expect(firstPending.salesQty.verdict).toBe("pending");
+
+    // 回测满20天全期有货零销 -> fail；未满20天 -> pending；观察期 -> pending
+    expect(
+      evaluateOperatingEvidenceMetrics(
+        decide(20, { salesQty: 0, onSaleStock: 3, saleableStock: 3 }),
+      ).salesQty.verdict,
+    ).toBe("fail");
+    expect(
+      evaluateOperatingEvidenceMetrics(
+        decide(15, { salesQty: 0, onSaleStock: 3, saleableStock: 3 }),
+      ).salesQty.verdict,
+    ).toBe("pending");
+    expect(
+      evaluateOperatingEvidenceMetrics(
+        decide(25, { salesQty: 0, onSaleStock: 3, saleableStock: 3 }),
+      ).salesQty.verdict,
+    ).toBe("pending");
+
+    // 覆盖不足 -> coverage 为 fail
+    const incomplete = days(20, { salesQty: 0 });
+    incomplete.splice(15, 1);
+    expect(
+      evaluateOperatingEvidenceMetrics(
+        evaluateOperatingDecision(
+          emptyOperatingFeedback(),
+          incomplete,
+          source,
+          today,
+        ),
+      ).coverage.verdict,
+    ).toBe("fail");
   });
 });
