@@ -60,6 +60,10 @@ import {
   updateLocalJushuitanProgress,
   recordLocalJushuitanFailure,
 } from "./modules/inventory/jushuitan.js";
+import {
+  previewJushuitanVirtualStock,
+  exportJushuitanVirtualStockWorkbook,
+} from "./modules/inventory/virtual-stock-export.js";
 import { replenishmentPolicy, saveReplenishmentPolicy } from "./modules/inventory/replenishment-policy.js";
 import { inventoryCalculationPolicy, saveInventoryCalculation } from "./modules/inventory/calculation-policy.js";
 import { listInventoryCalculationFields, saveInventoryCalculationField, deleteInventoryCalculationField, setInventoryCalculationFieldView } from "./modules/inventory/calculation-fields.js";
@@ -231,6 +235,35 @@ class InventoryController {
     res.setHeader("X-Source-Unmatched-Count", String(file.sourceUnmatchedCount));
     res.setHeader("Cache-Control", "no-store");
     res.send(file.buffer);
+  }
+  @Permission("inventory.read")
+  @Post("jushuitan/virtual-stock/preview")
+  @HttpCode(200)
+  jushuitanVirtualStockPreview(@Req() r: AuthRequest, @Body() b: unknown) {
+    return previewJushuitanVirtualStock(r.actor, b);
+  }
+  @Permission("inventory.read")
+  @Post("jushuitan/virtual-stock/export")
+  async jushuitanVirtualStockExport(
+    @Req() r: AuthRequest,
+    @Body() b: unknown,
+    @Res() res: Response,
+  ) {
+    const file = await exportJushuitanVirtualStockWorkbook(r.actor, b);
+    const encodedName = encodeURIComponent(file.fileName);
+    res.setHeader(
+      "Content-Type",
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    );
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="jushuitan-virtual-stock.xlsx"; filename*=UTF-8''${encodedName}`,
+    );
+    res.setHeader("X-Total-Count", String(file.totalCount));
+    res.setHeader("X-Boosted-Count", String(file.boostedCount));
+    res.setHeader("X-Warning-Count", String(file.warningCount));
+    res.setHeader("Cache-Control", "no-store");
+    res.status(200).send(file.buffer);
   }
   @Permission("inventory.adjust") @Post("jushuitan/settings") jushuitanSave(
     @Req() r: AuthRequest,

@@ -760,3 +760,112 @@
   margin-top: 8px;
   overflow: auto;
 }
+
+/* 【聚水潭虚拟库存导出】抽屉样式 */
+.virtual-stock-export-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.virtual-stock-export-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+
+.virtual-stock-control-label {
+  display: inline-flex;
+  align-items: center;
+  font-size: 13px;
+  color: var(--app-secondary);
+}
+
+.virtual-stock-summary-strip {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 960px) {
+  .virtual-stock-summary-strip {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.virtual-stock-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 12px;
+  border: 1px solid var(--app-glass-border);
+  border-radius: 8px;
+  background: var(--app-glass-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.virtual-stock-stat span {
+  font-size: 11px;
+  color: var(--app-secondary);
+}
+
+.virtual-stock-stat strong {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--app-text);
+}
+
+.virtual-stock-stat.is-accent strong {
+  color: var(--app-accent-hover, var(--app-accent));
+}
+
+.virtual-stock-stat.is-cyan strong {
+  color: var(--app-chart-2, #38d9ed);
+}
+
+.virtual-stock-stat.is-danger {
+  border-color: color-mix(in srgb, var(--app-danger) 48%, transparent);
+  background: color-mix(in srgb, var(--app-danger) 12%, transparent);
+}
+
+.virtual-stock-stat.is-danger strong {
+  color: var(--app-danger);
+}
+
+.virtual-stock-filter-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.virtual-stock-sku-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.virtual-stock-status-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.virtual-stock-reminder-danger {
+  color: var(--app-danger);
+  font-weight: 500;
+}
+
+.virtual-stock-export-value[data-changed="true"] {
+  color: var(--app-accent-hover, var(--app-accent));
+}
+
+.virtual-stock-row-warning > td {
+  background: color-mix(in srgb, var(--app-danger) 8%, transparent) !important;
+}
+
+.virtual-stock-row-boosted > td {
+  background: color-mix(in srgb, var(--app-accent) 6%, transparent) !important;
+}

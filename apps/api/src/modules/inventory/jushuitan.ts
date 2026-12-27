@@ -498,9 +498,9 @@ export async function publishJstExport(
           file.bytes.toString("base64"),
         );
       await tx.$executeRawUnsafe(
-        `INSERT INTO jushuitan_inventory_sources(run_id,source_sku,target_code,mapped_code,color_size,quantities)
-      SELECT $1::uuid,r.sku_code,r.target_code,r.mapped_code,r.color_size,to_jsonb(r)-'sku_code'-'target_code'-'mapped_code'-'color_size'
-      FROM jsonb_to_recordset($2::jsonb) r(sku_code text,target_code text,mapped_code text,color_size text,physical_qty bigint,reserved_qty bigint,in_transit_qty bigint,transfer_transit_qty bigint,incoming_qty bigint,return_qty bigint,virtual_qty bigint)`,
+        `INSERT INTO jushuitan_inventory_sources(run_id,source_sku,target_code,style_code,mapped_code,color_size,quantities)
+      SELECT $1::uuid,r.sku_code,r.target_code,COALESCE(r.style_code,''),r.mapped_code,r.color_size,to_jsonb(r)-'sku_code'-'target_code'-'style_code'-'mapped_code'-'color_size'
+      FROM jsonb_to_recordset($2::jsonb) r(sku_code text,target_code text,style_code text,mapped_code text,color_size text,physical_qty bigint,reserved_qty bigint,in_transit_qty bigint,transfer_transit_qty bigint,incoming_qty bigint,return_qty bigint,virtual_qty bigint)`,
         job.id,
         JSON.stringify(report.sources),
       );
@@ -765,9 +765,9 @@ export async function publishLocalJushuitan(c: Context, input: unknown) {
       }
 
       await tx.$executeRawUnsafe(
-        `INSERT INTO jushuitan_inventory_sources(run_id,source_sku,target_code,mapped_code,color_size,quantities)
-        SELECT $1::uuid,r.sku_code,r.target_code,r.mapped_code,r.color_size,to_jsonb(r)-'sku_code'-'target_code'-'mapped_code'-'color_size'
-        FROM jsonb_to_recordset($2::jsonb) r(sku_code text,target_code text,mapped_code text,color_size text,physical_qty bigint,reserved_qty bigint,in_transit_qty bigint,transfer_transit_qty bigint,incoming_qty bigint,return_qty bigint,virtual_qty bigint)`,
+        `INSERT INTO jushuitan_inventory_sources(run_id,source_sku,target_code,style_code,mapped_code,color_size,quantities)
+        SELECT $1::uuid,r.sku_code,r.target_code,COALESCE(r.style_code,''),r.mapped_code,r.color_size,to_jsonb(r)-'sku_code'-'target_code'-'style_code'-'mapped_code'-'color_size'
+        FROM jsonb_to_recordset($2::jsonb) r(sku_code text,target_code text,style_code text,mapped_code text,color_size text,physical_qty bigint,reserved_qty bigint,in_transit_qty bigint,transfer_transit_qty bigint,incoming_qty bigint,return_qty bigint,virtual_qty bigint)`,
         runId,
         JSON.stringify(report.sources),
       );

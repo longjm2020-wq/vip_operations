@@ -4,6 +4,7 @@ import { InventoryTrend, type InventoryTrendTarget } from "./inventory-trend";
 import { CopyableCode, CopyCodeButton } from "./copyable-code";
 import { Table, exportTableData } from "./data-table";
 import { JushuitanInventory } from "./jushuitan-inventory";
+import { JushuitanVirtualStockExport } from "./jushuitan-virtual-stock-export";
 import { jushuitanStockFields } from "../../../packages/contracts/src/jushuitan-inventory";
 import { InventoryFormulaPanel } from "./inventory-formula-panel";
 import type { InventoryCalculationField } from "../../../packages/contracts/src/inventory-formula";
@@ -621,6 +622,19 @@ function InventoryBalances() {
               删除{selectedRows.length ? ` (${selectedRows.length})` : ""}
             </Button>
           )}
+          <JushuitanVirtualStockExport
+            dimension={dimension}
+            search={search}
+            searchCodes={searchCodes}
+            styleNo={styleNo}
+            barcodeState={barcodeState}
+            styleState={styleState}
+            reportMatch={reportMatch}
+            referencePeriod={effectivePeriod}
+            decisionGate={decisionGate}
+            selectedSkuIds={selectedRows.map((r: Row) => String(r.skuId ?? r.id))}
+            disabled={!q.data?.stockSourceInfo || !!q.error}
+          />
           <Button
             aria-label="导出"
             icon={<ExportOutlined />}

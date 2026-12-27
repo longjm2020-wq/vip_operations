@@ -120,6 +120,7 @@ beforeAll(async () => {
     "074_jushuitan_login_input.sql",
     "076_jushuitan_unknown_quantities.sql",
     "160_jushuitan_unmatched_sources.sql",
+    "175_jushuitan_sources_style_code.sql",
   ])
     await fixture.db.exec(
       await readFile("packages/database/migrations/" + f, "utf8"),
