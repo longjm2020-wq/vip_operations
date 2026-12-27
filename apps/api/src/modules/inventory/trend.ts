@@ -49,7 +49,7 @@ export async function inventoryTrend(actor: Actor, input: unknown, tx: Tx = db):
       ON r.business_date=d.business_date AND r.barcode=$1
     WHERE d.business_date BETWEEN $2::date AND $3::date ORDER BY d.business_date`, sku.report_code, start, end);
   const stockRows = await rows(tx, `SELECT d.business_date::text AS date,d.captured_at,d.run_id,
-    r.sku_code,r.physical_qty,r.reserved_qty,r.in_transit_qty,r.transfer_transit_qty,r.incoming_qty,r.return_qty
+    r.sku_code,r.physical_qty,r.reserved_qty,r.in_transit_qty,r.transfer_transit_qty,r.incoming_qty,r.return_qty,r.virtual_qty
     FROM jushuitan_inventory_history_days d LEFT JOIN jushuitan_inventory_history_records r
       ON r.business_date=d.business_date AND r.warehouse_name=d.warehouse_name AND r.sku_id=$1::bigint AND r.sku_code=$2
     WHERE d.warehouse_name=$3 AND d.business_date BETWEEN $4::date AND $5::date

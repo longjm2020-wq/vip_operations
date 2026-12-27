@@ -10,14 +10,14 @@
   --app-muted: #1b1e26;
   --app-table-header: #13151b;
   --app-table-header-text: #98a4b8;
-  /* 表格固定列微透磨砂玻璃层级：自然融合背景光影，并对横向滚动经过的下层列强力模糊柔化 */
-  --app-table-fixed-bg: rgba(14, 21, 36, 0.56);
-  --app-table-fixed-header-bg: rgba(17, 26, 44, 0.76);
-  --app-table-fixed-summary-bg: rgba(15, 23, 39, 0.68);
-  --app-table-fixed-hover-bg: rgba(24, 37, 63, 0.68);
-  --app-table-fixed-selected-bg: rgba(24, 42, 78, 0.72);
-  --app-table-fixed-blur: blur(18px) saturate(145%);
-  --app-table-fixed-shadow: rgba(2, 6, 18, 0.52);
+  /* 表格固定列微透磨砂玻璃层级：自然融合背景光影，并对横向滚动经过的下层列强力模糊柔化，不影响上层内容清晰度 */
+  --app-table-fixed-bg: rgba(13, 20, 35, 0.64);
+  --app-table-fixed-header-bg: rgba(16, 25, 43, 0.8);
+  --app-table-fixed-summary-bg: rgba(15, 23, 40, 0.74);
+  --app-table-fixed-hover-bg: rgba(24, 37, 63, 0.74);
+  --app-table-fixed-selected-bg: rgba(24, 42, 78, 0.78);
+  --app-table-fixed-blur: blur(22px) saturate(150%);
+  --app-table-fixed-shadow: rgba(2, 6, 18, 0.58);
   --app-hover: #1f232e;
   --app-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --app-duration-fast: 150ms;
@@ -366,6 +366,11 @@ select optgroup {
   border-radius: var(--app-radius-lg);
   box-shadow: inset 0 1px 0 var(--app-glass-highlight), var(--app-glass-shadow);
 }
+/* 包含表格的卡片本体不叠加 backdrop-filter，避免在 Chromium 中形成嵌套 Backdrop Root 阻断内部固定列对下层滚动内容的磨砂模糊 */
+.ant-card:has(.ant-table-wrapper) {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
 .ant-card .ant-card-head {
   background: transparent;
   border-bottom-color: var(--app-glass-border);
@@ -515,6 +520,18 @@ select optgroup {
     .ant-table-cell-fix-end
   ) {
   background: var(--app-table-fixed-selected-bg) !important;
+}
+/* 弹窗与抽屉本体带有磨砂模糊时，内部表格固定列提高底色不透明度兜底防透字 */
+:is(.ant-modal-content, .ant-modal-container, .ant-drawer-content, .ant-drawer-section)
+  .ant-table-wrapper
+  :is(
+    .ant-table-cell-fix,
+    .ant-table-cell-fix-left,
+    .ant-table-cell-fix-right,
+    .ant-table-cell-fix-start,
+    .ant-table-cell-fix-end
+  ) {
+  background: rgba(14, 21, 36, 0.92) !important;
 }
 .ant-table-wrapper .ant-table-cell-fix-start-shadow-show::after {
   box-shadow: inset 12px 0 12px -8px var(--app-table-fixed-shadow) !important;

@@ -129,6 +129,7 @@ try {
   await check("Upgrade backfill uses only retained latest daily snapshots", async () => {
     await sql("DROP TRIGGER jushuitan_capture_daily_history ON jushuitan_inventory_runs; DROP FUNCTION capture_jushuitan_inventory_history(); DROP FUNCTION publish_jushuitan_inventory_history(uuid); DROP TABLE jushuitan_inventory_history_records; DROP TABLE jushuitan_inventory_history_days");
     await sql(await readFile("packages/database/migrations/081_inventory_daily_history.sql", "utf8"));
+    await sql(await readFile("packages/database/migrations/174_jushuitan_history_virtual_qty.sql", "utf8"));
     const result = await query();
     assert.equal(result.points[0].stockState, "NO_SNAPSHOT");
     assert.equal(result.points[1].stockState, "NO_SNAPSHOT");

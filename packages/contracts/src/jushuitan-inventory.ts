@@ -16,7 +16,7 @@ export const jushuitanSettingsSchema = z
   })
   .strict();
 export const jushuitanStockFields = [
-  "physicalQty", "inTransitQty", "transferTransitQty", "incomingQty", "reservedQty", "returnQty",
+  "physicalQty", "inTransitQty", "transferTransitQty", "incomingQty", "virtualQty", "reservedQty", "returnQty",
 ] as const;
 
 export const jushuitanScope = {

@@ -175,18 +175,72 @@ it("reads exact integer quantities from decimal text and grouped numbers without
   ).toThrow(/错误单元格/);
 });
 
-it("keeps long identifiers but ignores removed availability and virtual stock columns", () => {
+it("keeps long identifiers, ignores removed availability column, and safely parses optional virtual stock", () => {
   const r = row();
   r[9] = -1;
   const parsed = parseJushuitanExport(file([r]), 1).records[0];
   expect(parsed).toMatchObject({
     sku_code: target.sku_code,
     physical_qty: 5,
+    virtual_qty: 12,
   });
   expect(parsed).not.toHaveProperty("available_qty");
-  expect(parsed).not.toHaveProperty("virtual_qty");
-  expect(parseJushuitanExport(file([r], sheet => { delete sheet.J1; delete sheet.K1; }), 1).records[0]).toEqual(parsed);
-  expect(parseJushuitanExport(file([r], sheet => { sheet.J2 = { t: "e", v: 0 }; sheet.K2.f = "1/0"; }), 1).records[0]).toEqual(parsed);
+  // 缺少「可用数」与「虚拟库存数」列时向后兼容，virtual_qty 保持 null
+  expect(
+    parseJushuitanExport(
+      file([r], (sheet) => {
+        delete sheet.J1;
+        delete sheet.K1;
+      }),
+      1,
+    ).records[0],
+  ).toMatchObject({
+    sku_code: target.sku_code,
+    physical_qty: 5,
+    virtual_qty: null,
+  });
+  // 「可用数」仍被完全忽略，即使报错也不阻断；「虚拟库存数」留空保持 null，公式或错误单元格则明确报错
+  expect(
+    parseJushuitanExport(
+      file([r], (sheet) => {
+        sheet.J2 = { t: "e", v: 0 };
+        sheet.K2 = { t: "s", v: "" };
+      }),
+      1,
+    ).records[0],
+  ).toMatchObject({
+    sku_code: target.sku_code,
+    physical_qty: 5,
+    virtual_qty: null,
+  });
+  const neg = row();
+  neg[10] = -3;
+  expect(parseJushuitanExport(file([neg]), 1).records[0].virtual_qty).toBe(-3);
+  expect(
+    mergeJstExports(
+      [
+        parseJushuitanExport(file([r]), 1),
+        parseJushuitanExport(file([row("alias-v", target.sku_code, 3)]), 1),
+      ],
+      [target],
+    ).records[0].virtual_qty,
+  ).toBe(24);
+  expect(() =>
+    parseJushuitanExport(
+      file([r], (sheet) => {
+        sheet.K2 = { t: "n", f: "1/0", v: 0 };
+      }),
+      1,
+    ),
+  ).toThrow(/虚拟库存数含公式/);
+  expect(() =>
+    parseJushuitanExport(
+      file([r], (sheet) => {
+        sheet.K2 = { t: "e", v: 0 };
+      }),
+      1,
+    ),
+  ).toThrow(/虚拟库存数为错误单元格/);
 });
 it("preserves an entirely blank quantity block as unknown through matching and summation", () => {
   const blank = row().map((value, index) => (index < 3 ? value : null));

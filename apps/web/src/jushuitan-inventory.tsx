@@ -112,6 +112,11 @@ function JushuitanMatches({ onClose }: { onClose: () => void }) {
               render: (_: unknown, r: Row) =>
                 r.quantities.physicalQty ?? "暂无数据",
             },
+            {
+              title: "虚拟库存数",
+              render: (_: unknown, r: Row) =>
+                r.quantities.virtualQty ?? "暂无数据",
+            },
           ]}
         />
       </Space>

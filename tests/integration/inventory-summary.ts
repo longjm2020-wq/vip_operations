@@ -1030,11 +1030,12 @@ try {
   await check("External inventory joins once per exact SKU and never multiplies by internal warehouses",async()=>{
     const result=await summary({stockSource:"jushuitan",skuId:skus[0]});
     assert.equal(result.data[0].physicalQty,5);
-    assert.equal(result.data[0].virtualQty,undefined);
-    assert.equal(result.data[0].returnQty,3);
-    assert.equal(result.data[0].availableQty,undefined);
-    assert.equal(result.data[0].warehouseTotalQty,null);
-    assert.equal(result.totals.physicalQty,5);
+    assert.equal(result.data[0].virtualQty, -1);
+    assert.equal(result.data[0].returnQty, 3);
+    assert.equal(result.data[0].availableQty, undefined);
+    assert.equal(result.data[0].warehouseTotalQty, null);
+    assert.equal(result.totals.physicalQty, 5);
+    assert.equal(result.totals.virtualQty, -1);
     assert.equal(result.data[0].replenishmentQty,null);
     assert.equal(result.stockSourceInfo.warehouseName,"杭州总仓");
     assert.equal((await summary({skuId:skus[0]})).data[0].physicalQty,15);

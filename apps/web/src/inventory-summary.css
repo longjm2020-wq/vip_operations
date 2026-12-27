@@ -6,6 +6,9 @@
 .inventory-details-card {
   overflow: hidden;
   background-clip: padding-box;
+  /* 卡片本体不叠加 backdrop-filter，避免在 Chromium 中阻断内部固定列对下层滚动内容的磨砂模糊 */
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 
 .inventory-details-card > .ant-card-body {
@@ -14,6 +17,8 @@
 
 .inventory-details-card .table-toolbar {
   background: var(--app-glass-muted);
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
   border: 1px solid var(--app-glass-border);
   box-shadow: inset 0 1px 0 var(--app-glass-highlight);
 }

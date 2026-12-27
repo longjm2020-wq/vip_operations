@@ -388,7 +388,7 @@ export async function jushuitanMatches(query: Row) {
   if (!s?.active_run_id) return { data: [], total: 0 };
   const matches = await rows(
     db,
-    `SELECT source_sku,target_code,mapped_code,color_size,quantities-'virtual_qty'-'available_qty' AS quantities,count(*) OVER()::int AS total
+    `SELECT source_sku,target_code,mapped_code,color_size,quantities-'available_qty' AS quantities,count(*) OVER()::int AS total
     FROM jushuitan_inventory_sources WHERE run_id=$1::uuid AND ($2='' OR target_code=$2 OR source_sku=$2 OR mapped_code=$2)
     ORDER BY target_code,source_sku LIMIT 50 OFFSET $3`,
     s.active_run_id,
@@ -446,8 +446,8 @@ export async function publishJstExport(
         );
       await tx.$executeRawUnsafe(
         `INSERT INTO jushuitan_inventory_snapshots(run_id,sku_code,physical_qty,reserved_qty,damaged_qty,in_transit_qty,transfer_transit_qty,incoming_qty,return_qty,virtual_qty,available_qty)
-      SELECT $1::uuid,r.sku_code,r.physical_qty,r.reserved_qty,NULL,r.in_transit_qty,r.transfer_transit_qty,r.incoming_qty,r.return_qty,NULL,NULL
-      FROM jsonb_to_recordset($2::jsonb) r(sku_code text,physical_qty bigint,reserved_qty bigint,in_transit_qty bigint,transfer_transit_qty bigint,incoming_qty bigint,return_qty bigint)
+      SELECT $1::uuid,r.sku_code,r.physical_qty,r.reserved_qty,NULL,r.in_transit_qty,r.transfer_transit_qty,r.incoming_qty,r.return_qty,r.virtual_qty,NULL
+      FROM jsonb_to_recordset($2::jsonb) r(sku_code text,physical_qty bigint,reserved_qty bigint,in_transit_qty bigint,transfer_transit_qty bigint,incoming_qty bigint,return_qty bigint,virtual_qty bigint)
       JOIN skus s ON s.sku_code=r.sku_code`,
         job.id,
         JSON.stringify(report.records),
@@ -500,7 +500,7 @@ export async function publishJstExport(
       await tx.$executeRawUnsafe(
         `INSERT INTO jushuitan_inventory_sources(run_id,source_sku,target_code,mapped_code,color_size,quantities)
       SELECT $1::uuid,r.sku_code,r.target_code,r.mapped_code,r.color_size,to_jsonb(r)-'sku_code'-'target_code'-'mapped_code'-'color_size'
-      FROM jsonb_to_recordset($2::jsonb) r(sku_code text,target_code text,mapped_code text,color_size text,physical_qty bigint,reserved_qty bigint,in_transit_qty bigint,transfer_transit_qty bigint,incoming_qty bigint,return_qty bigint)`,
+      FROM jsonb_to_recordset($2::jsonb) r(sku_code text,target_code text,mapped_code text,color_size text,physical_qty bigint,reserved_qty bigint,in_transit_qty bigint,transfer_transit_qty bigint,incoming_qty bigint,return_qty bigint,virtual_qty bigint)`,
         job.id,
         JSON.stringify(report.sources),
       );
@@ -509,7 +509,7 @@ export async function publishJstExport(
           `INSERT INTO jushuitan_inventory_unmatched_sources(run_id,source_sku,style_code,mapped_code,color_size,quantities)
         SELECT $1::uuid,r.sku_code,COALESCE(r.style_code,''),COALESCE(r.mapped_code,''),COALESCE(r.color_size,''),
           to_jsonb(r)-'sku_code'-'style_code'-'mapped_code'-'color_size'
-        FROM jsonb_to_recordset($2::jsonb) r(sku_code text,style_code text,mapped_code text,color_size text,physical_qty bigint,reserved_qty bigint,in_transit_qty bigint,transfer_transit_qty bigint,incoming_qty bigint,return_qty bigint)
+        FROM jsonb_to_recordset($2::jsonb) r(sku_code text,style_code text,mapped_code text,color_size text,physical_qty bigint,reserved_qty bigint,in_transit_qty bigint,transfer_transit_qty bigint,incoming_qty bigint,return_qty bigint,virtual_qty bigint)
         ON CONFLICT (run_id, source_sku) DO NOTHING`,
           job.id,
           JSON.stringify(unmatchedSources),
@@ -688,8 +688,8 @@ export async function publishLocalJushuitan(c: Context, input: unknown) {
 
       await tx.$executeRawUnsafe(
         `INSERT INTO jushuitan_inventory_snapshots(run_id,sku_code,physical_qty,reserved_qty,damaged_qty,in_transit_qty,transfer_transit_qty,incoming_qty,return_qty,virtual_qty,available_qty)
-        SELECT $1::uuid,r.sku_code,r.physical_qty,r.reserved_qty,NULL,r.in_transit_qty,r.transfer_transit_qty,r.incoming_qty,r.return_qty,NULL,NULL
-        FROM jsonb_to_recordset($2::jsonb) r(sku_code text,physical_qty bigint,reserved_qty bigint,in_transit_qty bigint,transfer_transit_qty bigint,incoming_qty bigint,return_qty bigint)
+        SELECT $1::uuid,r.sku_code,r.physical_qty,r.reserved_qty,NULL,r.in_transit_qty,r.transfer_transit_qty,r.incoming_qty,r.return_qty,r.virtual_qty,NULL
+        FROM jsonb_to_recordset($2::jsonb) r(sku_code text,physical_qty bigint,reserved_qty bigint,in_transit_qty bigint,transfer_transit_qty bigint,incoming_qty bigint,return_qty bigint,virtual_qty bigint)
         JOIN skus s ON s.sku_code=r.sku_code`,
         runId,
         JSON.stringify(report.records),
@@ -767,7 +767,7 @@ export async function publishLocalJushuitan(c: Context, input: unknown) {
       await tx.$executeRawUnsafe(
         `INSERT INTO jushuitan_inventory_sources(run_id,source_sku,target_code,mapped_code,color_size,quantities)
         SELECT $1::uuid,r.sku_code,r.target_code,r.mapped_code,r.color_size,to_jsonb(r)-'sku_code'-'target_code'-'mapped_code'-'color_size'
-        FROM jsonb_to_recordset($2::jsonb) r(sku_code text,target_code text,mapped_code text,color_size text,physical_qty bigint,reserved_qty bigint,in_transit_qty bigint,transfer_transit_qty bigint,incoming_qty bigint,return_qty bigint)`,
+        FROM jsonb_to_recordset($2::jsonb) r(sku_code text,target_code text,mapped_code text,color_size text,physical_qty bigint,reserved_qty bigint,in_transit_qty bigint,transfer_transit_qty bigint,incoming_qty bigint,return_qty bigint,virtual_qty bigint)`,
         runId,
         JSON.stringify(report.sources),
       );
@@ -777,7 +777,7 @@ export async function publishLocalJushuitan(c: Context, input: unknown) {
           `INSERT INTO jushuitan_inventory_unmatched_sources(run_id,source_sku,style_code,mapped_code,color_size,quantities)
           SELECT $1::uuid,r.sku_code,COALESCE(r.style_code,''),COALESCE(r.mapped_code,''),COALESCE(r.color_size,''),
             to_jsonb(r)-'sku_code'-'style_code'-'mapped_code'-'color_size'
-          FROM jsonb_to_recordset($2::jsonb) r(sku_code text,style_code text,mapped_code text,color_size text,physical_qty bigint,reserved_qty bigint,in_transit_qty bigint,transfer_transit_qty bigint,incoming_qty bigint,return_qty bigint)
+          FROM jsonb_to_recordset($2::jsonb) r(sku_code text,style_code text,mapped_code text,color_size text,physical_qty bigint,reserved_qty bigint,in_transit_qty bigint,transfer_transit_qty bigint,incoming_qty bigint,return_qty bigint,virtual_qty bigint)
           ON CONFLICT (run_id, source_sku) DO NOTHING`,
           runId,
           JSON.stringify(unmatchedSources),
@@ -1164,6 +1164,7 @@ export async function exportJushuitanUnmatchedWorkbook(runId?: string) {
     { header: "订单占有数", key: "reservedQty", width: 14, style: { numFmt: "#,##0" } },
     { header: "销退仓库存", key: "returnQty", width: 14, style: { numFmt: "#,##0" } },
     { header: "进货仓库存", key: "incomingQty", width: 14, style: { numFmt: "#,##0" } },
+    { header: "虚拟库存数", key: "virtualQty", width: 14, style: { numFmt: "#,##0" } },
     { header: "采购在途数", key: "inTransitQty", width: 14, style: { numFmt: "#,##0" } },
     { header: "调拨在途数", key: "transferTransitQty", width: 14, style: { numFmt: "#,##0" } },
     { header: "未匹配说明", key: "reason", width: 42 },
@@ -1180,6 +1181,7 @@ export async function exportJushuitanUnmatchedWorkbook(runId?: string) {
       reservedQty: quantityCellValue(q, "reserved_qty"),
       returnQty: quantityCellValue(q, "return_qty"),
       incomingQty: quantityCellValue(q, "incoming_qty"),
+      virtualQty: quantityCellValue(q, "virtual_qty"),
       inTransitQty: quantityCellValue(q, "in_transit_qty"),
       transferTransitQty: quantityCellValue(q, "transfer_transit_qty"),
       reason: hasMapped
@@ -1189,7 +1191,7 @@ export async function exportJushuitanUnmatchedWorkbook(runId?: string) {
   }
   styleWorkbookHeader(sourceSheet, "FF1D4ED8");
   if (sourceUnmatched.length > 0) {
-    sourceSheet.autoFilter = { from: "A1", to: `K${sourceSheet.rowCount}` };
+    sourceSheet.autoFilter = { from: "A1", to: `L${sourceSheet.rowCount}` };
   }
 
   const rawBuffer = await workbook.xlsx.writeBuffer();

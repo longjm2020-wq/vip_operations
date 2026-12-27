@@ -1,11 +1,12 @@
 import { expect, it } from "vitest";
 import { evaluateInventoryFormula, inventoryCalculationWriteSchema, parseInventoryFormula } from "../../packages/contracts/src/inventory-formula.js";
 
-const values = { physicalQty: 13, returnQty: 2, incomingQty: 3, reservedQty: 4, inTransitQty: 5, transferTransitQty: 6 };
+const values = { physicalQty: 13, returnQty: 2, incomingQty: 3, virtualQty: 7, reservedQty: 4, inTransitQty: 5, transferTransitQty: 6 };
 const evaluate = (formula: string, row = values) => evaluateInventoryFormula(parseInventoryFormula(formula), row);
 
 it("evaluates field arithmetic with precedence, parentheses, decimals and unary signs", () => {
   expect(evaluate("[实际库存数]+[销退仓库存]*[进货仓库存]-[订单占有数]")).toBe(15);
+  expect(evaluate("[实际库存数]+[虚拟库存数]")).toBe(20);
   expect(evaluate("（[实际库存数] + [销退仓库存]） × 2 ÷ [进货仓库存]")).toBe(10);
   expect(evaluate("-[实际库存数]+[采购在途数]+[调拨在途数]+0.1+0.2")).toBe(-1.7);
   expect(evaluate("[实际库存数]/3")).toBe(4.3333);

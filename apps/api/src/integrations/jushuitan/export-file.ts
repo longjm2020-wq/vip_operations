@@ -10,12 +10,17 @@ const fields = {
   in_transit_qty: ["采购在途数", "采购在途"],
   transfer_transit_qty: ["调拨在途数", "调拨在途"],
 } as const;
+/** 可选数量列（向后兼容不含该列的旧导出表，单格留空时保持未知不补 0）。 */
+const optionalFields = {
+  virtual_qty: ["虚拟库存数", "虚拟库存"],
+} as const;
+const allFields = { ...fields, ...optionalFields } as const;
 export type JstStockRecord = {
   sku_code: string;
   style_code: string;
   mapped_code: string;
   color_size: string;
-} & Record<Exclude<keyof typeof fields, "sku_code">, number | null>;
+} & Record<Exclude<keyof typeof allFields, "sku_code">, number | null>;
 export type JushuitanExport = {
   records: JstStockRecord[];
   expectedCount: number;
@@ -182,7 +187,7 @@ export function parseJushuitanExport(
       const columns: Record<string, number> = {};
       for (let col = range.s.c; col <= range.e.c; col++) {
         const value = clean(sheet[XLSX.utils.encode_cell({ r, c: col })]?.v);
-        for (const [key, names] of Object.entries(fields))
+        for (const [key, names] of Object.entries(allFields))
           if ((names as readonly string[]).includes(value)) {
             if (key in columns)
               throw new JstExportError("导出文件存在重复库存列，未导入");
@@ -275,10 +280,17 @@ export function parseJushuitanExport(
           ? ""
           : String(cell("color_size")?.v ?? "").trim(),
     };
-    const quantityKeys = Object.keys(fields).filter((k) => k !== "sku_code");
+    const requiredQuantityKeys = Object.keys(fields).filter(
+      (k) => k !== "sku_code",
+    );
+    const optionalQuantityKeys = Object.keys(optionalFields);
+    const presentQuantityKeys = [
+      ...requiredQuantityKeys,
+      ...optionalQuantityKeys.filter((k) => k in columns),
+    ];
     // The ERP exports products with no warehouse quantity record as an entirely
     // blank quantity block. Preserve unknowns; explicit zero remains zero.
-    const noQuantities = quantityKeys.every((key) => {
+    const noQuantities = presentQuantityKeys.every((key) => {
       const c = cell(key);
       return (
         !c ||
@@ -287,11 +299,7 @@ export function parseJushuitanExport(
           String(c.v ?? "").trim() === "")
       );
     });
-    for (const key of quantityKeys) {
-      if (noQuantities) {
-        record[key] = null;
-        continue;
-      }
+    const parseIntegerCell = (key: string) => {
       const c = cell(key),
         text = String(c?.v ?? "").trim();
       // ERP workbooks can store whole quantities as decimal text or with
@@ -313,10 +321,35 @@ export function parseJushuitanExport(
           numericText: /^[\d.,+\-\s]{1,60}$/.test(text) ? text : undefined,
         });
         throw new JstExportError(
-          `第${r + 1}行${fields[key as keyof typeof fields][0]}${!text ? "为空白" : c?.f ? "含公式" : c?.t === "e" ? "为错误单元格" : "不是有效整数"}，未导入`,
+          `第${r + 1}行${allFields[key as keyof typeof allFields][0]}${!text ? "为空白" : c?.f ? "含公式" : c?.t === "e" ? "为错误单元格" : "不是有效整数"}，未导入`,
         );
       }
-      record[key] = Number(numeric);
+      return Number(numeric);
+    };
+    for (const key of requiredQuantityKeys) {
+      if (noQuantities) {
+        record[key] = null;
+        continue;
+      }
+      record[key] = parseIntegerCell(key);
+    }
+    for (const key of optionalQuantityKeys) {
+      if (!(key in columns) || noQuantities) {
+        record[key] = null;
+        continue;
+      }
+      const c = cell(key);
+      if (
+        !c ||
+        (!c.f &&
+          ["s", "str", "z"].includes(c.t) &&
+          String(c.v ?? "").trim() === "")
+      ) {
+        // 聚水潭个别 SKU 虚拟库存未设值时保留未知，不补 0 也不阻断整批同步
+        record[key] = null;
+        continue;
+      }
+      record[key] = parseIntegerCell(key);
     }
     records.push(record as JstStockRecord);
   }
@@ -406,9 +439,9 @@ export function mergeJstExports(
         };
         sums.set(target.sku_code, sum);
       } else
-        for (const key of Object.keys(fields).filter(
+        for (const key of Object.keys(allFields).filter(
           (k) => k !== "sku_code",
-        ) as Exclude<keyof typeof fields, "sku_code">[]) {
+        ) as Exclude<keyof typeof allFields, "sku_code">[]) {
           const previous = sum[key],
             next = r[key];
           sum[key] =

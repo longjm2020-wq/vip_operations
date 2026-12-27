@@ -8,7 +8,12 @@ import {
   type SelectionColumnGroup,
 } from "./selection-column-groups";
 
-type Preferences = { groups: SelectionColumnGroup[]; activeKey: string };
+type Preferences = {
+  groups: SelectionColumnGroup[];
+  activeKey: string;
+  /** 一次性迁移标记：为既有「库存」分组补充「虚拟库存数」，之后保留用户手动调整结果。 */
+  virtualQtyMigrated?: boolean;
+};
 type Props = {
   source?: "internal" | "jushuitan";
   dimension: InventoryDimension;
@@ -29,6 +34,7 @@ const defaults: SelectionColumnGroup[] = [
       "inTransitQty",
       "transferTransitQty",
       "incomingQty",
+      "virtualQty",
       "reservedQty",
       "returnQty",
     ],
@@ -92,7 +98,15 @@ function read(key: string, keys: string[]): Preferences {
           const columnKeys = [
             ...new Set(group.columnKeys.filter((key) => keys.includes(key) || /^calculated\d+$/.test(key))),
           ];
-          if (group.id === "inventory") addCalculations(columnKeys);
+          if (group.id === "inventory") {
+            addCalculations(columnKeys);
+            if (!saved.virtualQtyMigrated && keys.includes("virtualQty")) {
+              const incomingAt = columnKeys.indexOf("incomingQty");
+              if (incomingAt >= 0 && !columnKeys.includes("virtualQty")) {
+                columnKeys.splice(incomingAt + 1, 0, "virtualQty");
+              }
+            }
+          }
           if (!columnKeys.length) return [];
           ids.add(group.id);
           names.add(group.name.trim());
@@ -104,6 +118,7 @@ function read(key: string, keys: string[]): Preferences {
         activeKey: groups.some((group) => group.id === saved.activeKey)
           ? saved.activeKey
           : "",
+        virtualQtyMigrated: true,
       };
     }
   } catch {
@@ -117,6 +132,7 @@ function read(key: string, keys: string[]): Preferences {
       }))
       .filter((group) => group.columnKeys.length),
     activeKey: "",
+    virtualQtyMigrated: true,
   };
 }
 
@@ -154,9 +170,10 @@ function InventoryColumnGroupsState({
   }).filter(group => group.columnKeys.length);
   const [visit, setVisit] = useState(0);
   const persist = (next: Preferences) => {
+    const normalized: Preferences = { ...next, virtualQtyMigrated: true };
     // A failed save keeps the manager's draft open; never claim persistence.
-    localStorage.setItem(storageKey, JSON.stringify(next));
-    setPreferences(next);
+    localStorage.setItem(storageKey, JSON.stringify(normalized));
+    setPreferences(normalized);
     setVisit((value) => value + 1);
   };
   return children({

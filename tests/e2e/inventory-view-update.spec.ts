@@ -111,7 +111,7 @@ test("5000条只渲染可见行，末尾可达，固定列、分组、总计和�
   const sheet = book.worksheets[0];
   expect(sheet.rowCount).toBe(5002);
   expect(sheet.getRow(5002).values).toContain("0005000");
-  expect(sheet.getRow(1).values).not.toContain("虚拟库存");
+  expect(sheet.getRow(1).values).toContain("虚拟库存数");
   expect(sheet.getRow(1).values).not.toContain("可用数");
   await table.getByRole("columnheader", { name: "图片", exact: true }).click({ button: "right" });
   await page.locator(".inventory-column-pinning-menu").getByRole("menuitem").filter({ hasText: /^取消所有固定列$/ }).click();
@@ -145,7 +145,10 @@ test("多计算字段可编辑、公开、隐藏和删除；保存后跨刷新�
   const table = page.locator(".inventory-summary-table");
   await expect(table.getByRole("columnheader", { name: "实际库存数", exact: true })).toBeVisible();
   const headers = await table.getByRole("columnheader").allTextContents();
-  expect(headers).not.toContain("虚拟库存"); expect(headers).not.toContain("可用数");
+  expect(headers).toContain("虚拟库存数");
+  expect(headers.indexOf("虚拟库存数")).toBe(headers.indexOf("进货仓库存") + 1);
+  expect(headers.indexOf("期间销量")).toBe(headers.indexOf("虚拟库存数") + 1);
+  expect(headers).not.toContain("可用数");
   await page.getByRole("button", { name: "计算字段配置", exact: true }).click();
   const panel = page.locator(".ant-drawer:visible"), input = panel.getByRole("textbox", { name: "计算公式", exact: true });
   await panel.getByRole("button", { name: "新增字段", exact: true }).click();

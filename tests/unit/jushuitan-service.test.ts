@@ -296,11 +296,11 @@ it("coalesces syncs and publishes all mapped sources and original bytes atomical
   )[0];
   expect(Number(snapshot.physical_qty)).toBe(15);
   expect(snapshot.available_qty).toBeNull();
-  expect(snapshot.virtual_qty).toBeNull();
+  expect(Number(snapshot.virtual_qty)).toBe(12);
   const matches = (await jushuitanMatches({ skuCode: "0000123" })).data;
   expect(matches).toHaveLength(2);
   expect(matches[0].quantities).not.toHaveProperty("available_qty");
-  expect(matches[0].quantities).not.toHaveProperty("virtual_qty");
+  expect(matches[0].quantities.virtual_qty).toBe(12);
   const stored = (
     await query(
       "SELECT encode(original_bytes,'base64') AS bytes FROM jushuitan_inventory_files",
@@ -447,11 +447,12 @@ it("本机同步在显示条数与表格实际行数不一致时优先匹配发�
         "订单占有数",
         "销退仓库存",
         "进货仓库存",
+        "虚拟库存数",
         "采购在途数",
         "调拨在途数",
       ],
-      ["XFA16X31196L", "0000123", "", "粉色;L", 18, 2, 1, 0, 5, 0],
-      ["XFA16X31196L", "JST-UNMATCHED-01", "BAR-NO-HIT", "黑色;XL", 9, 0, 0, 0, 3, 1],
+      ["XFA16X31196L", "0000123", "", "粉色;L", 18, 2, 1, 0, 7, 5, 0],
+      ["XFA16X31196L", "JST-UNMATCHED-01", "BAR-NO-HIT", "黑色;XL", 9, 0, 0, 0, 3, 3, 1],
     ]),
     "库存",
   );
@@ -489,10 +490,10 @@ it("本机同步在显示条数与表格实际行数不一致时优先匹配发�
 
   // 验证已匹配商品已即时发布库存
   const snaps = await query(
-    "SELECT sku_code, physical_qty FROM jushuitan_inventory_snapshots WHERE run_id=$1::uuid",
+    "SELECT sku_code, physical_qty, virtual_qty FROM jushuitan_inventory_snapshots WHERE run_id=$1::uuid",
     published.runId,
   );
-  expect(snaps).toEqual([{ sku_code: "0000123", physical_qty: 18 }]);
+  expect(snaps).toEqual([{ sku_code: "0000123", physical_qty: 18, virtual_qty: 7 }]);
 
   // 验证可导出含 3 个 Sheet 的完整未匹配 Excel 工作簿
   const exported = await exportJushuitanUnmatchedWorkbook(published.runId);
@@ -514,6 +515,8 @@ it("本机同步在显示条数与表格实际行数不一致时优先匹配发�
   expect(sourceWs.rowCount).toBe(2);
   expect(String(sourceWs.getRow(2).getCell(1).value)).toBe("JST-UNMATCHED-01");
   expect(Number(sourceWs.getRow(2).getCell(5).value)).toBe(9);
+  expect(String(sourceWs.getRow(1).getCell(9).value)).toBe("虚拟库存数");
+  expect(Number(sourceWs.getRow(2).getCell(9).value)).toBe(3);
 });
 
 function buildBatchXlsx(rowsData: unknown[][]) {

@@ -7,6 +7,7 @@ export const inventoryFormulaFields = [
   { key: "physicalQty", label: "实际库存数" },
   { key: "returnQty", label: "销退仓库存" },
   { key: "incomingQty", label: "进货仓库存" },
+  { key: "virtualQty", label: "虚拟库存数" },
   { key: "reservedQty", label: "订单占有数" },
   { key: "inTransitQty", label: "采购在途数" },
   { key: "transferTransitQty", label: "调拨在途数" },

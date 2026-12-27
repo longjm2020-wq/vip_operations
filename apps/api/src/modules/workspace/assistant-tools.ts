@@ -493,6 +493,7 @@ export async function executeAssistantTool(
         ["physical_qty", "实际库存"],
         ["return_qty", "销退仓"],
         ["incoming_qty", "进货仓"],
+        ["virtual_qty", "虚拟库存"],
         ["reserved_qty", "订单占有"],
         ["in_transit_qty", "采购在途"],
         ["transfer_transit_qty", "调拨在途"],
