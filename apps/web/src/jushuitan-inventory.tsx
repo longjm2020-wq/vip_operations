@@ -27,6 +27,7 @@ import {
   canUseLocalSessionHub,
   isDesktopClient,
   runLocalJushuitanExport,
+  type LocalJstBatchMeta,
 } from "./desktop-client";
 import { LocalSessionBadge } from "./local-session-badge";
 import { useUser, when, type Row } from "./shared";
@@ -136,6 +137,7 @@ export function JushuitanInventory({ onView }: { onView: () => void }) {
     unmatchedSiteCount: number;
     unmatchedSourceCount: number;
     countMismatchNote?: string;
+    batchMeta?: LocalJstBatchMeta;
   } | null>(null);
   const [downloadingRunId, setDownloadingRunId] = useState<string | null>(null);
   const [matches, setMatches] = useState(false);
@@ -349,6 +351,7 @@ export function JushuitanInventory({ onView }: { onView: () => void }) {
         ...(runId ? { runId } : {}),
         triggerType: "MANUAL",
         files: exported.files,
+        ...(exported.batchMeta ? { batchMeta: exported.batchMeta } : {}),
       });
       const stats = published.data as {
         runId: string;
@@ -358,10 +361,13 @@ export function JushuitanInventory({ onView }: { onView: () => void }) {
         unmatchedSiteCount?: number;
         unmatchedSourceCount?: number;
         countMismatchNote?: string;
+        batchMeta?: LocalJstBatchMeta | null;
       };
       const unmatchedSiteCount =
         stats.unmatchedSiteCount ?? Math.max(0, stats.total - stats.matched);
       const unmatchedSourceCount = stats.unmatchedSourceCount ?? 0;
+      const resolvedBatchMeta =
+        stats.batchMeta ?? exported.batchMeta ?? undefined;
       setStagePercent(100);
       setStageNote("");
       setLastSyncResult({
@@ -372,12 +378,17 @@ export function JushuitanInventory({ onView }: { onView: () => void }) {
         unmatchedSiteCount,
         unmatchedSourceCount,
         countMismatchNote: stats.countMismatchNote || undefined,
+        batchMeta: resolvedBatchMeta,
       });
+      const splitNote =
+        resolvedBatchMeta?.splitCount && resolvedBatchMeta.splitCount > 0
+          ? `，已分 ${resolvedBatchMeta.exportedBatches ?? exported.files.length} 批完成导出，含 ${resolvedBatchMeta.splitCount} 次自动拆批保护`
+          : "";
       message.success(
         `本机同步已完成并发布：已匹配 ${stats.matched} / ${stats.total} 个网站商品` +
           (unmatchedSiteCount > 0 || unmatchedSourceCount > 0
-            ? `（网站未匹配 ${unmatchedSiteCount}，聚水潭未匹配 ${unmatchedSourceCount}，可下载明细表）`
-            : ""),
+            ? `（网站未匹配 ${unmatchedSiteCount}，聚水潭未匹配 ${unmatchedSourceCount}，可下载明细表${splitNote}）`
+            : splitNote),
       );
       await refresh();
     } catch (e) {
@@ -488,6 +499,10 @@ export function JushuitanInventory({ onView }: { onView: () => void }) {
                         聚水潭导出 {lastSyncResult.exported} 条 · 网站未匹配{" "}
                         {lastSyncResult.unmatchedSiteCount} 个 · 聚水潭未匹配{" "}
                         {lastSyncResult.unmatchedSourceCount} 条
+                        {lastSyncResult.batchMeta?.splitCount &&
+                        lastSyncResult.batchMeta.splitCount > 0
+                          ? ` · 已分 ${lastSyncResult.batchMeta.exportedBatches ?? 0} 批完成导出（含 ${lastSyncResult.batchMeta.splitCount} 次自动拆批保护）`
+                          : ""}
                       </span>
                       {lastSyncResult.countMismatchNote && (
                         <Typography.Text type="secondary">

@@ -515,3 +515,192 @@ it("本机同步在显示条数与表格实际行数不一致时优先匹配发�
   expect(String(sourceWs.getRow(2).getCell(1).value)).toBe("JST-UNMATCHED-01");
   expect(Number(sourceWs.getRow(2).getCell(5).value)).toBe(9);
 });
+
+function buildBatchXlsx(rowsData: unknown[][]) {
+  const b = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    b,
+    XLSX.utils.aoa_to_sheet([
+      [
+        "款式编码",
+        "商品编码",
+        "其它属性5",
+        "颜色及规格",
+        "实际库存数",
+        "订单占有数",
+        "销退仓库存",
+        "进货仓库存",
+        "采购在途数",
+        "调拨在途数",
+      ],
+      ...rowsData,
+    ]),
+    "库存",
+  );
+  return XLSX.write(b, { type: "buffer", bookType: "xlsx" }) as Buffer;
+}
+
+it("支持超过 12 份分批导出 Excel 同时上传合并发布并记录 batchMeta", async () => {
+  const files = Array.from({ length: 16 }, (_, idx) => {
+    const skuCode = idx === 0 ? "0000123" : `EXTRA-SKU-${idx + 1}`;
+    const bytes = buildBatchXlsx([
+      ["XFA16X31196L", skuCode, "", "粉色;L", idx + 1, 0, 0, 0, 0, 0],
+    ]);
+    return {
+      fileName: `库存第${idx + 1}批.xlsx`,
+      base64: bytes.toString("base64"),
+      expectedCount: 1,
+    };
+  });
+  const batchMeta = {
+    initialBatchLimit: 300,
+    effectiveMaxBatchCount: 150,
+    effectiveMaxBatchChars: 2400,
+    totalExecutedBatches: 18,
+    exportedBatches: 16,
+    emptyConfirmedBatches: 2,
+    splitCount: 1,
+    requestedStyleCount: 1547,
+  };
+
+  const published = await publishLocalJushuitan(context(), {
+    triggerType: "MANUAL",
+    files,
+    batchMeta,
+  });
+  expect(published).toMatchObject({
+    matched: 1,
+    total: 2,
+    exported: 16,
+    unmatchedSiteCount: 1,
+    unmatchedSourceCount: 15,
+    batchMeta,
+  });
+  const auditRows = await query(
+    "SELECT after_data FROM audit_logs WHERE action='jushuitan.local-publish' ORDER BY row_number() OVER () DESC LIMIT 1",
+  );
+  expect(auditRows[0]?.after_data?.batchMeta).toEqual(batchMeta);
+});
+
+it("存在历史健康完整快照时拦截严重残缺导出覆盖，并在恢复完整导出后正常发布", async () => {
+  // 临时扩充至 240 个 SKU 验证防覆盖护栏，结束时务必还原夹具
+  const extraCount = 238;
+  try {
+    for (let i = 1; i <= extraCount; i++) {
+      await query(
+        "INSERT INTO skus(id,product_id,sku_code,barcode,color_name,size_name) VALUES($1,1,$2,NULL,'黑色','M')",
+        100 + i,
+        `GUARD-SKU-${String(i).padStart(4, "0")}`,
+      );
+    }
+
+    const fullRows = Array.from({ length: 200 }, (_, i) => [
+      "XFA16X31196L",
+      `GUARD-SKU-${String(i + 1).padStart(4, "0")}`,
+      "",
+      "黑色;M",
+      10,
+      0,
+      0,
+      0,
+      0,
+      0,
+    ]);
+    // 追加 20 条聚水潭未匹配行，形成 220 条导出 / 200 个匹配的历史健康基准
+    for (let i = 1; i <= 20; i++) {
+      fullRows.push([
+        "XFA16X31196L",
+        `JST-UNMATCHED-GUARD-${i}`,
+        "",
+        "黑色;XL",
+        3,
+        0,
+        0,
+        0,
+        0,
+        0,
+      ]);
+    }
+    const fullBytes = buildBatchXlsx(fullRows);
+    const baseline = await publishLocalJushuitan(context(), {
+      triggerType: "MANUAL",
+      files: [
+        {
+          fileName: "完整基准.xlsx",
+          base64: fullBytes.toString("base64"),
+          expectedCount: 220,
+        },
+      ],
+    });
+    expect(baseline.matched).toBe(200);
+    expect(baseline.exported).toBe(220);
+
+    // 模拟聚水潭大批量静默空查导致的严重残缺导出（仅 10 条导出 / 10 个匹配，低于历史 25%）
+    const tinyRows = Array.from({ length: 10 }, (_, i) => [
+      "XFA16X31196L",
+      `GUARD-SKU-${String(i + 1).padStart(4, "0")}`,
+      "",
+      "黑色;M",
+      1,
+      0,
+      0,
+      0,
+      0,
+      0,
+    ]);
+    const tinyBytes = buildBatchXlsx(tinyRows);
+    await expect(
+      publishLocalJushuitan(context(), {
+        triggerType: "MANUAL",
+        files: [
+          {
+            fileName: "残缺导出.xlsx",
+            base64: tinyBytes.toString("base64"),
+            expectedCount: 10,
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({
+      status: 422,
+      response: { error: { code: "JST_EXPORT_INCOMPLETE" } },
+    });
+
+    // 验证事务已回滚，active_run_id 仍指向健康基准快照且库存未被覆盖
+    const afterReject = await jushuitanStatus();
+    expect(afterReject.active_run_id).toBe(baseline.runId);
+    const snapCount = await query(
+      "SELECT count(*)::int AS c FROM jushuitan_inventory_snapshots WHERE run_id=$1::uuid",
+      baseline.runId,
+    );
+    expect(snapCount[0].c).toBe(200);
+
+    // 随后恢复正常完整导出（180 个匹配 >= 50），应正常放行发布
+    const recoveredRows = Array.from({ length: 180 }, (_, i) => [
+      "XFA16X31196L",
+      `GUARD-SKU-${String(i + 1).padStart(4, "0")}`,
+      "",
+      "黑色;M",
+      12,
+      0,
+      0,
+      0,
+      0,
+      0,
+    ]);
+    const recoveredBytes = buildBatchXlsx(recoveredRows);
+    const recovered = await publishLocalJushuitan(context(), {
+      triggerType: "MANUAL",
+      files: [
+        {
+          fileName: "恢复导出.xlsx",
+          base64: recoveredBytes.toString("base64"),
+          expectedCount: 180,
+        },
+      ],
+    });
+    expect(recovered.matched).toBe(180);
+    expect((await jushuitanStatus()).active_run_id).toBe(recovered.runId);
+  } finally {
+    await query("DELETE FROM skus WHERE id >= 101");
+  }
+});

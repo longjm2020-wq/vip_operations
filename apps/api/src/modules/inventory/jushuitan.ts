@@ -560,6 +560,17 @@ export async function jushuitanLocalTargets(c: Context) {
   };
 }
 
+const localBatchMetaSchema = z.object({
+  initialBatchLimit: z.number().int().min(1).max(10000).optional(),
+  effectiveMaxBatchCount: z.number().int().min(1).max(10000).optional(),
+  effectiveMaxBatchChars: z.number().int().min(1).max(200000).optional(),
+  totalExecutedBatches: z.number().int().min(0).max(1000).optional(),
+  exportedBatches: z.number().int().min(0).max(1000).optional(),
+  emptyConfirmedBatches: z.number().int().min(0).max(1000).optional(),
+  splitCount: z.number().int().min(0).max(1000).optional(),
+  requestedStyleCount: z.number().int().min(0).max(200000).optional(),
+});
+
 const localPublishSchema = z.object({
   runId: z.string().uuid().optional(),
   triggerType: z.enum(["MANUAL", "SCHEDULED"]).default("MANUAL"),
@@ -572,7 +583,8 @@ const localPublishSchema = z.object({
       }),
     )
     .min(1)
-    .max(12),
+    .max(100),
+  batchMeta: localBatchMetaSchema.optional(),
 });
 
 /** 接收桌面端本机 WebView2 从聚水潭导出的原始 Excel 表格，校验合并后原子发布库存快照。 */
@@ -586,6 +598,13 @@ export async function publishLocalJushuitan(c: Context, input: unknown) {
   }));
   if (decodedFiles.some((f) => f.bytes.length === 0 || f.bytes.length > 20 * 1024 * 1024)) {
     fail("INVALID_FILE", "导出表格为空或超过 20MB 限制，未发布库存", 400);
+  }
+  const totalDecodedBytes = decodedFiles.reduce(
+    (sum, f) => sum + f.bytes.length,
+    0,
+  );
+  if (totalDecodedBytes > 35 * 1024 * 1024) {
+    fail("INVALID_FILE", "导出表格总大小超过 35MB 限制，未发布库存", 400);
   }
   const targets = (await rows(
     db,
@@ -685,6 +704,30 @@ export async function publishLocalJushuitan(c: Context, input: unknown) {
       if (!stats.matched) {
         fail("JST_NO_MATCH", "导出表格未匹配网站商品编码，本次结果未发布", 400);
       }
+      // 防严重残缺导出覆盖历史完整快照（抛出异常自动回滚整个事务，保护 active_run_id 不变）
+      const baseline = await one(
+        tx,
+        `SELECT id::text AS id, requested_count, received_count, exported_count
+         FROM jushuitan_inventory_runs
+         WHERE status='COMPLETE' AND received_count > 0
+         ORDER BY received_count DESC, finished_at DESC
+         LIMIT 1`,
+      );
+      if (
+        targets.length >= 200 &&
+        baseline &&
+        Number(baseline.received_count) >= 200
+      ) {
+        const minMatched = Math.floor(Number(baseline.received_count) * 0.25);
+        const minExported = Math.floor(Number(baseline.exported_count) * 0.25);
+        if (stats.matched < minMatched && report.exportedCount < minExported) {
+          fail(
+            "JST_EXPORT_INCOMPLETE",
+            `本次导出数据明显不完整（仅导出 ${report.exportedCount} 条、匹配 ${stats.matched}/${stats.total} 个网站商品，远低于历史完整快照的 ${baseline.exported_count} 条 / ${baseline.received_count} 个），已拦截发布以保护现有库存；请升级至最新版 XUTI 桌面端（v1.24.2+）后重新同步。`,
+            422,
+          );
+        }
+      }
       const matchedCodes = new Set(report.records.map((r) => r.sku_code));
       const missing = targets
         .map((t) => t.sku_code)
@@ -771,6 +814,7 @@ export async function publishLocalJushuitan(c: Context, input: unknown) {
           unmatchedSiteCount,
           unmatchedSourceCount: unmatchedSources.length,
           countMismatchNote,
+          batchMeta: body.batchMeta ?? null,
         },
       );
 
@@ -782,6 +826,7 @@ export async function publishLocalJushuitan(c: Context, input: unknown) {
         unmatchedSiteCount,
         unmatchedSourceCount: unmatchedSources.length,
         countMismatchNote,
+        batchMeta: body.batchMeta ?? null,
       };
     },
     { timeout: 60000 },

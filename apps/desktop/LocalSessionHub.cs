@@ -139,6 +139,9 @@ sealed class LocalPlatformWindow : Form {
     readonly List<CoreWebView2Frame> childFrames = new List<CoreWebView2Frame>();
 
     TaskCompletionSource<CapturedDownload> downloadWaiter;
+    volatile bool trackSearchHttpErrors;
+    volatile int searchHttpErrorStatus;
+    volatile int searchHttpErrorCount;
     bool pageLoaded;
     bool initialized;
 
@@ -267,6 +270,28 @@ sealed class LocalPlatformWindow : Form {
                 }
             };
             core.DownloadStarting += OnDownloadStarting;
+            core.WebResourceResponseReceived += (s, e) => {
+                if (!trackSearchHttpErrors || e == null || e.Response == null || e.Request == null) return;
+                int statusCode = e.Response.StatusCode;
+                if (statusCode < 400) return;
+                string reqUri = e.Request.Uri ?? "";
+                if (!LocalSessionPolicy.IsAllowedPlatformUrl("jushuitan", reqUri)) return;
+                string cleanPath = reqUri;
+                int qIdx = cleanPath.IndexOf('?');
+                if (qIdx >= 0) cleanPath = cleanPath.Substring(0, qIdx);
+                int hIdx = cleanPath.IndexOf('#');
+                if (hIdx >= 0) cleanPath = cleanPath.Substring(0, hIdx);
+                string lowerPath = cleanPath.ToLowerInvariant();
+                if (lowerPath.EndsWith(".png") || lowerPath.EndsWith(".jpg") || lowerPath.EndsWith(".jpeg") ||
+                    lowerPath.EndsWith(".gif") || lowerPath.EndsWith(".svg") || lowerPath.EndsWith(".ico") ||
+                    lowerPath.EndsWith(".css") || lowerPath.EndsWith(".js") || lowerPath.EndsWith(".woff") ||
+                    lowerPath.EndsWith(".woff2") || lowerPath.EndsWith(".ttf") || lowerPath.EndsWith(".map")) {
+                    return;
+                }
+                int prevCount = searchHttpErrorCount;
+                searchHttpErrorCount = prevCount + 1;
+                searchHttpErrorStatus = statusCode;
+            };
             readyTcs.TrySetResult(true);
         } catch (Exception ex) {
             initialized = false;
@@ -436,6 +461,20 @@ sealed class LocalPlatformWindow : Form {
 
     public void EndDownloadCapture() {
         downloadWaiter = null;
+    }
+
+    /// <summary>开启搜索期间的无侵入 HTTP 4xx/5xx 状态码计数监听（绝不读取请求头、Cookie 或响应体）。</summary>
+    public void BeginSearchHttpErrorWatch() {
+        searchHttpErrorStatus = 0;
+        searchHttpErrorCount = 0;
+        trackSearchHttpErrors = true;
+    }
+
+    /// <summary>结束搜索期间的 HTTP 异常监听，返回最近一次异常状态码与累计异常次数。</summary>
+    public int EndSearchHttpErrorWatch(out int count) {
+        trackSearchHttpErrors = false;
+        count = searchHttpErrorCount;
+        return searchHttpErrorStatus;
     }
 
     protected override void Dispose(bool disposing) {
@@ -939,20 +978,93 @@ sealed class LocalSessionHub : IDisposable {
         return last;
     }
 
-    /// <summary>等待指定库存 Frame 的查询加载完成，结合查询前条数、首行快照与 loading 状态避免误读上一批旧数据。</summary>
-    async Task<int> WaitJstLoadingDoneAsync(LocalPlatformWindow win, CoreWebView2Frame invFrame, int maxWaitMs, int beforeCount, int maxExpected, string beforeFirstRow = "") {
+    sealed class JstSearchWaitResult {
+        public int RowCount;
+        public string ErrorText;
+        public bool ObservedChange;
+    }
+
+    sealed class JstBatchItem {
+        public List<string> Codes;
+        public int SplitDepth;
+    }
+
+    sealed class JstSearchAttemptResult {
+        public bool Ok;
+        public bool Truncated;
+        public int ActualLen;
+        public int ExpectedLen;
+        public string Note;
+        public int RowCount;
+        public string ErrorText;
+        public int HttpErrorStatus;
+        public int HttpErrorCount;
+    }
+
+    /// <summary>按最大款数与最大逗号拼接字符数切分款号批次，避免超过输入框或后端查询上限。</summary>
+    static List<JstBatchItem> SplitCodesIntoBatches(List<string> codes, int maxCount, int maxChars, int splitDepth) {
+        var result = new List<JstBatchItem>();
+        if (codes == null || codes.Count == 0) return result;
+        int safeCount = Math.Max(1, maxCount);
+        int safeChars = Math.Max(1, maxChars);
+        var cur = new List<string>();
+        int curLen = 0;
+        foreach (string code in codes) {
+            if (String.IsNullOrEmpty(code)) continue;
+            int addLen = code.Length + (cur.Count > 0 ? 1 : 0);
+            if (cur.Count > 0 && (cur.Count >= safeCount || curLen + addLen > safeChars)) {
+                result.Add(new JstBatchItem { Codes = cur, SplitDepth = splitDepth });
+                cur = new List<string>();
+                curLen = 0;
+                addLen = code.Length;
+            }
+            cur.Add(code);
+            curLen += addLen;
+        }
+        if (cur.Count > 0) result.Add(new JstBatchItem { Codes = cur, SplitDepth = splitDepth });
+        return result;
+    }
+
+    /// <summary>从指定区间均匀抽样代表款号，用于大批量返回 0 条时的真零校验探针。</summary>
+    static List<string> SampleProbeCodes(List<string> codes, int maxCount, int startIndex, int endIndexExclusive) {
+        var sampled = new List<string>();
+        int lo = Math.Max(0, startIndex);
+        int hi = Math.Min(codes.Count, endIndexExclusive);
+        int span = hi - lo;
+        if (span <= 0 || maxCount <= 0) return sampled;
+        if (span <= maxCount) {
+            for (int i = lo; i < hi; i++) sampled.Add(codes[i]);
+            return sampled;
+        }
+        for (int k = 0; k < maxCount; k++) {
+            int pos = lo + (int)((long)k * (span - 1) / Math.Max(1, maxCount - 1));
+            sampled.Add(codes[pos]);
+        }
+        return sampled;
+    }
+
+    /// <summary>等待指定库存 Frame 的查询加载完成，同时持续捕获闪现的错误/限流提示，避免误读上一批旧数据。</summary>
+    async Task<JstSearchWaitResult> WaitJstLoadingDoneAsync(LocalPlatformWindow win, CoreWebView2Frame invFrame, int maxWaitMs, int beforeCount, int maxExpected, string beforeFirstRow = "") {
         var sw = Stopwatch.StartNew();
         int lastCount = beforeCount;
         bool sawSpin = false;
         bool countChanged = false;
         bool rowChanged = false;
+        string errorText = "";
         bool expectChange = beforeCount >= 0 || !String.IsNullOrEmpty(beforeFirstRow);
+        bool beforeWasEmpty = beforeCount == 0 && String.IsNullOrEmpty(beforeFirstRow);
         await Task.Delay(320);
         while (sw.ElapsedMilliseconds < maxWaitMs) {
             string raw = await win.EvalInFrameAsync(invFrame, BuildJstLoadingStateScript());
             var d = ParseEvalJson(raw);
             bool spinning = d != null && Object.Equals(d.ContainsKey("spinning") ? d["spinning"] : false, true);
             if (spinning) sawSpin = true;
+            if (d != null) {
+                string errNow = AssistantForm.S(d, "errorText");
+                if (!String.IsNullOrEmpty(errNow) && String.IsNullOrEmpty(errorText)) {
+                    errorText = errNow;
+                }
+            }
             if (d != null && d.ContainsKey("count") && d["count"] != null) {
                 try {
                     int c = Convert.ToInt32(d["count"]);
@@ -976,6 +1088,12 @@ sealed class LocalSessionHub : IDisposable {
                         string raw2 = await win.EvalInFrameAsync(invFrame, BuildJstLoadingStateScript());
                         var d2 = ParseEvalJson(raw2);
                         bool spinning2 = d2 != null && Object.Equals(d2.ContainsKey("spinning") ? d2["spinning"] : false, true);
+                        if (d2 != null) {
+                            string errNow2 = AssistantForm.S(d2, "errorText");
+                            if (!String.IsNullOrEmpty(errNow2) && String.IsNullOrEmpty(errorText)) {
+                                errorText = errNow2;
+                            }
+                        }
                         int c2 = stableCount;
                         if (d2 != null && d2.ContainsKey("count") && d2["count"] != null) {
                             try {
@@ -991,21 +1109,103 @@ sealed class LocalSessionHub : IDisposable {
                             break;
                         }
                     }
-                    if (!restartedSpin) return stableCount;
+                    if (!restartedSpin) {
+                        return new JstSearchWaitResult {
+                            RowCount = stableCount,
+                            ErrorText = errorText,
+                            ObservedChange = true
+                        };
+                    }
                 } else {
-                    // 若存在上一批旧数据且尚未观测到 loading 或条数/首行变化，拉长宽限期到 8 秒避免提前读到旧批次条数
-                    int settleFloor = expectChange ? 8000 : 2800;
-                    int settleCeil = expectChange ? 10500 : 4800;
+                    // 已有非空结果且尚未看到变化时保持 8s~10.5s 宽限期，前次为空表时缩短至 3.5s~5s
+                    int settleFloor = beforeWasEmpty ? 3500 : (expectChange ? 8000 : 2800);
+                    int settleCeil = beforeWasEmpty ? 5000 : (expectChange ? 10500 : 4800);
                     if (sw.ElapsedMilliseconds >= settleFloor) {
                         if ((lastCount >= 0 && lastCount <= maxExpected) || sw.ElapsedMilliseconds >= settleCeil) {
-                            return lastCount;
+                            return new JstSearchWaitResult {
+                                RowCount = lastCount,
+                                ErrorText = errorText,
+                                ObservedChange = false
+                            };
                         }
                     }
                 }
             }
             await Task.Delay(250);
         }
-        return lastCount;
+        return new JstSearchWaitResult {
+            RowCount = lastCount,
+            ErrorText = errorText,
+            ObservedChange = sawSpin || countChanged || rowChanged
+        };
+    }
+
+    /// <summary>执行单次聚水潭款号填写、截断校验、搜索触发、报错提示与 HTTP 异常监测。</summary>
+    async Task<JstSearchAttemptResult> ExecuteJstSearchOnceAsync(LocalPlatformWindow win, CoreWebView2Frame invFrame, string queryText, int maxExpectedRows) {
+        await win.EvalInFrameAsync(invFrame, BuildJstCleanupOverlaysScript());
+        string fillRaw = await win.EvalInFrameAsync(invFrame, BuildJstFillStyleCodesScript(queryText));
+        var fillRes = ParseEvalJson(fillRaw);
+        if (fillRes == null || !Object.Equals(fillRes.ContainsKey("ok") ? fillRes["ok"] : false, true)) {
+            return new JstSearchAttemptResult {
+                Ok = false,
+                ExpectedLen = queryText.Length,
+                Note = fillRes != null ? AssistantForm.S(fillRes, "note") : "未能定位聚水潭「商品库存」款式编码输入框",
+                RowCount = -1
+            };
+        }
+        int beforeCount = -1;
+        if (fillRes.ContainsKey("beforeCount") && fillRes["beforeCount"] != null) {
+            try { beforeCount = Convert.ToInt32(fillRes["beforeCount"]); } catch { }
+        }
+        string beforeFirstRow = AssistantForm.S(fillRes, "beforeFirstRow");
+        await Task.Delay(220);
+
+        int httpErrStatus = 0;
+        int httpErrCount = 0;
+        bool watchActive = false;
+        try {
+            win.BeginSearchHttpErrorWatch();
+            watchActive = true;
+            string clickRaw = await win.EvalInFrameAsync(invFrame, BuildJstVerifyAndClickSearchScript(queryText));
+            var clickRes = ParseEvalJson(clickRaw);
+            if (clickRes == null || !Object.Equals(clickRes.ContainsKey("ok") ? clickRes["ok"] : false, true)) {
+                httpErrStatus = win.EndSearchHttpErrorWatch(out httpErrCount);
+                watchActive = false;
+                bool isTruncated = clickRes != null && Object.Equals(clickRes.ContainsKey("truncated") ? clickRes["truncated"] : false, true);
+                int actualLen = 0;
+                if (clickRes != null && clickRes.ContainsKey("actualLen") && clickRes["actualLen"] != null) {
+                    try { actualLen = Convert.ToInt32(clickRes["actualLen"]); } catch { }
+                }
+                return new JstSearchAttemptResult {
+                    Ok = false,
+                    Truncated = isTruncated,
+                    ActualLen = actualLen,
+                    ExpectedLen = queryText.Length,
+                    Note = clickRes != null ? AssistantForm.S(clickRes, "note") : "未能触发聚水潭「商品库存」搜索按钮",
+                    RowCount = -1,
+                    HttpErrorStatus = httpErrStatus,
+                    HttpErrorCount = httpErrCount
+                };
+            }
+
+            var waitRes = await WaitJstLoadingDoneAsync(win, invFrame, 45000, beforeCount, maxExpectedRows, beforeFirstRow);
+            httpErrStatus = win.EndSearchHttpErrorWatch(out httpErrCount);
+            watchActive = false;
+            return new JstSearchAttemptResult {
+                Ok = true,
+                ExpectedLen = queryText.Length,
+                ActualLen = queryText.Length,
+                RowCount = waitRes.RowCount,
+                ErrorText = waitRes.ErrorText ?? "",
+                HttpErrorStatus = httpErrStatus,
+                HttpErrorCount = httpErrCount
+            };
+        } finally {
+            if (watchActive) {
+                int ignoredCount;
+                win.EndSearchHttpErrorWatch(out ignoredCount);
+            }
+        }
     }
 
     /// <summary>
@@ -1204,35 +1404,80 @@ sealed class LocalSessionHub : IDisposable {
                 }
             }
 
-            // 按聚水潭款号筛选框容量拆分安全子批（每批不超过 1500 款且不超过 45000 字符），避免超长截断
-            var safeBatches = new List<List<string>>();
-            foreach (var grp in groups) {
-                var curBatch = new List<string>();
-                int curLen = 0;
-                foreach (string code in grp) {
-                    int addLen = code.Length + (curBatch.Count > 0 ? 1 : 0);
-                    if (curBatch.Count > 0 && (curBatch.Count >= 1500 || curLen + addLen > 45000)) {
-                        safeBatches.Add(curBatch);
-                        curBatch = new List<string>();
-                        curLen = 0;
-                        addLen = code.Length;
+            // 先探测聚水潭「款式编码」输入框容量与提示上限，并以安全默认阈值（≤300 款 / ≤5000 字符）初始化队列
+            int activeMaxCount = 300;
+            int activeMaxChars = 5000;
+            try {
+                string capRaw = await win.EvalInFrameAsync(invFrame, BuildJstInspectInputCapacityScript());
+                var capRes = ParseEvalJson(capRaw);
+                if (capRes != null && Object.Equals(capRes.ContainsKey("ok") ? capRes["ok"] : false, true)) {
+                    int declaredMaxCount = 0;
+                    int declaredMaxLen = 0;
+                    if (capRes.ContainsKey("maxCount") && capRes["maxCount"] != null) {
+                        try { declaredMaxCount = Convert.ToInt32(capRes["maxCount"]); } catch { }
                     }
-                    curBatch.Add(code);
-                    curLen += addLen;
+                    if (capRes.ContainsKey("maxLength") && capRes["maxLength"] != null) {
+                        try { declaredMaxLen = Convert.ToInt32(capRes["maxLength"]); } catch { }
+                    }
+                    if (declaredMaxCount > 0) {
+                        activeMaxCount = Math.Min(activeMaxCount, Math.Max(20, declaredMaxCount));
+                    }
+                    if (declaredMaxLen > 0) {
+                        activeMaxChars = Math.Min(activeMaxChars, Math.Max(200, (int)(declaredMaxLen * 0.9)));
+                    }
                 }
-                if (curBatch.Count > 0) safeBatches.Add(curBatch);
+            } catch { }
+            int initialBatchLimit = activeMaxCount;
+
+            var queue = new LinkedList<JstBatchItem>();
+            int totalRequestedStyles = 0;
+            foreach (var grp in groups) {
+                totalRequestedStyles += grp.Count;
+                var initialBatches = SplitCodesIntoBatches(grp, activeMaxCount, activeMaxChars, 0);
+                foreach (var bi in initialBatches) {
+                    queue.AddLast(bi);
+                }
             }
 
-            // 逐批直打目标库存 Frame：先关气泡并强制切换/核验「精」精确匹配 -> 写入并校验款式编码 -> 点击搜索并校验条数 -> 触发「导出 → 导出库存」
+            // 动态队列自适应执行：截断/报错/大批量空结果均自动子集探针并二分拆批，严禁静默跳过丢数据
             var exportedFiles = new List<object>();
             int totalExportedRows = 0;
-            for (int idx = 0; idx < safeBatches.Count; idx++) {
-                var batchCodes = safeBatches[idx];
+            int processedStyles = 0;
+            int executedBatches = 0;
+            int exportedBatchCount = 0;
+            int emptyConfirmedBatches = 0;
+            int splitEvents = 0;
+            int maxPctReached = 32;
+            const int MaxSplitEvents = 48;
+            const int MaxTotalExports = 90;
+            const int ProbeMinBatchSize = 40;
+            string cleanupScript = BuildJstCleanupOverlaysScript();
+
+            while (queue.Count > 0) {
+                var item = queue.First.Value;
+                queue.RemoveFirst();
+                var batchCodes = item.Codes;
+                if (batchCodes == null || batchCodes.Count == 0) continue;
+
                 string queryText = String.Join(",", batchCodes.ToArray());
-                string batchTag = "第 " + (idx + 1) + "/" + safeBatches.Count + " 批";
-                int basePct = 32 + (int)Math.Round(52.0 * idx / Math.Max(1, safeBatches.Count));
-                int midPct = 32 + (int)Math.Round(52.0 * (idx + 0.5) / Math.Max(1, safeBatches.Count));
-                int endPct = 32 + (int)Math.Round(52.0 * (idx + 0.9) / Math.Max(1, safeBatches.Count));
+                // 若此前已因截断/报错收紧批量上限，出队时先按最新阈值前置重切再查
+                if (batchCodes.Count > 1 && (batchCodes.Count > activeMaxCount || queryText.Length > activeMaxChars)) {
+                    var reSplit = SplitCodesIntoBatches(batchCodes, activeMaxCount, activeMaxChars, item.SplitDepth + 1);
+                    if (reSplit.Count > 1) {
+                        for (int r = reSplit.Count - 1; r >= 0; r--) {
+                            queue.AddFirst(reSplit[r]);
+                        }
+                        continue;
+                    }
+                }
+
+                int remainingBatches = queue.Count + 1;
+                string batchTag = "第 " + (executedBatches + 1) + " 批（余 " + remainingBatches + " 批）";
+                int basePct = Math.Max(maxPctReached, 32 + (int)Math.Round(52.0 * processedStyles / Math.Max(1, totalRequestedStyles)));
+                if (basePct > 84) basePct = 84;
+                maxPctReached = basePct;
+                int midPct = Math.Min(86, basePct + 1);
+                int endPct = Math.Min(89, basePct + 2);
                 int maxExpectedRows = Math.Max(batchCodes.Count * 200, 5000);
                 if (maxExpectedRows > 80000) maxExpectedRows = 80000;
 
@@ -1260,49 +1505,127 @@ sealed class LocalSessionHub : IDisposable {
                     };
                 }
 
-                // 2) 写入款号文本并给 React / AntD 留足受控状态提交时间，随后二次复核输入框值并点搜索
+                // 2) 写入款号文本并严格校验未截断，点击搜索并监听报错 Toast 与 HTTP 4xx/5xx
                 emit("精确查询款号（" + batchTag + "，共 " + batchCodes.Count + " 款）", midPct, totalExportedRows);
-                int rowCount = -1;
-                string searchErr = null;
+                executedBatches++;
+                JstSearchAttemptResult searchRes = null;
                 for (int sTry = 0; sTry < 2; sTry++) {
-                    string fillRaw = await win.EvalInFrameAsync(invFrame, BuildJstFillStyleCodesScript(queryText));
-                    var fillRes = ParseEvalJson(fillRaw);
-                    if (fillRes == null || !Object.Equals(fillRes.ContainsKey("ok") ? fillRes["ok"] : false, true)) {
-                        searchErr = fillRes != null ? AssistantForm.S(fillRes, "note") : "未能定位聚水潭「商品库存」款式编码输入框";
-                        break;
-                    }
-                    int beforeCount = -1;
-                    if (fillRes.ContainsKey("beforeCount") && fillRes["beforeCount"] != null) {
-                        try { beforeCount = Convert.ToInt32(fillRes["beforeCount"]); } catch { }
-                    }
-                    string beforeFirstRow = AssistantForm.S(fillRes, "beforeFirstRow");
-                    await Task.Delay(220);
-
-                    string clickRaw = await win.EvalInFrameAsync(invFrame, BuildJstVerifyAndClickSearchScript(queryText));
-                    var clickRes = ParseEvalJson(clickRaw);
-                    if (clickRes == null || !Object.Equals(clickRes.ContainsKey("ok") ? clickRes["ok"] : false, true)) {
-                        searchErr = clickRes != null ? AssistantForm.S(clickRes, "note") : "未能触发聚水潭「商品库存」搜索按钮";
-                        if (sTry == 0) { await Task.Delay(260); continue; }
-                        break;
-                    }
-
-                    rowCount = await WaitJstLoadingDoneAsync(win, invFrame, 45000, beforeCount, maxExpectedRows, beforeFirstRow);
-                    // 若仍为明显整仓条数（大于上限），重试一次避免盲导全仓
-                    if (rowCount > maxExpectedRows && sTry == 0) {
+                    searchRes = await ExecuteJstSearchOnceAsync(win, invFrame, queryText, maxExpectedRows);
+                    if (!searchRes.Ok || searchRes.Truncated) break;
+                    if (!String.IsNullOrEmpty(searchRes.ErrorText) || searchRes.HttpErrorStatus >= 400) break;
+                    if (searchRes.RowCount > maxExpectedRows && sTry == 0) {
                         await Task.Delay(350);
                         continue;
                     }
-                    searchErr = null;
                     break;
                 }
 
-                if (!String.IsNullOrEmpty(searchErr)) {
+                // 情况 A：输入框截断 -> 收紧上限并二分拆批，绝不带截断款号盲查
+                if (searchRes.Truncated) {
+                    if (batchCodes.Count > 1 && splitEvents < MaxSplitEvents) {
+                        int mid = Math.Max(1, batchCodes.Count / 2);
+                        activeMaxCount = Math.Min(activeMaxCount, mid);
+                        if (searchRes.ActualLen > 0) {
+                            activeMaxChars = Math.Min(activeMaxChars, Math.Max(200, (int)(searchRes.ActualLen * 0.85)));
+                        }
+                        var left = batchCodes.GetRange(0, mid);
+                        var right = batchCodes.GetRange(mid, batchCodes.Count - mid);
+                        queue.AddFirst(new JstBatchItem { Codes = right, SplitDepth = item.SplitDepth + 1 });
+                        queue.AddFirst(new JstBatchItem { Codes = left, SplitDepth = item.SplitDepth + 1 });
+                        splitEvents++;
+                        emit("检测到聚水潭输入框截断，自动拆小为每批 ≤" + activeMaxCount + " 款重试", midPct, totalExportedRows);
+                        continue;
+                    }
                     win.HideSilently();
-                    return new { status = "NEEDS_USER", note = searchErr };
+                    return new {
+                        status = "NEEDS_USER",
+                        note = String.IsNullOrEmpty(searchRes.Note) ? "聚水潭款式编码输入框发生截断，已中止避免漏导数据" : searchRes.Note
+                    };
                 }
+
+                if (!searchRes.Ok) {
+                    win.HideSilently();
+                    return new { status = "NEEDS_USER", note = searchRes.Note };
+                }
+
+                // 情况 B：显式错误 Toast 或 HTTP 4xx/5xx -> 大批自动二分降批，小批直接中止保护旧快照
+                if (!String.IsNullOrEmpty(searchRes.ErrorText) || searchRes.HttpErrorStatus >= 400) {
+                    string errReason = !String.IsNullOrEmpty(searchRes.ErrorText)
+                        ? searchRes.ErrorText
+                        : ("HTTP " + searchRes.HttpErrorStatus);
+                    if (batchCodes.Count > 10 && splitEvents < MaxSplitEvents) {
+                        int mid = Math.Max(1, batchCodes.Count / 2);
+                        activeMaxCount = Math.Min(activeMaxCount, mid);
+                        activeMaxChars = Math.Min(activeMaxChars, Math.Max(300, queryText.Length / 2));
+                        var left = batchCodes.GetRange(0, mid);
+                        var right = batchCodes.GetRange(mid, batchCodes.Count - mid);
+                        queue.AddFirst(new JstBatchItem { Codes = right, SplitDepth = item.SplitDepth + 1 });
+                        queue.AddFirst(new JstBatchItem { Codes = left, SplitDepth = item.SplitDepth + 1 });
+                        splitEvents++;
+                        emit("聚水潭单批查询受限（" + errReason + "），自动拆分为每批 ≤" + activeMaxCount + " 款重试", midPct, totalExportedRows);
+                        continue;
+                    }
+                    win.HideSilently();
+                    return new {
+                        status = "NEEDS_USER",
+                        note = "聚水潭查询返回异常（" + errReason + "），已中止避免不完整导出覆盖现有库存，请稍后重试"
+                    };
+                }
+
+                int rowCount = searchRes.RowCount;
+
+                // 情况 C：返回 0 条且无显式错误 -> 大批必须先跑「子集真零校验探针」，防止静默丢数据
                 if (rowCount == 0) {
-                    emit(batchTag + "在「" + warehouse + "」无匹配库存，自动跳过", endPct, totalExportedRows);
+                    if (batchCodes.Count > ProbeMinBatchSize && splitEvents < MaxSplitEvents) {
+                        emit("核验 " + batchTag + " 是否为真实无库存（子集探针复验）", midPct, totalExportedRows);
+                        int probeSize = Math.Min(40, Math.Max(10, batchCodes.Count / 2));
+                        var probeCodes = SampleProbeCodes(batchCodes, probeSize, 0, batchCodes.Count);
+                        int probeMaxExpected = Math.Max(probeCodes.Count * 200, 5000);
+                        var probeRes = await ExecuteJstSearchOnceAsync(win, invFrame, String.Join(",", probeCodes.ToArray()), probeMaxExpected);
+                        bool suspectSilentDrop = !probeRes.Ok || probeRes.Truncated ||
+                            !String.IsNullOrEmpty(probeRes.ErrorText) || probeRes.HttpErrorStatus >= 400 ||
+                            probeRes.RowCount != 0;
+
+                        if (!suspectSilentDrop && exportedBatchCount == 0 && batchCodes.Count >= 120) {
+                            // 至今整轮仍无任何导出，再从未抽样区间补抽最多 20 款二次确认
+                            int secondStart = batchCodes.Count / 2;
+                            var probeCodes2 = SampleProbeCodes(batchCodes, Math.Min(20, batchCodes.Count - secondStart), secondStart, batchCodes.Count);
+                            if (probeCodes2.Count > 0) {
+                                int probeMaxExpected2 = Math.Max(probeCodes2.Count * 200, 5000);
+                                var probeRes2 = await ExecuteJstSearchOnceAsync(win, invFrame, String.Join(",", probeCodes2.ToArray()), probeMaxExpected2);
+                                suspectSilentDrop = !probeRes2.Ok || probeRes2.Truncated ||
+                                    !String.IsNullOrEmpty(probeRes2.ErrorText) || probeRes2.HttpErrorStatus >= 400 ||
+                                    probeRes2.RowCount != 0;
+                            }
+                        }
+
+                        if (suspectSilentDrop) {
+                            int mid = Math.Max(1, batchCodes.Count / 2);
+                            activeMaxCount = Math.Min(activeMaxCount, Math.Max(20, mid));
+                            activeMaxChars = Math.Min(activeMaxChars, Math.Max(400, queryText.Length / 2));
+                            var left = batchCodes.GetRange(0, mid);
+                            var right = batchCodes.GetRange(mid, batchCodes.Count - mid);
+                            queue.AddFirst(new JstBatchItem { Codes = right, SplitDepth = item.SplitDepth + 1 });
+                            queue.AddFirst(new JstBatchItem { Codes = left, SplitDepth = item.SplitDepth + 1 });
+                            splitEvents++;
+                            emit("检测到聚水潭大批量查询返回空结果，已自动拆小批次重查（≤" + activeMaxCount + " 款/批）", midPct, totalExportedRows);
+                            continue;
+                        }
+                    }
+
+                    processedStyles += batchCodes.Count;
+                    emptyConfirmedBatches++;
+                    emit(batchTag + "经确认在「" + warehouse + "」无匹配库存，继续下一批", endPct, totalExportedRows);
                     continue;
+                }
+
+                // 情况 D：未读取到有效条数或仍显示整仓条数，严禁盲导或跳过
+                if (rowCount < 0) {
+                    win.HideSilently();
+                    return new {
+                        status = "NEEDS_USER",
+                        note = "未能读取聚水潭查询结果条数（" + batchTag + "），已中止避免不完整导出，请稍后重试"
+                    };
                 }
                 if (rowCount > maxExpectedRows) {
                     win.HideSilently();
@@ -1312,7 +1635,16 @@ sealed class LocalSessionHub : IDisposable {
                     };
                 }
 
-                emit("导出库存表（" + batchTag + "，" + (rowCount > 0 ? rowCount + " 条" : "准备下载") + "）", endPct, totalExportedRows);
+                // 情况 E：正常命中，检查导出文件总数上限后执行菜单导出与下载捕获
+                if (exportedFiles.Count >= MaxTotalExports) {
+                    win.HideSilently();
+                    return new {
+                        status = "NEEDS_USER",
+                        note = "聚水潭分批导出份数超过安全上限（" + MaxTotalExports + " 份），已中止同步，请检查聚水潭查询限制后重试"
+                    };
+                }
+
+                emit("导出库存表（" + batchTag + "，" + rowCount + " 条）", endPct, totalExportedRows);
                 var dlTask = win.BeginDownloadCapture();
                 try {
                     // 3) 分阶段安全触发展开「导出 → 导出库存」菜单：
@@ -1320,7 +1652,6 @@ sealed class LocalSessionHub : IDisposable {
                     //    - 清理非敏感提示气泡/通知关闭按钮，再依次按 click -> hover -> split_arrow 纯净模式触发（不混发 hover+click 互相抵消）
                     //    - 若按钮处于 loading/disabled，自动等待恢复可用；扫描全 Frame（含跨域/顶层 Portal）防止漏查
                     string menuScript = BuildJstClickExportMenuScript();
-                    string cleanupScript = BuildJstCleanupOverlaysScript();
                     bool clickedExportMenu = false;
                     string lastExportDiag = "";
 
@@ -1456,9 +1787,11 @@ sealed class LocalSessionHub : IDisposable {
                             base64 = Convert.ToBase64String(file.Bytes)
                         });
                     }
+                    exportedBatchCount++;
+                    processedStyles += batchCodes.Count;
                     emit("已捕获 " + batchTag + " 表格（累计 " + totalExportedRows + " 条）", endPct, totalExportedRows);
-                    // 若仍有后续批次，先清理本次导出可能遗留的下拉浮层/提示通知并短暂喘息，防止干扰第 2 批点击「导出」
-                    if (idx + 1 < safeBatches.Count) {
+                    // 若仍有后续批次，先清理本次导出可能遗留的下拉浮层/提示通知并短暂喘息，防止干扰下一批点击「导出」
+                    if (queue.Count > 0) {
                         await win.EvalInFrameAsync(invFrame, cleanupScript);
                         await Task.Delay(450);
                     }
@@ -1484,6 +1817,16 @@ sealed class LocalSessionHub : IDisposable {
             return new {
                 status = "OK",
                 files = exportedFiles,
+                batchMeta = new {
+                    initialBatchLimit = initialBatchLimit,
+                    effectiveMaxBatchCount = activeMaxCount,
+                    effectiveMaxBatchChars = activeMaxChars,
+                    totalExecutedBatches = executedBatches,
+                    exportedBatches = exportedBatchCount,
+                    emptyConfirmedBatches = emptyConfirmedBatches,
+                    splitCount = splitEvents,
+                    requestedStyleCount = totalRequestedStyles
+                },
                 session = SessionDto(sessions["jushuitan"])
             };
         } finally {
@@ -1747,7 +2090,7 @@ sealed class LocalSessionHub : IDisposable {
             const hasExport = Array.from(document.querySelectorAll('button,a,[role=""button""]')).some((el) => isVisible(el) && /^导\s*出/.test((el.innerText || '').trim()));
             const isInventoryReady = (/\/stockInventoryManagement(?:\/|\?|$)/i.test(href) || (bodyCompact.includes('实际库存数') && bodyCompact.includes('商品编码'))) && hasExport;
 
-            const hasResidualFilters = isInventoryReady && Array.from(document.querySelectorAll('#i_id,#sku_id,#supplier_sku_id,#supplier_i_id')).some((el) => Boolean(el && typeof el.value === 'string' && el.value.trim().length > 0));
+            const hasResidualFilters = isInventoryReady && Array.from(document.querySelectorAll('#i_id,#sku_id,#supplier_sku_id,#supplier_i_id,.select-input-container input[placeholder=""请输入""]')).some((el) => Boolean(el && typeof el.value === 'string' && el.value.trim().length > 0));
 
             const pickerOverlaySelector = 'table,[role=""table""],[role=""grid""],[role=""option""],[role=""listbox""],[role=""menu""],[role=""dialog""],.goods-drawer,.ant-drawer,.goods-modal,.ant-modal,.goods-select-dropdown,.ant-select-dropdown,.goods-popover,.ant-popover';
             const isLeftVerticalScope = (el) => {
@@ -1913,7 +2256,50 @@ sealed class LocalSessionHub : IDisposable {
                 return txt.length > 0 && !/暂无数据/.test(txt);
             });
             if (rowEl) firstRow = compact(rowEl.innerText || '').slice(0, 80);
-            return JSON.stringify({ spinning, count, firstRow });
+            let errorText = '';
+            const errRe = /(最多|超过|上限|超限|过长|失败|异常|错误|繁忙|频繁|超时|限制|拒绝|无法|无效|请稍后|网络)/;
+            const errSel = '.ant-message-error,.ant-message-warning,.goods-message-error,.goods-message-warning,.ant-notification-notice-error,.ant-notification-notice-warning,.goods-notification-notice-error,.goods-notification-notice-warning,.el-message--error,.el-message--warning,.ant-alert-error,.goods-alert-error';
+            const errNodes = Array.from(document.querySelectorAll(errSel)).filter(isVisible);
+            for (const node of errNodes) {
+                const txt = compact(node.innerText || '');
+                if (txt && errRe.test(txt)) {
+                    errorText = txt.slice(0, 120);
+                    break;
+                }
+            }
+            return JSON.stringify({ spinning, count, firstRow, errorText });
+        })()";
+    }
+
+    /// <summary>探测聚水潭「款式编码」输入框声明的最大字符长度与数量上限提示。</summary>
+    static string BuildJstInspectInputCapacityScript() {
+        return @"(() => {
+            const isVisible = (el) => {
+                if (!el) return false;
+                const cs = window.getComputedStyle(el);
+                if (!cs || cs.display === 'none' || cs.visibility === 'hidden') return false;
+                const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+                return !!(r && r.width > 0 && r.height > 0);
+            };
+            let target = document.querySelector('#i_id');
+            if (!target || !isVisible(target)) {
+                const inputs = Array.from(document.querySelectorAll('input,textarea')).filter((el) => isVisible(el) && !el.disabled && !el.readOnly);
+                target = inputs.find((el) => /款式编码/.test(el.placeholder || el.getAttribute('aria-label') || ''));
+            }
+            if (!target) {
+                return JSON.stringify({ ok: false, maxLength: 0, maxCount: 0 });
+            }
+            const rawMaxLen = Number(target.maxLength);
+            const maxLength = (Number.isFinite(rawMaxLen) && rawMaxLen > 0) ? Math.floor(rawMaxLen) : 0;
+            const wrapper = target.closest('.goods-input-affix-wrapper,.ant-input-affix-wrapper,.goods-input-group-wrapper,.ant-input-group-wrapper') || target.parentElement;
+            const hint = [
+                target.getAttribute('title') || '',
+                target.getAttribute('placeholder') || '',
+                wrapper ? (wrapper.innerText || '') : ''
+            ].join(' ');
+            const m = hint.match(/(?:最多|不超过|上限)\s*(\d+)\s*(?:个|条|款)/);
+            const maxCount = m ? (Number(m[1]) || 0) : 0;
+            return JSON.stringify({ ok: true, maxLength, maxCount });
         })()";
     }
 
@@ -2038,7 +2424,7 @@ sealed class LocalSessionHub : IDisposable {
             };
             let target = document.querySelector('#i_id');
             if (target && isVisible(target)) {
-                ['#sku_id', '#supplier_sku_id', '#supplier_i_id'].forEach((sel) => {
+                ['#sku_id', '#supplier_sku_id', '#supplier_i_id', '.select-input-container input[placeholder=""请输入""]'].forEach((sel) => {
                     const other = document.querySelector(sel);
                     if (other && other.value) setReactValue(other, '');
                 });
@@ -2095,8 +2481,18 @@ sealed class LocalSessionHub : IDisposable {
                     document.execCommand('insertText', false, queryText);
                 } catch {}
             }
-            if (!(target.value || '').trim()) {
-                return JSON.stringify({ ok: false, note: '聚水潭款式编码筛选框未能写入款号，请稍后重试' });
+            const actual = (target.value || '').trim();
+            if (!actual) {
+                return JSON.stringify({ ok: false, truncated: false, actualLen: 0, expectedLen: queryText.length, note: '聚水潭款式编码筛选框未能写入款号，请稍后重试' });
+            }
+            if (actual !== queryText) {
+                return JSON.stringify({
+                    ok: false,
+                    truncated: true,
+                    actualLen: actual.length,
+                    expectedLen: queryText.length,
+                    note: '聚水潭款式编码输入框发生截断（期望 ' + queryText.length + ' 字符，实际 ' + actual.length + ' 字符）'
+                });
             }
             const headerCheck = document.querySelector('thead input[type=""checkbox""]');
             if (headerCheck && headerCheck.checked) headerCheck.click();
@@ -2614,11 +3010,18 @@ sealed class LocalSessionHub : IDisposable {
             throw new Exception("Jushuitan React fill script invalid");
         }
         string loadingScript = BuildJstLoadingStateScript();
-        if (loadingScript.IndexOf("firstRow", StringComparison.Ordinal) < 0) {
-            throw new Exception("Jushuitan loading state script missing firstRow");
+        if (loadingScript.IndexOf("firstRow", StringComparison.Ordinal) < 0 ||
+            loadingScript.IndexOf("errorText", StringComparison.Ordinal) < 0) {
+            throw new Exception("Jushuitan loading state script missing firstRow or errorText");
+        }
+        string capScript = BuildJstInspectInputCapacityScript();
+        if (capScript.IndexOf("maxLength", StringComparison.Ordinal) < 0 ||
+            capScript.IndexOf("maxCount", StringComparison.Ordinal) < 0) {
+            throw new Exception("Jushuitan capacity script missing maxLength or maxCount");
         }
         string verifySearch = BuildJstVerifyAndClickSearchScript("XFW28X31990L");
-        if (verifySearch.IndexOf("execCommand", StringComparison.Ordinal) < 0) {
+        if (verifySearch.IndexOf("execCommand", StringComparison.Ordinal) < 0 ||
+            verifySearch.IndexOf("truncated", StringComparison.Ordinal) < 0) {
             throw new Exception("Jushuitan verify search script invalid");
         }
         string exactSwitch = BuildJstSwitchExactModeScript(false);

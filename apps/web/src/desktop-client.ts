@@ -463,10 +463,22 @@ export type LocalSessionsStatusResponse = {
   sessions: Record<LocalSessionPlatform, LocalPlatformSessionState>;
 };
 
+export type LocalJstBatchMeta = {
+  initialBatchLimit?: number;
+  effectiveMaxBatchCount?: number;
+  effectiveMaxBatchChars?: number;
+  totalExecutedBatches?: number;
+  exportedBatches?: number;
+  emptyConfirmedBatches?: number;
+  splitCount?: number;
+  requestedStyleCount?: number;
+};
+
 export type LocalJstExportResponse = {
   status: "OK" | "LOGIN_REQUIRED" | "NEEDS_USER";
   note?: string;
   files?: { fileName: string; base64: string; expectedCount?: number }[];
+  batchMeta?: LocalJstBatchMeta;
   session?: LocalPlatformSessionState;
 };
 
@@ -613,7 +625,7 @@ export function runLocalJushuitanExport(
     bridge,
     { action: "local-jst-export", ...payload },
     {
-      timeout: 360000,
+      timeout: 600000,
       timeoutMessage: "本机聚水潭导出超时，请检查本机聚水潭窗口状态",
       failureMessage: "本机聚水潭导出失败",
       valid: (v) => typeof v === "object" && v !== null && "status" in v,
