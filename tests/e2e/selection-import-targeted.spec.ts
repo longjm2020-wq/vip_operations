@@ -65,8 +65,14 @@ async function fixture(page: Page, failFirstPreview = false, legacyFirstPreview 
     if (path.endsWith("/revision")) data = { revision: String(revision) };
     if (path.endsWith("/sync")) data = { revision: String(revision), index: rows.map(row => ({ id: row.id, token: row.updatedAt })), data: rows };
     if (path.endsWith("/shared-view")) data = { revision: 0, view: { filters: {}, sort: null } };
+    if (path.endsWith("/my-workspace/assistant/desktop")) data = { devices: [], tasks: [] };
     if (path.endsWith("/layout-preferences")) {
-      if (request.method() === "POST") layoutWrites.push(request.postDataJSON());
+      if (request.method() === "POST") {
+        const body = request.postDataJSON();
+        layoutWrites.push(body);
+        preferences = selectionLayoutSchema.parse(body.preferences);
+        revision++;
+      }
       data = { preferences, revision, sharedPreferences: projectSelectionSharedLayout(preferences), sharedRevision: revision, canEditShared: true };
     }
     if (path.endsWith("/style-selections/images")) {
@@ -327,7 +333,7 @@ test("图片颜色错误定位实际Excel行和单元格，重新预览及更换
 test("下载模板支持配置字段，可新增/减少字段并按配置生成表头与工作表", async ({ page }) => {
   await fixture(page);
   const dialog = await openImport(page);
-  await dialog.getByRole("button", { name: "配置模板字段", exact: true }).click();
+  await dialog.getByRole("button", { name: /配置模板字段$/ }).click();
   const panel = dialog.getByRole("region", { name: "导入模板字段配置" });
   await expect(panel).toBeVisible();
   await expect(panel.getByRole("button", { name: "移除模板字段序缇款号", exact: true })).toHaveCount(0);
@@ -335,11 +341,11 @@ test("下载模板支持配置字段，可新增/减少字段并按配置生成�
   await panel.getByRole("button", { name: "移除模板字段创建时间", exact: true }).click();
   await panel.getByRole("button", { name: "移除模板字段洗唛/吊牌图", exact: true }).click();
   await panel.getByRole("textbox", { name: "新增模板字段名称" }).fill("颜色");
-  await panel.getByRole("button", { name: "添加字段", exact: true }).click();
+  await panel.getByRole("button", { name: /添加字段$/ }).click();
   await expect(panel.getByRole("alert")).toContainText("供应商颜色");
 
   await panel.getByRole("textbox", { name: "新增模板字段名称" }).fill("活动卖点");
-  await panel.getByRole("button", { name: "添加字段", exact: true }).click();
+  await panel.getByRole("button", { name: /添加字段$/ }).click();
   await expect(panel).toContainText("共 23 列");
 
   const downloadPromise = page.waitForEvent("download");

@@ -118,6 +118,8 @@ async function fixture(
         };
       if (path.endsWith("/shared-view"))
         data = { revision: 0, view: { filters: {}, sort: null } };
+      if (path.endsWith("/my-workspace/assistant/desktop"))
+        data = { devices: [], tasks: [] };
       if (path.endsWith("/fields/custom%3Asize/visibility")) {
         expect(request.postDataJSON()).toEqual({ public: true, revision: 1 });
         const saved = {
@@ -325,6 +327,8 @@ test("超级管理员可在字段管理切换内置字段公开与不公开，�
         };
       if (path.endsWith("/shared-view"))
         data = { revision: 0, view: { filters: {}, sort: null } };
+      if (path.endsWith("/my-workspace/assistant/desktop"))
+        data = { devices: [], tasks: [] };
       if (path.endsWith("/fields/supplierCode/visibility")) {
         const body = request.postDataJSON();
         visibilityPayloads.push(body);
