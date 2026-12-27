@@ -74,7 +74,6 @@ export function InventoryFormulaPanel({ records, skuView }: { records: Row[]; sk
             <Typography.Text type="secondary">新增字段显示在“实际库存数”前。显示设置仅影响自己；公开后，有库存查看权限的账号可使用该字段。</Typography.Text>
             <Space wrap>
               <Button type="primary" icon={<PlusOutlined aria-hidden="true" />} disabled={busy || loading || atLimit} onClick={() => edit({ revision: 0, name: "", formula: "", isPublic: false })}>新增字段</Button>
-              <Button disabled={busy || loading || atLimit} onClick={() => edit({ revision: 0, name: "在仓可用库存", formula: inventoryAvailableFormulaExample, isPublic: false })}>新增在仓可用库存</Button>
               <Typography.Text type="secondary">我的字段 {fields.filter(field => field.ownerId === user.id).length} / {inventoryCalculationFieldLimit}</Typography.Text>
             </Space>
             {!loading && !fields.length && <Empty description="还没有计算字段，点击新增开始配置" />}

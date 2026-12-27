@@ -162,7 +162,10 @@ test("多计算字段可编辑、公开、隐藏和删除；保存后跨刷新�
   await panel.getByRole("button", { name: "保存并重算" }).click();
   const totalField = panel.getByRole("region", { name: "计算字段：在仓总库存", exact: true });
   await expect(totalField).toBeVisible();
-  await panel.getByRole("button", { name: "新增在仓可用库存", exact: true }).click();
+  await expect(panel.getByRole("button", { name: "新增在仓可用库存", exact: true })).toHaveCount(0);
+  await panel.getByRole("button", { name: "新增字段", exact: true }).click();
+  await panel.getByRole("textbox", { name: "字段名称" }).fill("在仓可用库存");
+  await panel.getByRole("button", { name: "填入在仓可用库存示例", exact: true }).click();
   await expect(input).toHaveValue("[实际库存数] + [销退仓库存] + [进货仓库存] - [订单占有数]");
   await panel.getByRole("button", { name: "保存并重算" }).click();
   const available = panel.getByRole("region", { name: "计算字段：在仓可用库存", exact: true });
