@@ -11,7 +11,6 @@ import { filterOperatingDecisionSourceRows } from "./product-operating-decision-
 import { normalizeSelection } from "./selection-autosave";
 import { choiceDisplayText } from "./selection-choice-display";
 import { systemField, type SelectionField } from "./selection-field-types";
-import type { SelectionFilters } from "./selection-filters";
 import { SelectionImagePreview } from "./selection-image-preview";
 import { SelectionImageSearch } from "./selection-image-search";
 import { readableSelectionCell } from "./selection-protection";
@@ -25,7 +24,6 @@ import {
   selectionDefaultLayoutSort,
   type SelectionField as ContractSelectionField,
 } from "../../../packages/contracts/src/selection-layout";
-import type { SelectionView } from "../../../packages/contracts/src/selection-view";
 
 type SelectionImage = {
   id: string;
@@ -105,8 +103,6 @@ function OperatingDecisionsWorkspace() {
   const [accessLost, setAccessLost] = useState(false);
   const [searchText, setSearchText] = useState(urlStyleNo);
   const [imageSearchRowId, setImageSearchRowId] = useState<string | null>(null);
-  const [decisionFilters, setDecisionFilters] = useState<SelectionFilters>({});
-  const [decisionSort, setDecisionSort] = useState<SelectionView["sort"]>(null);
   const [imagePreview, setImagePreview] = useState<{
     rowKey: string;
     index: number;
@@ -309,8 +305,8 @@ function OperatingDecisionsWorkspace() {
       .filter((column) => column.custom && column.type !== "image")
       .map((column) => column.key);
     const matched = filterOperatingDecisionSourceRows(decisionAllSourceRows, {
-      filters: decisionFilters,
-      sort: decisionSort,
+      filters: {},
+      sort: null,
       columns,
       readableCell: readableSelectionCell,
       imageSearchRowId,
@@ -345,8 +341,6 @@ function OperatingDecisionsWorkspace() {
     availableColumns,
     columns,
     decisionAllSourceRows,
-    decisionFilters,
-    decisionSort,
     imageSearchRowId,
     rows,
     searchTerms,
@@ -432,7 +426,7 @@ function OperatingDecisionsWorkspace() {
           <Alert
             className="selection-image-search-location"
             type="info"
-            title="图片查找：当前显示所选款式，清除后恢复原搜索与商品筛选。"
+            title="图片查找：当前显示所选款式，清除后恢复原搜索结果。"
             action={
               <Button size="small" onClick={() => setImageSearchRowId(null)}>
                 清除图片查找
@@ -458,17 +452,7 @@ function OperatingDecisionsWorkspace() {
           <ProductOperatingDecisions
             rows={operatingDecisionRows}
             blocked={data.isLoading || !!data.error}
-            filterColumns={availableColumns}
             filterSourceRows={decisionAllSourceRows}
-            archiveFilters={decisionFilters}
-            archiveSort={decisionSort}
-            archiveFiltersPaused={
-              imageSearchRowId !== null || searchTerms.length > 0
-            }
-            onArchiveViewChange={(view) => {
-              setDecisionFilters(view.filters);
-              setDecisionSort(view.sort);
-            }}
             onPreviewImage={(rowKey) => setImagePreview({ rowKey, index: 0 })}
           />
         )}

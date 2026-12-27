@@ -862,7 +862,7 @@ for (const stock of ["available", "interrupted"] as const) {
   });
 }
 
-test("独立进入经营决策页时大图预览居中置顶不被固定列遮挡且商品筛选样式完整", async ({
+test("独立进入经营决策页时大图预览居中置顶不被固定列遮挡且不展示冗余商品筛选栏", async ({
   page,
 }) => {
   // 用带真实尺寸的图片覆盖 1x1 占位图，复现大图预览在表格固定列上方展示的真实布局。
@@ -948,25 +948,10 @@ test("独立进入经营决策页时大图预览居中置顶不被固定列遮�
   await closeButton.click();
   await expect(viewer).toHaveCount(0);
 
-  // 同时校验独立商品筛选浮层样式在未访问商品档案页时完整加载。
-  await decisions.getByRole("button", { name: "独立筛选序缇款号" }).click();
-  const filterPanel = page.locator(".selection-filter-panel");
-  await expect(filterPanel).toBeVisible();
+  // 校验冗余的独立商品筛选栏已移除，不挤占表格区域。
   await expect(
-    filterPanel.getByRole("button", { name: "确认", exact: true }),
-  ).toBeVisible();
-  const filterStyle = await filterPanel.evaluate((panel) => {
-    const values = panel.querySelector(".selection-filter-values")!;
-    const valuesStyle = getComputedStyle(values);
-    return {
-      panelWidth: panel.getBoundingClientRect().width,
-      valuesMaxHeight: valuesStyle.maxHeight,
-      valuesOverflowY: valuesStyle.overflowY,
-    };
-  });
-  expect(filterStyle.panelWidth).toBeLessThanOrEqual(360);
-  expect(filterStyle.valuesMaxHeight).toBe("180px");
-  expect(filterStyle.valuesOverflowY).toBe("auto");
+    decisions.getByRole("region", { name: "经营决策独立筛选" }),
+  ).toHaveCount(0);
 });
 
 test("只读账号不能保存经营反馈，窄屏侧栏可查看", async ({ page }) => {

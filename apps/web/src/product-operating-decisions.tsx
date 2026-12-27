@@ -8,13 +8,11 @@ import {
   Collapse,
   Descriptions,
   Drawer,
-  Dropdown,
   Empty,
   Form,
   Input,
   Menu,
   Pagination,
-  Popover,
   Radio,
   Space,
   Spin,
@@ -25,11 +23,8 @@ import {
 } from "antd";
 import type { FilterDropdownProps } from "antd/es/table/interface";
 import {
-  CloseOutlined,
   EyeOutlined,
-  FilterOutlined,
   InfoCircleOutlined,
-  PlusOutlined,
   ReloadOutlined,
 } from "@ant-design/icons";
 import { Link } from "react-router-dom";
@@ -48,16 +43,8 @@ import {
   type OperatingDecisionItem,
   type OperatingFeedback,
 } from "../../../packages/contracts/src/product-operating-decisions";
-import type { SelectionView } from "../../../packages/contracts/src/selection-view";
 import { invalidSelectionImage } from "./selection-image-links";
 import { ProductOperatingFeedbackExchange } from "./product-operating-feedback-exchange";
-import {
-  formatDecisionFilterSummary,
-  pickDecisionFilterColumns,
-  type DecisionFilterColumn,
-} from "./product-operating-decision-filters";
-import { SelectionFilterPanel } from "./selection-filter-panel";
-import { activeSelectionFilterKeys, type SelectionFilters } from "./selection-filters";
 import { useSelectionWorkspace } from "./selection-workspace";
 import { useCan } from "./shared";
 import "./product-operating-decisions.css";
@@ -216,22 +203,12 @@ function FeedbackNote({
 export function ProductOperatingDecisions({
   rows,
   blocked,
-  filterColumns = [],
   filterSourceRows = [],
-  archiveFilters = {},
-  archiveSort = null,
-  archiveFiltersPaused = false,
-  onArchiveViewChange,
   onPreviewImage,
 }: {
   rows: { rowId: string; rowKey: string; imageUrl?: string }[];
   blocked: boolean;
-  filterColumns?: readonly DecisionFilterColumn[];
   filterSourceRows?: Record<string, any>[];
-  archiveFilters?: SelectionFilters;
-  archiveSort?: SelectionView["sort"];
-  archiveFiltersPaused?: boolean;
-  onArchiveViewChange?: (view: SelectionView) => void;
   onPreviewImage: (rowKey: string) => void;
 }) {
   const { api, tableId } = useSelectionWorkspace();
@@ -242,9 +219,6 @@ export function ProductOperatingDecisions({
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(decisionPageSizes[0]);
   const [viewportHeight, setViewportHeight] = useState(240);
-  const [openFilterKey, setOpenFilterKey] = useState<string | null>(null);
-  const [filterSession, setFilterSession] = useState(0);
-  const [pinnedFilterKeys, setPinnedFilterKeys] = useState<string[]>([]);
   const viewport = useRef<HTMLDivElement>(null);
   const grid = useRef<TableRef>(null);
   useEffect(() => {
@@ -303,29 +277,13 @@ export function ProductOperatingDecisions({
     },
     refetchInterval: 60000,
   });
-  const activeArchiveFilterKeys = useMemo(
-    () => activeSelectionFilterKeys(filterSourceRows, archiveFilters),
-    [archiveFilters, filterSourceRows],
-  );
-  const displayArchiveFilterKeys = useMemo(() => {
-    const keys = new Set<string>(activeArchiveFilterKeys);
-    if (archiveSort?.key) keys.add(archiveSort.key);
-    for (const key of pinnedFilterKeys) keys.add(key);
-    return keys;
-  }, [activeArchiveFilterKeys, archiveSort?.key, pinnedFilterKeys]);
-  const { filterableColumns, quickColumns, moreColumns } = useMemo(
-    () => pickDecisionFilterColumns(filterColumns, displayArchiveFilterKeys),
-    [displayArchiveFilterKeys, filterColumns],
-  );
-  const hasIndependentArchiveFilter =
-    activeArchiveFilterKeys.size > 0 || !!archiveSort;
   const orderIndex = useMemo(
     () => new Map(rows.map((row, index) => [row.rowId, index])),
     [rows],
   );
   const sortedQueryItems = useMemo(() => {
     const list = query.data?.items ?? [];
-    // 严格按当前搜索与商品筛选后的 archiveRows 过滤并排序
+    // 严格按当前搜索与图片查找后的 archiveRows 过滤并排序
     return list
       .filter((item) => archiveRows.has(item.rowId))
       .sort(
@@ -439,169 +397,6 @@ export function ProductOperatingDecisions({
           title={(query.error as Error).message}
           action={<Button onClick={() => void query.refetch()}>重试</Button>}
         />
-      )}
-      {onArchiveViewChange && filterableColumns.length > 0 && (
-        <div
-          className="product-decision-filter-bar"
-          role="region"
-          aria-label="经营决策独立筛选"
-        >
-          <span className="product-decision-filter-title">
-            <FilterOutlined aria-hidden />
-            <span>商品筛选</span>
-          </span>
-          <div className="product-decision-filter-pills">
-            {quickColumns.map((column) => {
-              const active = activeArchiveFilterKeys.has(column.key);
-              const sorted =
-                archiveSort?.key === column.key ? archiveSort.direction : null;
-              const summary = active
-                ? formatDecisionFilterSummary(
-                    archiveFilters[column.key],
-                    column.key,
-                    filterSourceRows,
-                  )
-                : "";
-              const open = openFilterKey === column.key;
-              return (
-                <div
-                  key={column.key}
-                  className={`product-decision-filter-pill${active || sorted ? " is-active" : ""}${archiveFiltersPaused && active ? " is-paused" : ""}`}
-                >
-                  <Popover
-                    destroyOnHidden
-                    arrow={false}
-                    trigger="click"
-                    placement="bottomLeft"
-                    classNames={{ root: "selection-filter-popover" }}
-                    open={open}
-                    onOpenChange={(nextOpen) => {
-                      setOpenFilterKey(nextOpen ? column.key : null);
-                      if (nextOpen) setFilterSession((v) => v + 1);
-                    }}
-                    content={
-                      <SelectionFilterPanel
-                        key={`${column.key}:${filterSession}`}
-                        column={column}
-                        columns={filterableColumns}
-                        rows={filterSourceRows}
-                        view={{ filters: archiveFilters, sort: archiveSort }}
-                        shared={false}
-                        canShare={false}
-                        hideSharing
-                        paused={archiveFiltersPaused}
-                        onCancel={() => setOpenFilterKey(null)}
-                        onApply={async (nextView) => {
-                          onArchiveViewChange(nextView);
-                          setOpenFilterKey(null);
-                          setPage(1);
-                        }}
-                      />
-                    }
-                  >
-                    <Button
-                      type="text"
-                      size="small"
-                      disabled={blocked}
-                      className="product-decision-filter-trigger"
-                      aria-label={`独立筛选${column.label}`}
-                    >
-                      <span className="product-decision-filter-label">
-                        {column.label}
-                        {sorted === "asc" ? " ↑" : sorted === "desc" ? " ↓" : ""}
-                      </span>
-                      {summary && (
-                        <span
-                          className="product-decision-filter-summary"
-                          title={summary}
-                        >
-                          ：{summary}
-                        </span>
-                      )}
-                    </Button>
-                  </Popover>
-                  {(active || sorted) && (
-                    <button
-                      type="button"
-                      className="product-decision-filter-clear-one"
-                      aria-label={`清除${column.label}筛选`}
-                      title={`清除${column.label}筛选`}
-                      disabled={blocked}
-                      onClick={() => {
-                        const nextFilters = { ...archiveFilters };
-                        delete nextFilters[column.key];
-                        const nextSort =
-                          archiveSort?.key === column.key ? null : archiveSort;
-                        onArchiveViewChange({
-                          filters: nextFilters,
-                          sort: nextSort,
-                        });
-                        setPage(1);
-                      }}
-                    >
-                      <CloseOutlined aria-hidden />
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-            {moreColumns.length > 0 && (
-              <Dropdown
-                trigger={["click"]}
-                disabled={blocked}
-                menu={{
-                  className: "product-decision-more-fields-menu",
-                  items: moreColumns.map((col) => ({
-                    key: col.key,
-                    label: col.label,
-                  })),
-                  onClick: ({ key }) => {
-                    setPinnedFilterKeys((prev) =>
-                      prev.includes(key) ? prev : [...prev, key],
-                    );
-                    setFilterSession((v) => v + 1);
-                    setOpenFilterKey(key);
-                  },
-                }}
-              >
-                <Button
-                  size="small"
-                  type="dashed"
-                  disabled={blocked}
-                  icon={<PlusOutlined />}
-                  className="product-decision-filter-more"
-                >
-                  更多字段
-                </Button>
-              </Dropdown>
-            )}
-          </div>
-          <div className="product-decision-filter-meta">
-            {archiveFiltersPaused && (
-              <Tag color="processing">搜索中，独立筛选暂挂</Tag>
-            )}
-            <span className="product-decision-filter-count">
-              {hasIndependentArchiveFilter && !archiveFiltersPaused
-                ? `已筛 ${rows.length} / ${filterSourceRows.length} 款`
-                : `共 ${filterSourceRows.length} 款`}
-            </span>
-            {hasIndependentArchiveFilter && (
-              <Button
-                type="link"
-                size="small"
-                disabled={blocked}
-                onClick={() => {
-                  onArchiveViewChange({ filters: {}, sort: null });
-                  setPinnedFilterKeys([]);
-                  setOpenFilterKey(null);
-                  setPage(1);
-                }}
-              >
-                清空筛选
-              </Button>
-            )}
-          </div>
-        </div>
       )}
       <div className="product-decision-tools">
         <section
