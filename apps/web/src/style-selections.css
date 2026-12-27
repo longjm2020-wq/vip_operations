@@ -1041,6 +1041,33 @@
 .selection-import-strategy .ant-radio-group { display: flex; flex-wrap: wrap; gap: 8px 16px; }
 .selection-import-strategy p { margin: 0; color: var(--app-secondary); }
 .selection-import-file { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin: 12px 0; color: var(--app-secondary); }
+.selection-import-guide-actions { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.selection-import-template-panel { display: flex; flex-direction: column; gap: 14px; padding: 14px 16px; margin: -6px 0 16px; border: 1px solid rgba(148, 176, 224, 0.22); border-radius: 10px; background: linear-gradient(180deg, rgba(18, 28, 48, 0.72) 0%, rgba(12, 19, 34, 0.8) 100%); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06); }
+.selection-import-template-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding-bottom: 10px; border-bottom: 1px solid rgba(148, 176, 224, 0.12); }
+.selection-import-template-head strong { color: var(--app-text); font-size: 13.5px; }
+.selection-import-template-head .ant-tag { margin: 0; }
+.selection-import-template-section { display: flex; flex-direction: column; gap: 8px; }
+.selection-import-template-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--app-secondary); }
+.selection-import-template-label .ant-btn-link { height: auto; padding: 0; font-size: 12px; }
+.selection-import-template-chips { display: flex; flex-wrap: wrap; gap: 6px; max-height: 184px; overflow-y: auto; padding-right: 2px; scrollbar-width: thin; }
+.selection-import-chip { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 3px 6px 3px 8px; border-radius: 7px; font-size: 12px; line-height: 1.4; color: var(--app-text); background: rgba(148, 176, 224, 0.09); border: 1px solid rgba(148, 176, 224, 0.2); transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease; }
+.selection-import-chip.is-required { background: rgba(47, 112, 227, 0.16); border-color: rgba(78, 141, 245, 0.42); }
+.selection-import-chip-order { display: inline-flex; align-items: center; justify-content: center; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 4px; font-size: 10.5px; font-variant-numeric: tabular-nums; color: var(--app-secondary); background: rgba(255, 255, 255, 0.06); }
+.selection-import-chip-name { overflow-wrap: anywhere; }
+.selection-import-chip-alias { font-size: 11px; color: var(--app-subtle); }
+.selection-import-chip-alias::before { content: "· "; }
+.selection-import-chip-badge { padding: 0 4px; border-radius: 4px; font-size: 10.5px; color: #8ec0ff; background: rgba(47, 112, 227, 0.24); }
+.selection-import-chip-btn { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--app-subtle); font-size: 10px; cursor: pointer; transition: background-color 120ms ease, color 120ms ease; }
+.selection-import-chip-btn:not(:disabled):hover { background: rgba(255, 255, 255, 0.12); color: var(--app-text); }
+.selection-import-chip-btn.is-remove:not(:disabled):hover { background: rgba(255, 108, 128, 0.2); color: var(--app-danger); }
+.selection-import-chip-btn:disabled { opacity: 0.28; cursor: not-allowed; }
+.selection-import-chip.is-candidate { padding: 3px 9px; border-style: dashed; background: rgba(255, 255, 255, 0.03); color: var(--app-secondary); cursor: pointer; }
+.selection-import-chip.is-candidate:not(:disabled):hover { background: rgba(47, 112, 227, 0.16); border-color: rgba(78, 141, 245, 0.45); color: var(--app-text); }
+.selection-import-chip.is-candidate:disabled { opacity: 0.4; cursor: not-allowed; }
+.selection-import-template-add { display: flex; align-items: center; gap: 8px; }
+.selection-import-template-add .ant-input { flex: 1; }
+.selection-import-template-error { margin: 0; font-size: 12px; color: var(--app-danger); }
+.selection-import-template-hint { margin: 0; font-size: 11.5px; color: var(--app-subtle); }
 .selection-workspace-content .selection-card .ant-card-body { display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .selection-workspace-content .selection-card .selection-sheet { order: 1; flex: 1; min-height: 0; max-height: none; }
 .selection-workspace-content .selection-card .selection-bulk-add { order: 2; flex: none; background: var(--sheet-chrome-bg); }

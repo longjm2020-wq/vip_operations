@@ -140,6 +140,11 @@ export const selectionTypeCatalogSchema = z
 export const selectionLayoutSchema = z
   .object({
     migrationConfig: migrationConfigSchema.nullable().default(null),
+    importTemplateColumns: z
+      .array(z.string().trim().min(1).max(40))
+      .max(500)
+      .nullable()
+      .default(null),
     columns: z
       .array(selectionFieldSchema)
       .max(500)

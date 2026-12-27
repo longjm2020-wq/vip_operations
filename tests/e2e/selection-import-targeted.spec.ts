@@ -323,3 +323,39 @@ test("图片颜色错误定位实际Excel行和单元格，重新预览及更换
   expect(state.commits).toHaveLength(0);
   expect(state.layoutWrites).toHaveLength(0);
 });
+
+test("下载模板支持配置字段，可新增/减少字段并按配置生成表头与工作表", async ({ page }) => {
+  await fixture(page);
+  const dialog = await openImport(page);
+  await dialog.getByRole("button", { name: "配置模板字段", exact: true }).click();
+  const panel = dialog.getByRole("region", { name: "导入模板字段配置" });
+  await expect(panel).toBeVisible();
+  await expect(panel.getByRole("button", { name: "移除模板字段序缇款号", exact: true })).toHaveCount(0);
+
+  await panel.getByRole("button", { name: "移除模板字段创建时间", exact: true }).click();
+  await panel.getByRole("button", { name: "移除模板字段洗唛/吊牌图", exact: true }).click();
+  await panel.getByRole("textbox", { name: "新增模板字段名称" }).fill("颜色");
+  await panel.getByRole("button", { name: "添加字段", exact: true }).click();
+  await expect(panel.getByRole("alert")).toContainText("供应商颜色");
+
+  await panel.getByRole("textbox", { name: "新增模板字段名称" }).fill("活动卖点");
+  await panel.getByRole("button", { name: "添加字段", exact: true }).click();
+  await expect(panel).toContainText("共 23 列");
+
+  const downloadPromise = page.waitForEvent("download");
+  await dialog.getByRole("button", { name: /下载模板$/ }).click();
+  const download = await downloadPromise;
+  const path = await download.path();
+  const book = new ExcelJS.Workbook();
+  await book.xlsx.readFile(path!);
+  const headers = (book.getWorksheet("选款资料")!.getRow(1).values as unknown[]).slice(1).map(v => String(v ?? ""));
+  expect(headers).not.toContain("创建时间");
+  expect(headers).not.toContain("洗唛/吊牌图");
+  expect(headers).toContain("序缇款号");
+  expect(headers[headers.length - 1]).toBe("活动卖点");
+  expect(book.getWorksheet("图片明细")).toBeDefined();
+  expect(book.getWorksheet("洗唛吊牌图明细")).toBeUndefined();
+
+  await panel.getByRole("button", { name: "恢复默认", exact: true }).click();
+  await expect(panel).toContainText("共 24 列");
+});

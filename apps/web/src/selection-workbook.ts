@@ -1,7 +1,7 @@
 import type ExcelJS from "exceljs";
 import { loadExcelJS } from "./exceljs-loader.js";
 import { selectionRowHasContent } from "../../../packages/contracts/src/selection-trailing-row.js";
-import { selectionImportHeader, selectionImportLimits, selectionImportTemplateFields } from "../../../packages/contracts/src/selection-import-template.js";
+import { selectionImportHeader, resolveSelectionImportTemplateFields, selectionImportLimits } from "../../../packages/contracts/src/selection-import-template.js";
 import { registerSelectionImportSource, type SelectionImportWorkbookSource } from "./selection-import-diagnostics.js";
 import { parseSelectionCreatedTime } from "../../../packages/contracts/src/selection-created-time.js";
 import { uniqueSelectionImages } from "../../../packages/contracts/src/selection-image-dedup.js";
@@ -35,23 +35,35 @@ function styleSheet(sheet: ExcelJS.Worksheet) {
   sheet.getRow(1).height = 26;
   sheet.eachRow(row => { row.alignment = { vertical: "top", wrapText: true }; });
 }
-export async function createSelectionWorkbook(records: Row[] = [], template = false) {
+export async function createSelectionWorkbook(records: Row[] = [], template = false, templateLabels?: readonly string[] | null) {
   const { Workbook } = await loadExcelJS();
   const book = new Workbook();
   const sheet = book.addWorksheet("选款资料");
   const columns = template
-    ? selectionImportTemplateFields.map(field => ({ key: field.builtinKey || `field:${field.label}`, header: field.label }))
+    ? resolveSelectionImportTemplateFields(templateLabels).map(field => ({ key: field.builtinKey || `field:${field.label}`, header: field.label }))
     : selectionSheetColumns.map(([key, header]) => ({ key, header }));
   sheet.columns = columns.map(({ key, header }) => ({ key, header, width: key === "material" ? 32 : 20, style: { numFmt: "@" } }));
   if (template) {
-    sheet.getCell("A1").note = "可填写北京时间日期或日期时间，也支持 Excel 日期单元格。选择覆盖时更新已有款创建时间，留空保留原值；新款留空由服务器生成时间。";
-    sheet.getCell("C1").note = "必填。按序缇款号匹配已有款；可仅保留序缇款号及需要更新的字段列。";
+    const createdIndex = columns.findIndex(col => col.key === "createdAt");
+    if (createdIndex >= 0) {
+      sheet.getRow(1).getCell(createdIndex + 1).note = "可填写北京时间日期或日期时间，也支持 Excel 日期单元格。选择覆盖时更新已有款创建时间，留空保留原值；新款留空由服务器生成时间。";
+    }
+    const styleIndex = columns.findIndex(col => col.key === "xutiStyleNo");
+    if (styleIndex >= 0) {
+      sheet.getRow(1).getCell(styleIndex + 1).note = "必填。按序缇款号匹配已有款；可仅保留序缇款号及需要更新的字段列。";
+    }
   }
-  const pictures = book.addWorksheet("图片明细");
+  const includePictures = !template || columns.some(col => col.key === "images");
+  const includeLabels = !template || columns.some(col => col.key === "labelImages");
+  const pictures = includePictures ? book.addWorksheet("图片明细") : undefined;
   const standardPictures = template;
-  pictures.columns = [{ key: "style", header: "序缇款号", width: 24 }, { key: "color", header: standardPictures ? "标准颜色" : "颜色", width: 18 }, { key: "url", header: "图片URL", width: 70 }].map(c => ({ ...c, style: { numFmt: "@" } }));
-  const labels = book.addWorksheet("洗唛吊牌图明细");
-  labels.columns = [{ key: "style", header: "序缇款号", width: 24 }, { key: "url", header: "图片URL", width: 70 }].map(c => ({ ...c, style: { numFmt: "@" } }));
+  if (pictures) {
+    pictures.columns = [{ key: "style", header: "序缇款号", width: 24 }, { key: "color", header: standardPictures ? "标准颜色" : "颜色", width: 18 }, { key: "url", header: "图片URL", width: 70 }].map(c => ({ ...c, style: { numFmt: "@" } }));
+  }
+  const labels = includeLabels ? book.addWorksheet("洗唛吊牌图明细") : undefined;
+  if (labels) {
+    labels.columns = [{ key: "style", header: "序缇款号", width: 24 }, { key: "url", header: "图片URL", width: 70 }].map(c => ({ ...c, style: { numFmt: "@" } }));
+  }
   let dataSheet: ExcelJS.Worksheet | undefined;
   let imageNumber = 0;
   const codes = new Set<string>();
@@ -62,7 +74,7 @@ export async function createSelectionWorkbook(records: Row[] = [], template = fa
     const values = Object.fromEntries(columns.map(({ key, header }) => [key, key === "images" ? (record.images?.length ? "见图片明细" : "") : key === "labelImages" ? (record.labelImages?.length ? "见洗唛吊牌图明细" : "") : key === "registrationBatch" ? (template ? "" : String(record[key] || "").slice(0, 10)) : String(key.startsWith("field:") ? record.fieldValues?.[header] ?? "" : record[key] ?? "")]));
     values.xutiStyleNo = style;
     sheet.addRow(values);
-    for (const image of record.images || []) {
+    if (pictures) for (const image of record.images || []) {
       let url = String(image.url || "");
       if (url.startsWith("data:image/")) {
         // XLSX cells are limited to 32767 characters. Preserve legacy inline images in chunks.
@@ -73,7 +85,7 @@ export async function createSelectionWorkbook(records: Row[] = [], template = fa
       }
       pictures.addRow({ style, color: image.color || "", url });
     }
-    for (const image of record.labelImages || []) {
+    if (labels) for (const image of record.labelImages || []) {
       let url = String(image.url || "");
       if (url.startsWith("data:image/")) {
         dataSheet ||= book.addWorksheet("图片内容", { state: "hidden" });
@@ -84,7 +96,9 @@ export async function createSelectionWorkbook(records: Row[] = [], template = fa
       labels.addRow({ style, url });
     }
   }
-  styleSheet(sheet); styleSheet(pictures); styleSheet(labels);
+  styleSheet(sheet);
+  if (pictures) styleSheet(pictures);
+  if (labels) styleSheet(labels);
   const notes = book.addWorksheet("填写说明");
   notes.getColumn(1).width = 110;
   notes.addRows([
@@ -107,8 +121,8 @@ export async function createSelectionWorkbook(records: Row[] = [], template = fa
   ]);
   return book;
 }
-export async function downloadSelectionWorkbook(records: Row[] = [], template = false) {
-  const book = await createSelectionWorkbook(records, template);
+export async function downloadSelectionWorkbook(records: Row[] = [], template = false, templateLabels?: readonly string[] | null) {
+  const book = await createSelectionWorkbook(records, template, templateLabels);
   const buffer = await book.xlsx.writeBuffer();
   const url = URL.createObjectURL(new Blob([buffer as BlobPart], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
   const link = document.createElement("a"); link.href = url; link.download = template ? "选款登记导入模板.xlsx" : "选款登记按款资料.xlsx"; link.click();

@@ -57,3 +57,70 @@ export function selectionImportHeader(header: string): SelectionImportTemplateFi
   const label = header.trim();
   return label === legacyBatch.label ? legacyBatch : templateByLabel.get(aliases.get(label) || label);
 }
+
+/** System-generated / computed field types cannot be imported or added to the template. */
+export const selectionImportReadonlyFieldTypes = new Set<string>([
+  "creator",
+  "modifier",
+  "modifiedTime",
+  "autonumber",
+  "vipTagPriceLimit",
+]);
+
+/** Default ordered labels shipped in the Excel import template. */
+export const defaultSelectionImportTemplateLabels: readonly string[] = selectionImportTemplateFields.map(field => field.label);
+
+const templateByBuiltinKey = new Map(
+  selectionImportTemplateFields
+    .filter((field): field is SelectionImportTemplateField & { builtinKey: string } => !!field.builtinKey)
+    .map(field => [field.builtinKey, field]),
+);
+
+/** Map a table column key to the corresponding import template built-in key. */
+export function selectionImportTemplateFieldBuiltinKey(columnKey: string): string | undefined {
+  const mapped = columnKey === "registrationBatch" ? "createdAt" : columnKey;
+  return templateByBuiltinKey.has(mapped) ? mapped : undefined;
+}
+
+/** Canonical deduplication identity shared by template config and workbook parsing. */
+export function selectionImportTemplateIdentity(header: string): string {
+  const label = header.trim();
+  const known = selectionImportHeader(label);
+  return known?.builtinKey ? `builtin:${known.builtinKey}` : `label:${known?.label || label}`;
+}
+
+/** Whether the configured list matches the standard 24-column default template. */
+export function isDefaultSelectionImportTemplateLabels(labels: readonly string[] | null | undefined): boolean {
+  if (!labels?.length) return true;
+  if (labels.length !== defaultSelectionImportTemplateLabels.length) return false;
+  return labels.every((label, index) => label === defaultSelectionImportTemplateLabels[index]);
+}
+
+/** Clean, deduplicate (with alias normalization), ensure style number exists, and cap column count. */
+export function normalizeSelectionImportTemplateLabels(labels: readonly string[] | null | undefined): string[] {
+  if (!labels?.length) return [...defaultSelectionImportTemplateLabels];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const raw of labels) {
+    const trimmed = String(raw || "").trim();
+    if (!trimmed || trimmed.length > 40) continue;
+    const identity = selectionImportTemplateIdentity(trimmed);
+    if (seen.has(identity)) continue;
+    seen.add(identity);
+    result.push(trimmed);
+    if (result.length >= selectionImportLimits.maxColumns) break;
+  }
+  if (!seen.has("builtin:xutiStyleNo")) {
+    if (result.length >= selectionImportLimits.maxColumns) result.pop();
+    result.unshift("序缇款号");
+  }
+  return result;
+}
+
+/** Resolve normalized labels into typed template column definitions. */
+export function resolveSelectionImportTemplateFields(labels?: readonly string[] | null): SelectionImportTemplateField[] {
+  return normalizeSelectionImportTemplateLabels(labels).map(label => {
+    const known = selectionImportHeader(label);
+    return known ? { ...known, label } : { label, type: "text" };
+  });
+}
