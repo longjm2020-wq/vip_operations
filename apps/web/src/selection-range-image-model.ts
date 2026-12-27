@@ -43,7 +43,7 @@ const moneyKeys = new Set(["supplyPriceExclTax", "vipPrice", "livePrice", "tagPr
 export function selectionRangeCellHidden(row: Row, column: SelectionField): boolean {
   return !!row.hiddenCells?.includes(column.key) ||
     (row.cellAccess?.[column.key] ?? row.defaultCellAccess) === "deny" ||
-    !!((column.custom || column.key.startsWith("custom:")) && row.cellAccess && !Object.hasOwn(row.cellAccess, column.key));
+    !!(row.cellAccess && !Object.hasOwn(row.cellAccess, column.key));
 }
 
 function modelCell(row: Row, column: SelectionField, shown?: { url: string; index?: number }, references?: References): RangeImageCell {

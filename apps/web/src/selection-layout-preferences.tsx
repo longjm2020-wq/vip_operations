@@ -428,14 +428,15 @@ export function useSelectionLayoutPreferences(
       const stored = current.current.preferences?.columns.find(
         (column) => column.key === field.key,
       );
-      if (!stored?.fieldRevision)
+      if (field.key.startsWith("custom:") && !stored?.fieldRevision)
         throw new Error("字段尚未保存，请保存后再修改公开范围");
+      const revision = stored?.fieldRevision ?? 0;
       const savedField = selectionFieldSchema.parse(
         (
           await apiRef.current(
             `/style-selections/fields/${encodeURIComponent(field.key)}/visibility`,
             "POST",
-            { public: isPublic, revision: stored.fieldRevision },
+            { public: isPublic, revision },
           )
         ).data,
       );

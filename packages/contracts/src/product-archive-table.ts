@@ -12,8 +12,9 @@ export const archiveMappedFields: Record<string, string> = {
 export function archiveChoiceColumns(
   columns: SelectionField[],
   canonical: SelectionField[],
+  options?: { skipCreatedTime?: boolean },
 ): SelectionField[] {
-  const options = new Map(
+  const optionsMap = new Map(
     canonical
       .filter(
         (field) =>
@@ -22,11 +23,13 @@ export function archiveChoiceColumns(
       .map((field) => [field.key, field.options || []]),
   );
   const result = columns.map((field) =>
-    options.has(field.key)
-      ? { ...field, options: [...options.get(field.key)!] }
+    optionsMap.has(field.key)
+      ? { ...field, options: [...optionsMap.get(field.key)!] }
       : field,
   );
-  const created = canonical.find((field) => field.key === "registrationBatch");
+  const created = !options?.skipCreatedTime
+    ? canonical.find((field) => field.key === "registrationBatch")
+    : undefined;
   if (columns.length && created && !columns.some((field) => field.key === created.key)) result.push({ ...created });
   return result;
 }

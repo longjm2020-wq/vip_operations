@@ -461,11 +461,12 @@ export async function nextBlankPhotoStyle(c: Context) {
         AND (s.collection_inventory IS NULL OR s.collection_inventory = '[]'::jsonb)
         AND NOT EXISTS (SELECT 1 FROM jsonb_each_text(s.extra_fields) AS field WHERE btrim(field.value) <> '')
       ORDER BY s.sort_order ASC,s.id DESC LIMIT 1`);
-    if(blank)protection.assertFields(p,c,blank,protection.rowFields(blank));
+    if(blank)protection.assertFields(p,c,blank,protection.rowFields(blank).filter(key=>protection.fieldVisible(p,c.actor,key)));
     return blank || persist(tx, c, {}, undefined);
   });
   const row=await protection.detail(c,String(result.id));
-  protection.assertFields(await protection.policy(db),c,row,protection.rowFields(row));
+  const detailPolicy=await protection.policy(db);
+  protection.assertFields(detailPolicy,c,row,protection.rowFields(row).filter(key=>protection.fieldVisible(detailPolicy,c.actor,key)));
   return row;
 }
 export async function nextPhotoStyle(c:Context,value: string, query: unknown) {

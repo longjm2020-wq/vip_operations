@@ -11,8 +11,7 @@ type Options = { archiveReferences?: Record<string, Row[]>; imageOrigin?: string
 const custom = (field: SelectionField) => !!field.custom || field.key.startsWith("custom:");
 const imageField = (field: SelectionField) => ["images", "labelImages"].includes(field.key) || (field.type || field.fallbackType) === "image";
 const denied = (row: Row, field: SelectionField) => row.hiddenCells?.includes(field.key) || row.cellAccess?.[field.key] === "deny" ||
-  (row.cellAccess && custom(field) && !Object.hasOwn(row.cellAccess, field.key)) ||
-  (row.cellAccess && !Object.hasOwn(row.cellAccess, field.key) && row.defaultCellAccess === "deny");
+  (row.cellAccess && !Object.hasOwn(row.cellAccess, field.key));
 
 /** Recheck saved definitions, including field revocation, before deriving system values. */
 export function visibleSelectionWorkbookFields(columns: SelectionField[], preferences: SelectionLayout | null): SelectionField[] {

@@ -12,7 +12,7 @@ import { parseSelectionCreatedTime } from "../../../../../packages/contracts/src
 import { archiveTableFields, archiveChoiceColumns } from "../../../../../packages/contracts/src/product-archive-table.js";
 import { fieldValueError, joinChoiceValues, splitChoiceValues } from "../../../../../packages/contracts/src/selection-field-validation.js";
 import { audit, canonical, command, fail, parse, requirePermission, type Context } from "../../core.js";
-import { readFieldRegistry, registeredField, canonicalizeLayout, reconcilePersonalFields, registerArchiveFields } from "./field-registry.js";
+import { readFieldRegistry, registeredField, canonicalizeLayout, hasPrivateField, reconcilePersonalFields, registerArchiveFields } from "./field-registry.js";
 import { sharedFields } from "./shared-fields.js";
 import { isArchive } from "./archive.js";
 import { archiveProductSnapshot } from "./archive-product-snapshot.js";
@@ -92,7 +92,7 @@ async function importLayout(tx: Tx, c: Context, archive: boolean) {
   const registry = await readFieldRegistry(tx, key);
   const normalized = await canonicalizeLayout(tx, c, personal, key);
   const effective = template ? await canonicalizeLayout(tx, c, applySelectionSharedLayout(normalized, selectionSharedLayoutSchema.parse(template.preferences)), key) : normalized;
-  if (archive) effective.columns = archiveChoiceColumns(effective.columns, canonicalFields);
+  if (archive) effective.columns = archiveChoiceColumns(effective.columns, canonicalFields, { skipCreatedTime: hasPrivateField(registry, "registrationBatch") });
   // Include invisible registered definitions when resolving names. A private or
   // hidden field cannot be bypassed by creating another field with its name.
   const persistedFields = [...(stored?.preferences.columns || []), ...shared.fields, ...(template?.preferences.columns || []), ...registry.map(registeredField), ...effective.columns];

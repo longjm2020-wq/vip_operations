@@ -30,7 +30,7 @@ import {
   applySelectionSharedLayout,
   selectionSharedLayoutSchema,
 } from "../../../../../packages/contracts/src/selection-layout.js";
-import { canonicalizeLayout, registerArchiveFields, registerTransferredFields } from "./field-registry.js";
+import { canonicalizeLayout, hasPrivateField, readFieldRegistry, registerArchiveFields, registerTransferredFields } from "./field-registry.js";
 import { sharedFields, shareTransferredFields } from "./shared-fields.js";
 import {
   archiveChoiceColumns,
@@ -179,11 +179,12 @@ async function layout(tx: Tx, c: Context, key: string, archive: boolean) {
   const template = await one(tx,"SELECT preferences,revision FROM public.selection_shared_layouts WHERE workspace_key=$1",key);
   const normalized = await canonicalizeLayout(tx,c,preferences,key);
   const projected = template ? await canonicalizeLayout(tx,c,applySelectionSharedLayout(normalized,selectionSharedLayoutSchema.parse(template.preferences)),key) : normalized;
+  const skipCreatedTime = archive ? hasPrivateField(await readFieldRegistry(tx, key), "registrationBatch") : false;
   return {
     preferences: archive
       ? {
           ...projected,
-          columns: archiveChoiceColumns(projected.columns, canonical),
+          columns: archiveChoiceColumns(projected.columns, canonical, { skipCreatedTime }),
         }
       : projected,
     revision: stored?.revision || 0,
@@ -440,8 +441,9 @@ async function buildPlan(tx: Tx, c: Context, body: Input, lock = false) {
       plan: Row[] = [],
       used = new Set<string>();
     const newFields = columns.filter(field=>field.custom && !targetLayout.preferences.columns.some(existing=>existing.key===field.key));
+    const privateNewFields = columns.filter(field=>field.visibility === "PRIVATE" && !targetLayout.preferences.columns.some(existing=>existing.key===field.key));
     targetPolicy.registeredFieldKeys = [...new Set([...(targetPolicy.registeredFieldKeys || []),...newFields.map(field=>field.key)])];
-    targetPolicy.privateFieldOwners = { ...targetPolicy.privateFieldOwners,...Object.fromEntries(newFields.filter(field=>field.visibility === "PRIVATE").map(field=>[field.key,c.actor.id])) };
+    targetPolicy.privateFieldOwners = { ...targetPolicy.privateFieldOwners,...Object.fromEntries(privateNewFields.map(field=>[field.key,field.key.startsWith("custom:") ? c.actor.id : ""])) };
     for (const raw of sourceRows) {
       const row = camel(raw),
         values: Row = {},

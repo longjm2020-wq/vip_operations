@@ -272,3 +272,116 @@ test("只读字段创建者公开自己的字段时不写公共分组", async ({
   expect(state.writes).toHaveLength(0);
   await viewer.close();
 });
+
+test("超级管理员可在字段管理切换内置字段公开与不公开，普通用户仅见状态标签", async ({
+  page,
+}) => {
+  let supplierField: SelectionField = {
+    key: "supplierCode",
+    label: "供应商编码",
+    type: "text",
+    width: 140,
+  };
+  let preferences = selectionLayoutSchema.parse({
+    columns: [
+      { key: "xutiStyleNo", label: "序缇款号", type: "text", width: 140 },
+      { key: "vipPrice", label: "唯品价", type: "currency", width: 100 },
+      { key: "material", label: "成分", type: "text", width: 140 },
+      supplierField,
+    ],
+  });
+  let sharedPreferences = projectSelectionSharedLayout(preferences);
+  const visibilityPayloads: Body[] = [];
+  const row = {
+    id: "1",
+    xutiStyleNo: "BUILTIN-VIS",
+    vipPrice: 99,
+    material: "棉",
+    supplierCode: "S1",
+    extraFields: {},
+    images: [],
+    labelImages: [],
+    updatedAt: "2026-10-11T00:00:00Z",
+  };
+  const installRoutes = async (target: Page, isSuper: boolean) => {
+    await target.route("**/api/v1/**", async (route) => {
+      const request = route.request(),
+        path = new URL(request.url()).pathname;
+      let data: unknown = [];
+      if (path.endsWith("/auth/me"))
+        data = {
+          id: isSuper ? "1" : "202",
+          displayName: isSuper ? "超级管理员" : "普通编辑",
+          csrfToken: "fixture",
+          roleCodes: isSuper ? ["SUPER_ADMIN"] : [],
+          permissions: ["selection.read", "selection.manage"],
+        };
+      if (path.endsWith("/revision")) data = { revision: "one" };
+      if (path.endsWith("/sync"))
+        data = {
+          revision: "one",
+          index: [{ id: row.id, token: row.updatedAt }],
+          data: [row],
+        };
+      if (path.endsWith("/shared-view"))
+        data = { revision: 0, view: { filters: {}, sort: null } };
+      if (path.endsWith("/fields/supplierCode/visibility")) {
+        const body = request.postDataJSON();
+        visibilityPayloads.push(body);
+        supplierField = {
+          ...supplierField,
+          visibility: body.public ? "PUBLIC" : "PRIVATE",
+          fieldRevision: (supplierField.fieldRevision || 0) + 1,
+        };
+        preferences = {
+          ...preferences,
+          columns: preferences.columns.map((field) =>
+            field.key === "supplierCode" ? supplierField : field,
+          ),
+        };
+        sharedPreferences = projectSelectionSharedLayout(preferences);
+        data = supplierField;
+      }
+      if (path.endsWith("/layout-preferences"))
+        data = {
+          preferences,
+          revision: 1,
+          sharedRevision: 1,
+          sharedPreferences,
+          canEditShared: true,
+        };
+      await route.fulfill({ json: { data } });
+    });
+  };
+
+  await installRoutes(page, true);
+  await page.goto("/style-selections");
+  await page.getByRole("button", { name: "字段管理", exact: true }).click();
+  const manager = page.locator(".selection-field-manager");
+  for (const label of ["序缇款号", "唯品价", "成分", "供应商编码"]) {
+    const item = manager.locator(".selection-field-item").filter({ hasText: label });
+    await expect(item).toContainText("公开");
+    await expect(item.getByRole("button", { name: `取消公开字段${label}`, exact: true })).toBeVisible();
+  }
+  await manager.getByRole("button", { name: "取消公开字段供应商编码", exact: true }).click();
+  const supplierItem = manager.locator(".selection-field-item").filter({ hasText: "供应商编码" });
+  await expect(supplierItem).toContainText("私有");
+  await expect(supplierItem.getByRole("button", { name: "公开字段供应商编码", exact: true })).toBeVisible();
+  await supplierItem.getByRole("button", { name: "公开字段供应商编码", exact: true }).click();
+  await expect(supplierItem).toContainText("公开");
+  await expect(supplierItem.getByRole("button", { name: "取消公开字段供应商编码", exact: true })).toBeVisible();
+  expect(visibilityPayloads).toEqual([
+    { public: false, revision: 0 },
+    { public: true, revision: 1 },
+  ]);
+
+  const editorPage = await page.context().newPage();
+  await installRoutes(editorPage, false);
+  await editorPage.goto("/style-selections");
+  await editorPage.getByRole("button", { name: "字段管理", exact: true }).click();
+  const editorManager = editorPage.locator(".selection-field-manager");
+  const editorSupplier = editorManager.locator(".selection-field-item").filter({ hasText: "供应商编码" });
+  await expect(editorSupplier).toContainText("公开");
+  await expect(editorSupplier.getByRole("button", { name: "取消公开字段供应商编码", exact: true })).toHaveCount(0);
+  await editorPage.close();
+});

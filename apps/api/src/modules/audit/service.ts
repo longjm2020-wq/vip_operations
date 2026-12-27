@@ -4,27 +4,29 @@ import { pagination, requirePermission, canonical, type Actor, type Context } fr
 import { canManageContent, effectiveContentAccess, libraryConfig } from "../projects/library.js";
 import type { LibraryKind } from "../../../../../packages/contracts/src/project-library.js";
 import { policy, project, fieldVisible, type Policy } from "../style-selections/protection.js";
+import { selectionFields } from "../../../../../packages/contracts/src/selection-protection.js";
 
 const protectedTypes = ["style-selection","selection-collection","selection-collection-item","selection-protection"];
 const selectionTypes = new Set([...protectedTypes,"selection-field","style-selection-image"]);
 const omitted = Symbol("omitted-private-field");
 const superAdmin = (actor: Actor) => !!actor.roleCodes?.includes("SUPER_ADMIN");
+const trackedFieldKey = (key: string) => key.startsWith("custom:") || selectionFields.includes(key);
 
 /** Redact identifiers and the whole definition/region when its name may reveal a field. */
 function privateProjection(value: unknown, p: Policy, actor: Actor, removed: { value: boolean }): unknown {
   const hide = () => { removed.value = true; return omitted; };
   if (typeof value === "string")
-    return value.startsWith("custom:") && !fieldVisible(p,actor,value) ? hide() : value;
+    return (value.startsWith("custom:") || Object.hasOwn(p.privateFieldOwners || {}, value)) && !fieldVisible(p,actor,value) ? hide() : value;
   if (Array.isArray(value))
     return value.map(item=>privateProjection(item,p,actor,removed)).filter(item=>item!==omitted);
   if (!value || typeof value !== "object") return value;
   const input = value as Row;
   if ([input.fieldKey,input.key,input.source,input.target].some(key=>
-    typeof key === "string" && key.startsWith("custom:") && !fieldVisible(p,actor,key))) return hide();
+    typeof key === "string" && trackedFieldKey(key) && !fieldVisible(p,actor,key))) return hide();
   if (Array.isArray(input.columnKeys) && input.columnKeys.some(key=>typeof key !== "string" || !fieldVisible(p,actor,key))) return hide();
   const output: Row = {};
   for (const [key,item] of Object.entries(input)) {
-    if (key.startsWith("custom:") && !fieldVisible(p,actor,key)) { hide(); continue; }
+    if (trackedFieldKey(key) && !fieldVisible(p,actor,key)) { hide(); continue; }
     // Extra values without a registered definition have no trustworthy owner.
     if (key === "extraFields" && item && typeof item === "object") {
       const known = Object.fromEntries(Object.entries(item).filter(([field])=>{

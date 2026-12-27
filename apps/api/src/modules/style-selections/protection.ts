@@ -88,7 +88,7 @@ export async function policy(tx: Tx, lock = false): Promise<Policy> {
     privateFieldOwners: Object.fromEntries(
       fields
         .filter((field) => field.visibility === "PRIVATE")
-        .map((field) => [field.field_key, String(field.owner_id)]),
+        .map((field) => [field.field_key, field.owner_id ? String(field.owner_id) : ""]),
     ),
     fieldRevision: digest(camel(computedCategoryNames ? [fields, computedCategoryNames] : fields)),
     textFields: textLimitDefinitions(fields),
@@ -128,7 +128,7 @@ export function fieldVisible(policy: Policy, actor: Actor, key: string) {
     (!key.startsWith("custom:") || !!policy.registeredFieldKeys?.includes(key)) &&
     (actor.roleCodes?.includes("SUPER_ADMIN") ||
       !Object.hasOwn(policy.privateFieldOwners || {}, key) ||
-      policy.privateFieldOwners![key] === actor.id)
+      (!!policy.privateFieldOwners![key] && policy.privateFieldOwners![key] === actor.id))
   );
 }
 export function access(policy: Policy, actor: Actor, raw: Row, key: string) {
@@ -356,12 +356,24 @@ export async function assertWrite(
     }
   const { affected, filled } = changedFields(before, patch);
   const row = before || { created_by: c.actor.id };
-  // Empty new rows still require sheet / column edit rights.
+  // Empty new rows still require sheet / column edit rights on visible fields.
+  const visibleBuiltins = selectionFields.filter((key) => fieldVisible(p, c.actor, key));
+  const createKeys = !before
+    ? [...new Set([
+        ...affected,
+        ...(visibleBuiltins.length
+          ? visibleBuiltins
+          : (p.registeredFieldKeys || []).filter((key) => fieldVisible(p, c.actor, key))),
+      ])]
+    : affected;
+  if (!before && !createKeys.length && !selectionSuperAdmin(c.actor) && selectionCellAccess(p.settings, c.actor, row, "custom:unconfigured", false) !== "edit") {
+    fail("REGION_FORBIDDEN", "选中区域没有编辑权限或已被他人认领，请联系管理员", 403);
+  }
   assertFields(
     p,
     c,
     row,
-    !before ? [...new Set([...affected, ...selectionFields])] : affected,
+    createKeys,
   );
   if (filled.some(key => p.computedFieldKeys?.includes(key)))
     fail("VALIDATION_ERROR", "唯品吊牌限价由三级类目自动匹配，不能直接填写或清空；请修改来源类目或字段匹配规则", 400);

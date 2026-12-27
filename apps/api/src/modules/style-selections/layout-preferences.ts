@@ -35,6 +35,7 @@ import {
 } from "../../core.js";
 import { sharedFields } from "./shared-fields.js";
 import {
+  hasPrivateField,
   readFieldRegistry,
   reconcilePersonalFields,
   canonicalizeLayout,
@@ -84,7 +85,7 @@ async function archiveColumns(tx: Tx, workspace: string) {
       )
     : [];
 }
-async function rawPersonal(tx: Tx, c: Context, workspace: string) {
+async function rawPersonal(tx: Tx, c: Context, workspace: string, skipCreatedTime = false) {
   const stored = await one(
     tx,
     "SELECT preferences,revision FROM public.selection_layout_preferences WHERE user_id=$1::bigint AND workspace_key=$2",
@@ -128,7 +129,7 @@ async function rawPersonal(tx: Tx, c: Context, workspace: string) {
     oldShared.fields,
   );
   if (canonical.length)
-    preferences.columns = archiveChoiceColumns(preferences.columns, canonical);
+    preferences.columns = archiveChoiceColumns(preferences.columns, canonical, { skipCreatedTime });
   return {
     stored,
     preferences,
@@ -149,6 +150,7 @@ async function authoritativeShared(
   c: Context,
   stored: Row | undefined,
   canonical: SelectionField[],
+  skipCreatedTime = false,
 ): Promise<SelectionSharedLayout | null> {
   if (!stored) return null;
   const preferences = await canonicalizeLayout(
@@ -157,18 +159,19 @@ async function authoritativeShared(
     selectionLayoutSchema.parse(stored.preferences),
   );
   if (canonical.length)
-    preferences.columns = archiveChoiceColumns(preferences.columns, canonical);
+    preferences.columns = archiveChoiceColumns(preferences.columns, canonical, { skipCreatedTime });
   return projectSelectionSharedLayout(preferences);
 }
 async function snapshot(tx: Tx, c: Context, sharedMode: boolean) {
   const workspace = workspaceKey();
-  const personal = await rawPersonal(tx, c, workspace),
-    shared = await rawShared(tx, workspace);
   const registry = await readFieldRegistry(tx, workspace);
+  const skipCreatedTime = hasPrivateField(registry, "registrationBatch");
+  const personal = await rawPersonal(tx, c, workspace, skipCreatedTime),
+    shared = await rawShared(tx, workspace);
   const hasVisibleFields = registry.some(
     (field) =>
       field.visibility === "PUBLIC" ||
-      String(field.owner_id) === c.actor.id ||
+      (!!field.owner_id && String(field.owner_id) === c.actor.id) ||
       c.actor.roleCodes?.includes("SUPER_ADMIN"),
   );
   const sharedPreferences = await authoritativeShared(
@@ -176,6 +179,7 @@ async function snapshot(tx: Tx, c: Context, sharedMode: boolean) {
     c,
     shared,
     personal.canonical,
+    skipCreatedTime,
   );
   let preferences: SelectionLayout | null =
     !personal.stored && !personal.hasOldShared && !hasVisibleFields && !shared
@@ -190,6 +194,7 @@ async function snapshot(tx: Tx, c: Context, sharedMode: boolean) {
     preferences.columns = archiveChoiceColumns(
       preferences.columns,
       personal.canonical,
+      { skipCreatedTime },
     );
   const result = { preferences, revision: personal.stored?.revision || 0 };
   return sharedMode
@@ -341,11 +346,13 @@ export async function saveLayoutPreferences(
     if (publishing && body.sharedChanges?.columns)
       await validateSharedFieldChanges(tx, c, body.sharedChanges.columns);
     const latestShared = await rawShared(tx, workspace, true);
+    const skipCreatedTime = hasPrivateField(await readFieldRegistry(tx, workspace), "registrationBatch");
     let publicPreferences = await authoritativeShared(
       tx,
       c,
       latestShared,
       canonical,
+      skipCreatedTime,
     );
     if (publishing) {
       const proposed = selectionSharedLayoutSchema.parse({
@@ -358,7 +365,7 @@ export async function saveLayoutPreferences(
         selectionLayoutSchema.parse(proposed),
       );
       if (canonical.length)
-        decorated.columns = archiveChoiceColumns(decorated.columns, canonical);
+        decorated.columns = archiveChoiceColumns(decorated.columns, canonical, { skipCreatedTime });
       publicPreferences = projectSelectionSharedLayout(decorated);
       await saveShared(tx, c, workspace, publicPreferences);
     }
@@ -369,6 +376,7 @@ export async function saveLayoutPreferences(
       preferences.columns = archiveChoiceColumns(
         preferences.columns,
         canonical,
+        { skipCreatedTime },
       );
     const saved = await savePersonal(tx, c, workspace, preferences);
     // Do not retain field definitions in an idempotency response: a public
@@ -391,7 +399,8 @@ export async function initializeSharedLayout(c: Context) {
     await personalLock(tx, c, workspace);
     const existing = await rawShared(tx, workspace, true);
     if (existing) return { revision: existing.revision };
-    const source = await rawPersonal(tx, c, workspace);
+    const initialRegistry = await readFieldRegistry(tx, workspace);
+    const source = await rawPersonal(tx, c, workspace, hasPrivateField(initialRegistry, "registrationBatch"));
     await reconcileBuiltinTextFields(tx, source.preferences.columns);
     await registerReferencedArchiveFields(
       tx,
@@ -419,8 +428,10 @@ export async function initializeSharedLayout(c: Context) {
           field.field_key,
         );
     }
+    const registryRows = await readFieldRegistry(tx, workspace);
+    const skipCreatedTime = hasPrivateField(registryRows, "registrationBatch");
     const registry = new Map(
-      (await readFieldRegistry(tx, workspace)).map((field) => [
+      registryRows.map((field) => [
         field.field_key,
         field,
       ]),
@@ -460,6 +471,7 @@ export async function initializeSharedLayout(c: Context) {
       preferences.columns = archiveChoiceColumns(
         preferences.columns,
         source.canonical,
+        { skipCreatedTime },
       );
     const publicPreferences = projectSelectionSharedLayout(preferences);
     const saved = await saveShared(tx, c, workspace, publicPreferences);

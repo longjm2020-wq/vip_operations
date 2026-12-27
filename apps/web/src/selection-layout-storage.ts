@@ -65,7 +65,10 @@ export function pruneSelectionLayoutDraft(
 ): SelectionLayout {
   const remoteKeys = new Set(remote?.columns.map((field) => field.key) || []);
   const columns = local.columns.filter((field) => {
-    if (!field.ownerId) return true;
+    if (!field.ownerId) {
+      if (field.visibility === "PRIVATE" && !isSuperAdmin) return false;
+      return remote === null || remoteKeys.has(field.key);
+    }
     if (field.ownerId !== userId)
       return (
         (isSuperAdmin || field.visibility === "PUBLIC") &&

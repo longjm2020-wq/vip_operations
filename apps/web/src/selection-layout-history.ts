@@ -78,7 +78,7 @@ export function selectionLayoutHistorySecurityChanged(before: SelectionLayout, a
   const visibility = (field: SelectionField) => field.visibility || (field.ownerId ? "PRIVATE" : "PUBLIC");
   return before.columns.some(field => {
     const current = next.get(field.key);
-    return !current ? !!field.ownerId : field.ownerId !== current.ownerId || visibility(field) !== visibility(current);
+    return !current || field.ownerId !== current.ownerId || visibility(field) !== visibility(current);
   });
 }
 
@@ -154,7 +154,7 @@ export function applySelectionLayoutHistoryChange(current: SelectionLayout, chan
     if (patch.entity === "field") {
       if (patch.property && security.has(patch.property)) return fail("permission", "不能通过历史记录修改字段公开范围或管理权限");
       if (!value) return fail("conflict", "字段已不存在或不可见，不能恢复历史设置");
-      if (value.visibility === "PRIVATE" && value.ownerId && value.ownerId !== context.userId && !context.isSuperAdmin) return fail("permission", "当前不能访问此私有字段");
+      if (value.visibility === "PRIVATE" && value.ownerId !== context.userId && !context.isSuperAdmin) return fail("permission", "当前不能访问此私有字段");
       if (value.ownerId && value.ownerId !== context.userId && !context.isSuperAdmin && patch.property !== "width") return fail("permission", "当前没有管理此字段的权限");
       if (!value.ownerId && !context.canEditShared && patch.property !== "width") return fail("permission", "当前没有修改字段设置的权限");
       if (!patch.property) {

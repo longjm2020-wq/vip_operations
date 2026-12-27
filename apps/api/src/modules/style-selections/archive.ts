@@ -14,7 +14,7 @@ import {
   archiveChoiceColumns,
 } from "../../../../../packages/contracts/src/product-archive-table.js";
 import { sharedFields } from "./shared-fields.js";
-import { canonicalizeLayout, registerArchiveFields } from "./field-registry.js";
+import { canonicalizeLayout, hasPrivateField, readFieldRegistry, registerArchiveFields } from "./field-registry.js";
 import { selectionLayoutSchema } from "../../../../../packages/contracts/src/selection-layout.js";
 import { archiveSelectionPermissions } from "../../../../../packages/contracts/src/table-permissions.js";
 import {
@@ -108,6 +108,7 @@ export async function archiveMetadata(c: Context) {
       const categories = camel(categoriesRaw);
       const brands = camel(brandsRaw);
       const suppliers = camel(suppliersRaw);
+      const skipCreatedTime = hasPrivateField(await readFieldRegistry(tx, String(table.id)), "registrationBatch");
       return {
         id: String(table.id),
         name: table.name,
@@ -115,7 +116,7 @@ export async function archiveMetadata(c: Context) {
         layoutGeneration: table.layout_generation,
         canEdit:access.can_edit,
         canManage:access.can_manage,
-        fields: archiveChoiceColumns(layout.columns,canonicalFields),
+        fields: archiveChoiceColumns(layout.columns,canonicalFields,{ skipCreatedTime }),
         references: {
           categoryId: categories,
           brandId: brands,
