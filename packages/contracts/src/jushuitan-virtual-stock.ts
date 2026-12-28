@@ -389,3 +389,35 @@ export function calculateJushuitanVirtualStock(
     changed: isChanged(initialVirtualQty),
   };
 }
+
+/**
+ * 解包并校验【聚水潭虚拟库存导出】预览接口响应。
+ * 后端 Envelope 拦截器会对包含数组型 data 与 total 的分页响应直接顶层展开；
+ * 此处同时兼容顶层展开与外层 `{ data }` 封装，并在结构异常时显式报错，避免前端渲染崩溃。
+ */
+export function unwrapJushuitanVirtualStockPreviewResponse<
+  T extends { summary: Record<string, unknown>; data: unknown[] },
+>(response: unknown): T {
+  const wrapped =
+    response &&
+    typeof response === "object" &&
+    "data" in response &&
+    !Array.isArray((response as { data?: unknown }).data) &&
+    (response as { data?: unknown }).data &&
+    typeof (response as { data?: unknown }).data === "object"
+      ? (response as { data: unknown }).data
+      : response;
+  if (
+    wrapped &&
+    typeof wrapped === "object" &&
+    "summary" in wrapped &&
+    (wrapped as { summary?: unknown }).summary &&
+    typeof (wrapped as { summary?: unknown }).summary === "object" &&
+    !Array.isArray((wrapped as { summary?: unknown }).summary) &&
+    "data" in wrapped &&
+    Array.isArray((wrapped as { data?: unknown }).data)
+  ) {
+    return wrapped as T;
+  }
+  throw new Error("虚拟库存预览数据格式异常，请刷新重试");
+}

@@ -7,6 +7,7 @@ import {
   JUSHUITAN_CLEAR_RESERVED_REMINDER,
   calculateJushuitanVirtualStock,
   selectStandardJushuitanSources,
+  unwrapJushuitanVirtualStockPreviewResponse,
 } from "../../packages/contracts/src/jushuitan-virtual-stock.js";
 import {
   previewJushuitanVirtualStock,
@@ -425,6 +426,38 @@ function describeOrPglite() {
       threshold: 2,
       filter: "all",
     });
+    // 验证 Envelope 顶层展开响应与外层 { data } 封装响应均能正确解包，异常数组形态显式报错
+    const unwrappedFlat = unwrapJushuitanVirtualStockPreviewResponse<
+      typeof preview
+    >({
+      ...preview,
+      requestId: "req-1",
+    });
+    expect(unwrappedFlat.summary).toEqual(preview.summary);
+    expect(unwrappedFlat.snapshot).toEqual(preview.snapshot);
+    expect(unwrappedFlat.total).toBe(preview.total);
+    expect(unwrappedFlat.data).toEqual(preview.data);
+
+    const unwrappedNested = unwrapJushuitanVirtualStockPreviewResponse<
+      typeof preview
+    >({
+      data: preview,
+      requestId: "req-2",
+    });
+    expect(unwrappedNested.summary).toEqual(preview.summary);
+    expect(unwrappedNested.data).toEqual(preview.data);
+
+    expect(() =>
+      unwrapJushuitanVirtualStockPreviewResponse(preview.data),
+    ).toThrow("虚拟库存预览数据格式异常，请刷新重试");
+    expect(() =>
+      unwrapJushuitanVirtualStockPreviewResponse({
+        data: [],
+        total: 0,
+        requestId: "req-3",
+      }),
+    ).toThrow("虚拟库存预览数据格式异常，请刷新重试");
+
     expect(preview.summary).toMatchObject({
       total: 4,
       boostToThreshold: 2,

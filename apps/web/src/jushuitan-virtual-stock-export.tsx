@@ -26,6 +26,7 @@ import { when } from "./shared";
 import {
   JUSHUITAN_VIRTUAL_STOCK_DEFAULT_THRESHOLD,
   jushuitanVirtualStockStatusLabels,
+  unwrapJushuitanVirtualStockPreviewResponse,
   type JushuitanVirtualStockFilter,
   type JushuitanVirtualStockStatus,
 } from "../../../packages/contracts/src/jushuitan-virtual-stock";
@@ -143,9 +144,15 @@ export function JushuitanVirtualStockExport(props: Props) {
     null,
   );
 
+  // 稳定化已勾选 SKU 列表引用，避免父表格重渲染触发不必要的预览重拉
+  const selectedSkuKey = props.selectedSkuIds.join(",");
+  const stableSelectedSkuIds = useMemo(
+    () => (selectedSkuKey ? selectedSkuKey.split(",") : []),
+    [selectedSkuKey],
+  );
   const effectiveSelected =
-    scope === "selected" && props.selectedSkuIds.length > 0
-      ? props.selectedSkuIds
+    scope === "selected" && stableSelectedSkuIds.length > 0
+      ? stableSelectedSkuIds
       : undefined;
 
   const buildPayload = useCallback(
@@ -199,7 +206,11 @@ export function JushuitanVirtualStockExport(props: Props) {
         "POST",
         buildPayload(),
       );
-      setPreview(response.data as VirtualStockPreviewResponse);
+      setPreview(
+        unwrapJushuitanVirtualStockPreviewResponse<VirtualStockPreviewResponse>(
+          response,
+        ),
+      );
     } catch (err) {
       setError((err as Error).message || "计算虚拟库存导出预览失败");
     } finally {
@@ -523,7 +534,7 @@ export function JushuitanVirtualStockExport(props: Props) {
             title="正式导入聚水潭前，请删除核验列"
             description="导出的主表包含「商品编码」「虚拟库存数」「初始虚拟库存数」「增补操作后的虚拟库存数」及计算核验字段。将表格正式导入聚水潭时，请务必把 C 列起的「初始虚拟库存数」「增补操作后的虚拟库存数」等核验字段全部删除（仅保留「商品编码」与「虚拟库存数」两列）；标记「需先清零订单占有」的行请先把订单占有数发完清零后再手动调整。"
           />
-          {preview?.summary.usedLegacyFallback && (
+          {preview?.summary?.usedLegacyFallback && (
             <Alert
               type="info"
               showIcon
