@@ -275,11 +275,11 @@
   color: var(--app-accent);
   font-style: normal;
 }
-/* 勾选列与行号列采用微透磨砂玻璃层级，既自然融入背景，又对横向滚动经过的下层列强力模糊 */
+/* 左侧合并首列（勾选 + 行号 + 快捷工具）采用微透磨砂玻璃层级，既自然融入背景，又对横向滚动经过的下层列强力模糊 */
 .selection-check,
 .selection-index {
-  min-width: 48px;
-  width: 48px;
+  min-width: 54px;
+  width: 54px;
   text-align: center !important;
   color: var(--app-secondary) !important;
   background: var(--app-table-fixed-bg) !important;
@@ -309,8 +309,67 @@
   background-color: var(--app-table-fixed-hover-bg);
 }
 .selection-sheet tbody .selection-index {
-  left: 48px;
+  left: 0;
   z-index: 2;
+  padding: 0 3px;
+}
+.selection-sheet thead .selection-index {
+  padding: 0 4px;
+}
+.selection-gutter-head {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 100%;
+}
+.selection-gutter-hash {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--app-subtle);
+  line-height: 1;
+}
+.selection-gutter-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  width: 100%;
+  height: 100%;
+  padding: 2px 0;
+}
+.selection-gutter-main {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  max-width: 100%;
+  line-height: 1;
+}
+.selection-row-checkbox {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+.selection-row-gutter .ant-checkbox-wrapper {
+  margin: 0;
+  line-height: 1;
+}
+.selection-row-gutter .ant-checkbox {
+  top: 0;
+  transform: scale(0.88);
+  transform-origin: center;
+  opacity: 0.72;
+  transition: opacity 140ms var(--app-ease);
+}
+.selection-row-gutter .ant-checkbox-checked,
+.selection-row-gutter .ant-checkbox-indeterminate,
+.selection-sheet tbody tr[data-selection-row]:hover .selection-row-gutter .ant-checkbox,
+.selection-sheet thead .selection-row-gutter:hover .ant-checkbox,
+.selection-sheet tbody .selection-axis-active .ant-checkbox {
+  opacity: 1;
 }
 .selection-sheet tbody td:not(.selection-check):not(.selection-index) {
   min-width: 0;
@@ -923,13 +982,41 @@
   color: var(--app-accent) !important;
   box-shadow: inset 2px 0 0 var(--app-accent);
 }
-.selection-row-number { font-size: 12px; font-variant-numeric: tabular-nums; }
-.selection-row-reorder { display: block; font-size: 11px; line-height: 14px; cursor: grab; color: var(--app-subtle); opacity: 0.65; transition: opacity 140ms var(--app-ease), color 140ms var(--app-ease); }
-.selection-sheet tbody tr:hover .selection-row-reorder { opacity: 1; color: var(--app-secondary); }
+.selection-row-number {
+  font-size: 11.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+  color: var(--app-secondary);
+  min-width: 14px;
+  text-align: left;
+}
+.selection-sheet .selection-axis-active .selection-row-number {
+  color: var(--app-accent);
+  font-weight: 600;
+}
+.selection-row-reorder {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 16px;
+  font-size: 11px;
+  line-height: 1;
+  cursor: grab;
+  color: var(--app-subtle);
+  opacity: 0.35;
+  transition: opacity 140ms var(--app-ease), color 140ms var(--app-ease);
+}
+.selection-sheet tbody tr:hover .selection-row-reorder { opacity: 0.9; color: var(--app-secondary); }
 .selection-sheet thead th { z-index: 30; }
 .selection-sheet thead .selection-check { left: 0; z-index: 33; }
-.selection-sheet thead .selection-index { left: 48px; z-index: 33; }
+.selection-sheet thead .selection-index { left: 0; z-index: 33; }
 .selection-sheet tbody .selection-check, .selection-sheet tbody .selection-index { z-index: 21; }
+/* 紧凑行高下进一步收紧首列纵向间距，保证单行显示舒适不拥挤 */
+.selection-sheet.row-compact .selection-gutter-inner { gap: 1px; padding: 1px 0; }
+.selection-sheet.row-compact .selection-row-tools { min-height: 14px; }
+.selection-sheet.row-compact .selection-row-number { font-size: 11px; }
 /* 固定列微透玻璃并模糊底层滚动内容，且不使用 !important 以保留单元格用户自定义填色 */
 .selection-sheet tbody td[data-fixed-column] {
   position: sticky;
@@ -1079,10 +1166,27 @@
 .selection-transfer-locked { --selection-transfer-shade: rgba(255,255,255,.12); }
 
 .selection-sheet tbody tr.selection-transfer-locked > td { background-image: linear-gradient(var(--selection-transfer-shade),var(--selection-transfer-shade)) !important; }
-.selection-transfer-indicator { margin-left: 3px; color: var(--app-secondary); font-size: 11px; }
-.selection-row-tools { display:flex; justify-content:center; align-items:center; gap:2px; }
-.selection-row-tools .ant-btn { width:20px; min-width:20px; height:20px; padding:0; }
-.selection-product-detail { font-size:13px; color: var(--app-accent); }
+.selection-transfer-indicator { margin: 0; color: var(--app-secondary); font-size: 10.5px; }
+.selection-row-tools { display: inline-flex; justify-content: center; align-items: center; gap: 3px; min-height: 16px; line-height: 1; }
+.selection-row-tools .ant-btn { width: 16px; min-width: 16px; height: 16px; padding: 0; font-size: 11px; border-radius: 4px; }
+.selection-product-detail {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  font-size: 11.5px;
+  line-height: 1;
+  color: var(--app-accent);
+  opacity: 0.85;
+  transition: background-color 140ms var(--app-ease), opacity 140ms var(--app-ease), transform 140ms var(--app-ease);
+}
+.selection-product-detail:hover {
+  background: var(--app-accent-soft);
+  opacity: 1;
+  transform: translate(0.5px, -0.5px);
+}
 /* Keep the full page scroll geometry while mounting only nearby rows. */
 .selection-sheet[data-windowed] { overflow-anchor: none; }
 .selection-sheet .selection-viewport-spacer td { padding: 0 !important; border: 0 !important; background: transparent; }
