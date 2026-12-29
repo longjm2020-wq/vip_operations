@@ -9,6 +9,7 @@ import {
   Modal,
   Select,
   Space,
+  Tag,
   Tooltip,
 } from "antd";
 import { RollbackOutlined, SendOutlined } from "@ant-design/icons";
@@ -34,6 +35,12 @@ type Preview = {
     label: string;
     addedOptions: string[];
     shared?: boolean;
+  }[];
+  privateToPublicChanges?: {
+    sourceKey: string;
+    sourceLabel: string;
+    targetKey: string;
+    targetLabel: string;
   }[];
   targetName: string;
   rows: Row[];
@@ -115,19 +122,25 @@ export function SelectionMigration({
           continue;
         }
       }
+      const availableTargets = item.fields.filter(
+        (candidate) => !systemField(candidate) && !used.has(candidate.key),
+      );
+      const isPrivate = (candidate: SelectionField) =>
+        candidate.visibility === "PRIVATE";
+      // 优先匹配可见性一致的同标识/同名字段，无对应时再回退匹配可见性不同的字段
       const match =
-        item.fields.find(
+        availableTargets.find(
           (candidate) =>
-            !systemField(candidate) &&
-            !used.has(candidate.key) &&
+            isPrivate(candidate) === isPrivate(field) &&
             candidate.key === field.key,
         ) ||
-        item.fields.find(
+        availableTargets.find(
           (candidate) =>
-            !systemField(candidate) &&
-            !used.has(candidate.key) &&
+            isPrivate(candidate) === isPrivate(field) &&
             candidate.label === field.label,
-        );
+        ) ||
+        availableTargets.find((candidate) => candidate.key === field.key) ||
+        availableTargets.find((candidate) => candidate.label === field.label);
       if (match) {
         next[field.key] = match.key;
         used.add(match.key);
@@ -254,6 +267,19 @@ export function SelectionMigration({
     setReleaseUncertain(false);
     releasePending.current = null;
   };
+  // 计算当前配置中映射到目标公开字段的私有源字段，用于在配置页提前提示
+  const privateToPublicMappings = target
+    ? candidates.flatMap((field) => {
+        if (field.visibility !== "PRIVATE") return [];
+        const selectedTargetKey = mapping[field.key];
+        if (!selectedTargetKey || selectedTargetKey === "__ignore__") return [];
+        const targetField = target.fields.find(
+          (candidate) => candidate.key === selectedTargetKey,
+        );
+        if (!targetField || targetField.visibility === "PRIVATE") return [];
+        return [{ source: field, target: targetField }];
+      })
+    : [];
   /** 批量撤回所选已传送行的锁定状态（复用幂等键支持断网/5xx重试） */
   const confirmRelease = async () => {
     if (!releaseRows.length) return;
@@ -465,6 +491,15 @@ export function SelectionMigration({
             />
             {target ? (
               <>
+                {privateToPublicMappings.length > 0 && (
+                  <Alert
+                    type="warning"
+                    showIcon
+                    style={{ marginBottom: 12 }}
+                    title={`以下私有字段将写入目标公开字段：${privateToPublicMappings.map((item) => item.source.label).join("、")}`}
+                    description="传送后，这些字段在所选行中的内容将写入目标表公开字段并按目标表权限可见；原表字段仍保持私有。如不想公开内容，可改为「不传送」或选择目标表私有字段。"
+                  />
+                )}
                 <Table
                   size="small"
                   rowKey="key"
@@ -472,7 +507,27 @@ export function SelectionMigration({
                   pagination={false}
                   scroll={{ y: 340 }}
                   columns={[
-                    { title: "当前表字段", dataIndex: "label" },
+                    {
+                      title: "当前表字段",
+                      dataIndex: "label",
+                      render: (label: string, field: SelectionField) => (
+                        <>
+                          {label}
+                          {field.visibility === "PRIVATE" && (
+                            <Tooltip title="私有字段，原表仅创建者及超级管理员可见；传送到公开目标时仅写入本次数据，原表字段仍保持私有">
+                              <Tag
+                                style={{
+                                  marginInlineStart: 6,
+                                  marginInlineEnd: 0,
+                                }}
+                              >
+                                私有
+                              </Tag>
+                            </Tooltip>
+                          )}
+                        </>
+                      ),
+                    },
                     {
                       title: "目标表字段",
                       render: (_, field: SelectionField) => (
@@ -491,7 +546,10 @@ export function SelectionMigration({
                               .filter((candidate) => !systemField(candidate))
                               .map((candidate) => ({
                                 value: candidate.key,
-                                label: candidate.label,
+                                label:
+                                  candidate.visibility === "PRIVATE"
+                                    ? `${candidate.label}（私有）`
+                                    : candidate.label,
                                 disabled: Object.entries(mapping).some(
                                   ([key, value]) =>
                                     key !== field.key &&
@@ -537,6 +595,34 @@ export function SelectionMigration({
                   : "确认后整批执行，任何一行失败时整批不写入。"
               }
             />
+            {!!preview.privateToPublicChanges?.length && (
+              <Alert
+                type="warning"
+                showIcon
+                style={{ marginTop: 12 }}
+                title={`私有字段内容将写入公开目标字段 · ${preview.privateToPublicChanges.length} 个`}
+                description={
+                  <>
+                    确认传送后，以下原表私有字段在本次所选行中的内容将写入目标表公开字段（按目标表权限对其他成员可见）；原表中的字段仍保持私有不变。
+                    <ul
+                      style={{
+                        margin: "8px 0 0",
+                        paddingLeft: 20,
+                        maxHeight: 130,
+                        overflowY: "auto",
+                      }}
+                    >
+                      {preview.privateToPublicChanges.map((change) => (
+                        <li key={`${change.sourceKey}->${change.targetKey}`}>
+                          {change.sourceLabel}（私有） → {change.targetLabel}
+                          （公开）
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                }
+              />
+            )}
             {!!preview.optionChanges?.length && (
               <Alert
                 type="info"

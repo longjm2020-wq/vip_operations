@@ -138,18 +138,42 @@ describe("cross-table linked image colors", () => {
     expect(await read("SELECT * FROM selection_field_registry WHERE field_key=$1", [orphan.key])).toHaveLength(0);
     await noWrites();
   });
-  it("keeps registered private fields private and preserves migration locks for SUPER_ADMIN", async () => {
+  it("allows transferring a private source field to a public target while keeping the source field private and preserving migration locks", async () => {
     const secret: SelectionField = { key: "custom:secret", label: "Private source", custom: true, type: "text", width: 100 };
     await register("default", secret, "8", "PRIVATE");
     await layout("default", [sourceColor, secret]);
     await fixture.database!.query("UPDATE style_selections SET extra_fields=extra_fields || $1", [JSON.stringify({ [secret.key]: "Registered secret", "custom:historical-removed": "Unmapped historical content" })]);
     const c = actor(); c.actor.roleCodes = ["SUPER_ADMIN"];
     const input = body(); input.fields.push(secret); input.mappings.push({ source: secret.key, target: "material" });
-    await expect(preview(c, input)).rejects.toMatchObject({ status: 400, response: { error: { message: expect.stringContaining("私有字段") } } });
-    await fixture.database!.query("UPDATE style_selections SET migration_locked=true");
+    const plan = await preview(c, input);
+    expect(plan.privateToPublicChanges).toEqual([
+      { sourceKey: secret.key, sourceLabel: secret.label, targetKey: "material", targetLabel: "材质成分" },
+    ]);
+    await commit(c, { ...input, token: plan.token });
+    expect((await read("SELECT material FROM selection_table_24.style_selections"))[0]).toEqual({ material: "Registered secret" });
+    expect((await read("SELECT visibility FROM selection_field_registry WHERE workspace_key='default' AND field_key=$1", [secret.key]))[0]).toEqual({ visibility: "PRIVATE" });
+    expect(await read("SELECT * FROM selection_field_registry WHERE field_key='custom:historical-removed'")).toHaveLength(0);
     await expect(preview(c, body())).rejects.toMatchObject({ status: 409, response: { error: { code: "MIGRATION_LOCKED" } } });
-    expect(await read("SELECT * FROM selection_table_24.style_selections")).toHaveLength(0);
-    expect(await read("SELECT * FROM audit_logs")).toHaveLength(0);
+  });
+  it("rejects commit when field visibility changes after preview", async () => {
+    const secret: SelectionField = { key: "custom:secret", label: "Private source", custom: true, type: "text", width: 100 };
+    await register("default", secret, "7", "PRIVATE");
+    await layout("default", [sourceColor, secret]);
+    await fixture.database!.query("UPDATE style_selections SET extra_fields=extra_fields || $1", [JSON.stringify({ [secret.key]: "Owner note" })]);
+    const input = body(); input.fields.push(secret); input.mappings.push({ source: secret.key, target: "material" });
+    const plan = await preview(actor(), input);
+    expect(plan.privateToPublicChanges).toHaveLength(1);
+    await fixture.database!.query("UPDATE selection_field_registry SET visibility='PUBLIC',revision=revision+1 WHERE workspace_key='default' AND field_key=$1", [secret.key]);
+    await expect(commit(actor(), { ...input, token: plan.token })).rejects.toMatchObject({ status: 409 });
+    await noWrites();
+  });
+  it("keeps another user's private field forbidden during transfer preview for ordinary users", async () => {
+    const secret: SelectionField = { key: "custom:secret", label: "Private source", custom: true, type: "text", width: 100 };
+    await register("default", secret, "8", "PRIVATE");
+    await layout("default", [sourceColor, secret]);
+    const input = body(); input.fields.push(secret); input.mappings.push({ source: secret.key, target: "material" });
+    await expect(preview(actor(), input)).rejects.toMatchObject({ status: 403, response: { error: { message: "原表字段不可查看或尚未保存" } } });
+    await noWrites();
   });
   it("does not reintroduce private source keys from dormant configs in a saved shared target layout", async () => {
     const secret: SelectionField = { key: "custom:secret-category", label: "三级类目", custom: true, width: 100, type: "text" };

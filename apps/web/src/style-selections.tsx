@@ -58,7 +58,7 @@ import { choiceDisplayText, choiceClipboardText } from "./selection-choice-displ
 import { joinChoiceValues, splitChoiceValues, isEncodedChoiceValue } from "./selection-field-types";
 import { SelectionChoiceCell } from "./selection-choice-tags";
 import { SelectionInlineTags } from "./selection-inline-tags";
-import { parseSelectionClipboard } from "./selection-clipboard";
+import { parseSelectionClipboard, planSelectionPaste } from "./selection-clipboard";
 import { officeClipboardHtml, type OfficeClipboardCell } from "./selection-office-clipboard";
 import { SelectionOfficeCopy, type OfficeCopyRequest } from "./selection-office-copy";
 import { selectionClipboardImages, selectionTextPasteTarget } from "./selection-image-clipboard";
@@ -1344,42 +1344,62 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
   };
   const pasteCells = (event: ClipboardEvent<HTMLTableCellElement>, rowKey: string, columnKey: string) => {
     if (!canEdit || event.defaultPrevented) return;
+    const isImageColumn = (column: Column) => imageKeys.has(column.key) || (!!column.custom && column.type === "image");
     const imageColumn = activeColumns.find(column => column.key === columnKey);
-    if (imageKeys.has(columnKey) || imageColumn?.custom && imageColumn.type === "image") {
+    const hasClipboardImages = selectionClipboardImages(event.clipboardData).length > 0;
+    const text = event.clipboardData.getData("text/plain");
+    if (imageColumn && isImageColumn(imageColumn) && (hasClipboardImages || (!text.includes("\t") && selectedCells.size <= 1))) {
       if (!selectionTextPasteTarget(event.target)) imagePasteHandlers.current.get(cellId(rowKey, columnKey))?.(event);
       return;
     }
     const editingText = event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLInputElement;
-    const text = event.clipboardData.getData("text/plain"); if (!text && copiedSingleValue.current !== "") return;
+    if (!text && copiedSingleValue.current !== "") return;
     const copiedSingle = copiedSingleValue.current !== null && copiedSingleValue.current.replace(/\r/g, "") === text.replace(/\r/g, "");
     const matrix = copiedSingle ? [[text.replace(/\r\n?/g, "\n")]] : parseSelectionClipboard(text);
     const grid = matrix.length > 1 || matrix[0].length > 1;
     if (editingText && (cellTextEditing || (!grid && matrix[0][0] === text && selectedCells.size <= 1))) return;
-    if (selectedCells.size > 1 && !grid) {
-      event.preventDefault(); setCopiedCells(new Set()); copiedSingleValue.current = null;
-      setRows(current => current.map(row => {
-        let next = row;
-        for (const column of activeColumns) {
-          if (!imageKeys.has(column.key) && !collectionKeys.has(column.key) && selectedCells.has(cellId(row._key, column.key))) next = withValue(next, column, matrix[0][0]);
-        }
-        return next;
-      }));
-      return;
-    }
-    const rowStart = allDisplayedRows.findIndex((row) => row._key === rowKey), columnStart = activeColumns.findIndex((column) => column.key === columnKey); if (rowStart < 0 || columnStart < 0) return;
-    if (!activeColumns.slice(columnStart, columnStart + Math.max(...matrix.map(row => row.length))).some(column => !imageKeys.has(column.key) && !collectionKeys.has(column.key))) return;
+    const rowStart = allDisplayedRows.findIndex((row) => row._key === rowKey), columnStart = activeColumns.findIndex((column) => column.key === columnKey);
+    const rowIndexByKey = new Map(allDisplayedRows.map((row, index) => [row._key, index]));
+    const selectedPositions = selectedCells.size > 1 && selectedCells.has(cellId(rowKey, columnKey))
+      ? [...selectedCells].map((value) => {
+          const sep = value.indexOf("::");
+          const r = rowIndexByKey.get(value.slice(0, sep)) ?? -1;
+          const c = columnPositions.get(value.slice(sep + 2)) ?? -1;
+          return { rowIndex: r, colIndex: c };
+        }).filter((item) => item.rowIndex >= 0 && item.colIndex >= 0)
+      : [];
+    const plan = planSelectionPaste({
+      matrix,
+      anchorRowIndex: rowStart,
+      anchorColIndex: columnStart,
+      selectedPositions,
+      totalRowCount: allDisplayedRows.length,
+      totalColCount: activeColumns.length,
+    });
+    const writableCells = plan.cells.filter((item) => {
+      const column = activeColumns[item.colIndex];
+      return !!column && !isImageColumn(column) && !collectionKeys.has(column.key);
+    });
+    if (!writableCells.length) return;
     event.preventDefault(); setCopiedCells(new Set()); copiedSingleValue.current = null;
     setRows((current) => {
-      const missing = Math.max(0, rowStart + matrix.length - allDisplayedRows.length);
       const nextOrder = Math.max(0, ...current.map(row => Number(row.sortOrder || 0))) + 1;
-      const added = Array.from({ length: missing }, (_, index) => ({ _key: crypto.randomUUID(), images: [], labelImages: [], cellColors: {}, extraFields: {}, sortOrder: nextOrder + index, rowColor: "NONE" }));
+      const added = Array.from({ length: plan.appendRowCount }, (_, index) => ({ _key: crypto.randomUUID(), images: [], labelImages: [], cellColors: {}, extraFields: {}, sortOrder: nextOrder + index, rowColor: "NONE" }));
       const targets = [...allDisplayedRows, ...added];
-      const sourceByKey = new Map(targets.slice(rowStart, rowStart + matrix.length).map((row, index) => [row._key, matrix[index]]));
+      const updatesByRowKey = new Map<string, Array<{ column: Column; value: string }>>();
+      for (const item of writableCells) {
+        const targetRow = targets[item.rowIndex];
+        const column = activeColumns[item.colIndex];
+        if (!targetRow || !column) continue;
+        const list = updatesByRowKey.get(targetRow._key) || [];
+        list.push({ column, value: item.value });
+        updatesByRowKey.set(targetRow._key, list);
+      }
       return [...current, ...added].map(row => {
-        const source = sourceByKey.get(row._key);
-        if (!source) return row;
+        const updates = updatesByRowKey.get(row._key);
+        if (!updates) return row;
         let next = row;
-        source.forEach((value, offset) => { const column = activeColumns[columnStart + offset]; if (!column || imageKeys.has(column.key) || collectionKeys.has(column.key)) return; next = withValue(next, column, value); });
+        for (const { column, value } of updates) next = withValue(next, column, value);
         return next;
       });
     });

@@ -366,10 +366,24 @@ async function buildPlan(tx: Tx, c: Context, body: Input, lock = false) {
       }
     if (!mappings.length)
       fail("VALIDATION_ERROR", "请至少配置一个传送字段", 400);
+    // 记录私有源字段写入公开目标字段的变更清单，用于预览确认与摘要校验；原表字段保持私有不变
+    const privateToPublicChanges: {
+      sourceKey: string;
+      sourceLabel: string;
+      targetKey: string;
+      targetLabel: string;
+    }[] = [];
     for (const mapping of mappings) {
-      const from = sourceFields.get(mapping.source)!, to = targetFields.get(mapping.target)!;
-      if (from.visibility === "PRIVATE" && to.visibility !== "PRIVATE")
-        fail("VALIDATION_ERROR",`私有字段「${from.label}」不能传入公开字段，请选择私有目标或先公开原字段`,400);
+      const from = sourceFields.get(mapping.source)!,
+        to = targetFields.get(mapping.target)!;
+      if (from.visibility === "PRIVATE" && to.visibility !== "PRIVATE") {
+        privateToPublicChanges.push({
+          sourceKey: from.key,
+          sourceLabel: from.label,
+          targetKey: to.key,
+          targetLabel: to.label,
+        });
+      }
     }
     const optionChanges: {
       key: string;
@@ -646,6 +660,7 @@ async function buildPlan(tx: Tx, c: Context, body: Input, lock = false) {
             options: field.options,
             version: field.optionVersion,
           })),
+        privateToPublicChanges,
         actorId: c.actor.id,
       }),
     );
@@ -663,6 +678,7 @@ async function buildPlan(tx: Tx, c: Context, body: Input, lock = false) {
       addedFields: columns.length - targetLayout.preferences.columns.length,
       optionChanges,
       productOptionChanges,
+      privateToPublicChanges,
     };
   });
 }
@@ -677,6 +693,7 @@ export async function preview(c: Context, input: unknown) {
         updated: plan.plan.filter((row) => row.destinationId).length,
         addedFields: plan.addedFields,
         optionChanges: plan.optionChanges,
+        privateToPublicChanges: plan.privateToPublicChanges,
         targetName: plan.target.name,
         rows: plan.plan.map((row) => ({
           sourceId: row.sourceId,
