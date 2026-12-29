@@ -5193,26 +5193,6 @@ export function PersonalAssistantProvider({
           }
         }}
       >
-      {docked && showComposerCreativeTools && (
-        <>
-          <WorkspaceMediaComposerBar
-            targetEmployee={composerTargetEmployee}
-            isTeamDispatch={isComposerTeamDispatch}
-            catalog={composerCatalogQuery.data}
-            draft={creativeDraft}
-            attachmentCount={agent.attachments.length}
-            selectedCreativeImageCount={selectedCreativeImageCount}
-            disabled={busy || voice.listening}
-            onChange={setCreativeDraft}
-          />
-          <SelectedCreativeAssetChips
-            draft={creativeDraft}
-            creativeAssets={composerCreativeAssets}
-            disabled={busy || voice.listening}
-            onChange={setCreativeDraft}
-          />
-        </>
-      )}
       {docked && composerMentionsLocalPath && (
         <Alert
           style={{ margin: "0 0 8px", borderRadius: 10 }}
@@ -5273,43 +5253,70 @@ export function PersonalAssistantProvider({
         disabled={!canEditComposer || (busy && !interpretation.current)}
         submitType="enter"
         suffix={false}
+        header={
+          docked && showComposerCreativeTools ? (
+            <div className="assistant-dispatch-header-wrap">
+              <div className="assistant-dispatch-header">
+                <div className="assistant-dispatch-target">{targetPicker}</div>
+                <span className="assistant-dispatch-divider" aria-hidden="true" />
+                <div className="assistant-dispatch-tools">
+                  <ComposerCreativeTriggers
+                    canToggleSpec={!isComposerMediaEmployee}
+                    specOpen={creativeDraft.enabled}
+                    selectedAssetCount={selectedCreativeAssetCount}
+                    disabled={busy || voice.listening}
+                    pickingLocalFolder={composerPickingFolder}
+                    reviewMode={employeeReviewMode}
+                    onToggleReviewMode={toggleEmployeeReviewMode}
+                    showCarryHistory={draftOverride?.mode === "employee"}
+                    carryHistory={employeeCarryHistory}
+                    onToggleCarryHistory={() =>
+                      setEmployeeCarryHistory((prev) => !prev)
+                    }
+                    onPickLocalFolder={() => void handleComposerPickLocalFolder()}
+                    onOpenAssetPicker={() => setAssetPickerOpen(true)}
+                    onToggleSpec={() =>
+                      setCreativeDraft((prev) => ({
+                        ...prev,
+                        enabled: !prev.enabled,
+                      }))
+                    }
+                  />
+                </div>
+              </div>
+              <WorkspaceMediaComposerBar
+                targetEmployee={composerTargetEmployee}
+                isTeamDispatch={isComposerTeamDispatch}
+                catalog={composerCatalogQuery.data}
+                draft={creativeDraft}
+                attachmentCount={agent.attachments.length}
+                selectedCreativeImageCount={selectedCreativeImageCount}
+                disabled={busy || voice.listening}
+                onChange={setCreativeDraft}
+              />
+              <SelectedCreativeAssetChips
+                draft={creativeDraft}
+                creativeAssets={composerCreativeAssets}
+                disabled={busy || voice.listening}
+                onChange={setCreativeDraft}
+              />
+            </div>
+          ) : undefined
+        }
         footer={(_, { components }) => (
           <AgentComposer
             value={agent}
             change={setAgent}
             disabled={busy || voice.listening}
             uploads={attachmentUploads}
-            targetPicker={targetPicker}
+            targetPicker={docked && showComposerCreativeTools ? undefined : targetPicker}
             localFolders={showDefaultComposerLocalFolderTool ? {
               pick:()=>void handleComposerPickLocalFolder(),
               loading:composerPickingFolder,
               inventory:workOptions().desktop ? ()=>void openWorkTools("inventory").catch(e=>setError(e.message)) : undefined,
             }:undefined}
             extraLeading={
-              docked && showComposerCreativeTools ? (
-                <ComposerCreativeTriggers
-                  canToggleSpec={!isComposerMediaEmployee}
-                  specOpen={creativeDraft.enabled}
-                  selectedAssetCount={selectedCreativeAssetCount}
-                  disabled={busy || voice.listening}
-                  pickingLocalFolder={composerPickingFolder}
-                  reviewMode={employeeReviewMode}
-                  onToggleReviewMode={toggleEmployeeReviewMode}
-                  showCarryHistory={draftOverride?.mode === "employee"}
-                  carryHistory={employeeCarryHistory}
-                  onToggleCarryHistory={() =>
-                    setEmployeeCarryHistory((prev) => !prev)
-                  }
-                  onPickLocalFolder={() => void handleComposerPickLocalFolder()}
-                  onOpenAssetPicker={() => setAssetPickerOpen(true)}
-                  onToggleSpec={() =>
-                    setCreativeDraft((prev) => ({
-                      ...prev,
-                      enabled: !prev.enabled,
-                    }))
-                  }
-                />
-              ) : docked && draftOverride?.mode==="group-reply" ? (
+              docked && draftOverride?.mode === "group-reply" ? (
                   <Tooltip title="直接选择本机原片或视频文件夹，补充本群任务">
                     <Button
                       size="small"

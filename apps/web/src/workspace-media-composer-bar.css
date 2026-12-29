@@ -4,7 +4,8 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-  padding: 6px 10px 2px;
+  padding: 6px 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--app-glass-border) 65%, transparent);
 }
 
 .composer-asset-chip {
@@ -71,8 +72,8 @@
 
 /* 模型参数胶囊条 */
 .composer-media-spec-bar {
-  padding: 6px 10px 4px;
-  border-bottom: 1px solid var(--app-shell-border);
+  padding: 6px 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--app-glass-border) 65%, transparent);
 }
 
 .composer-media-spec-row {
@@ -140,26 +141,33 @@
   max-width: 240px;
 }
 
-/* 底部工具栏紧凑素材库/规格按钮 */
+/* 顶部/工具栏紧凑创作触发按钮 */
 .composer-creative-btn.ant-btn {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   height: 26px;
   padding: 0 8px;
   border-radius: 7px;
+  border: 1px solid transparent;
   font-size: 12px;
   color: var(--app-secondary);
+  transition:
+    background-color 140ms var(--app-ease),
+    border-color 140ms var(--app-ease),
+    color 140ms var(--app-ease);
 }
 
-.composer-creative-btn.ant-btn:hover {
+.composer-creative-btn.ant-btn:not(:disabled):hover {
   color: var(--app-text);
-  background: var(--app-hover);
+  background: color-mix(in srgb, var(--app-glass-surface-hover) 90%, transparent);
+  border-color: color-mix(in srgb, var(--app-glass-border) 80%, transparent);
 }
 
 .composer-creative-btn.is-active.ant-btn {
   color: var(--app-accent);
-  background: var(--app-accent-soft);
+  background: color-mix(in srgb, var(--app-accent) 14%, transparent);
+  border-color: color-mix(in srgb, var(--app-accent-border) 38%, transparent);
 }
 
 .composer-creative-badge {

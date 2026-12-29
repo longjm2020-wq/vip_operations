@@ -134,6 +134,7 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
 }
 /* 订阅优先快捷胶囊与分段推理强度滑块浮层（适配深空暗夜与浅色双主题） */
 .assistant-model-picker.is-subscription-pill.ant-btn {
+  height: 30px;
   border-radius: 999px;
   padding-inline: 11px;
   gap: 6px;
@@ -600,7 +601,12 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   width: 30px;
   min-width: 30px;
   height: 30px;
+  border-radius: 9px;
   color: var(--app-secondary);
+}
+.assistant-dictation-button.ant-btn:not(:disabled):hover {
+  color: var(--app-text);
+  background: var(--app-glass-surface-hover);
 }
 .assistant-dictation-button[aria-pressed="true"] {
   color: var(--app-accent);
@@ -616,7 +622,13 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   background: var(--app-accent);
   border: 0;
   color: #fff;
-  box-shadow: none;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 2px 8px color-mix(in srgb, var(--app-accent) 32%, transparent);
+  transition: filter 150ms var(--app-ease), transform 150ms var(--app-ease);
+}
+.assistant-voice-button.ant-btn:not(:disabled):hover {
+  filter: brightness(1.08);
 }
 .assistant-voice-options {
   margin-bottom: 18px;
@@ -813,11 +825,11 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   background: var(--app-glass-elevated);
   backdrop-filter: var(--app-glass-blur-heavy);
   -webkit-backdrop-filter: var(--app-glass-blur-heavy);
-  border-color: var(--app-glass-border-strong);
+  border-color: color-mix(in srgb, var(--app-glass-border-strong) 82%, transparent);
   box-shadow:
     inset 0 1px 0 var(--app-glass-highlight),
     var(--app-overlay-shadow);
-  border-radius: 20px;
+  border-radius: 18px;
   animation: assistant-compose-expand 0.16s ease-out;
 }
 @keyframes assistant-compose-expand {
@@ -897,11 +909,19 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   justify-content: center;
 }
 .assistant-draft-target.is-employee.ant-btn {
-  color: var(--app-accent);
-  background: color-mix(in srgb, var(--app-accent) 12%, transparent);
+  height: 26px;
+  padding-inline: 10px 8px;
   border-radius: 999px;
-  padding-inline: 9px;
+  font-size: 12px;
   font-weight: 500;
+  color: var(--app-accent);
+  background: color-mix(in srgb, var(--app-accent) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--app-accent-border) 34%, transparent);
+  transition: background-color 140ms var(--app-ease), border-color 140ms var(--app-ease);
+}
+.assistant-draft-target.is-employee.ant-btn:not(:disabled):hover {
+  background: color-mix(in srgb, var(--app-accent) 20%, transparent) !important;
+  border-color: color-mix(in srgb, var(--app-accent-border) 55%, transparent);
 }
 .assistant-draft-target-submenu .ant-dropdown-menu {
   max-height: min(320px, 60dvh);
@@ -1014,18 +1034,67 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   white-space: nowrap;
 }
 .assistant-compose .ant-sender:focus-within {
-  border-color: var(--app-accent-border);
-  box-shadow: 0 0 0 3px
-    color-mix(in srgb, var(--app-accent-border) 10%, transparent);
+  border-color: color-mix(in srgb, var(--app-accent-border) 78%, var(--app-glass-border-strong));
+  box-shadow: 0 0 0 2px
+    color-mix(in srgb, var(--app-accent) 14%, transparent);
+}
+.assistant-compose .ant-sender-header {
+  border: 0;
+  background: transparent;
+  padding: 0;
+}
+.assistant-dispatch-header-wrap {
+  display: flex;
+  flex-direction: column;
+}
+.assistant-dispatch-header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--app-glass-border) 75%, transparent);
+  background: color-mix(in srgb, var(--app-glass-muted) 52%, transparent);
+  border-radius: 17px 17px 0 0;
+}
+.assistant-dispatch-target {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+.assistant-dispatch-divider {
+  width: 1px;
+  height: 14px;
+  margin-inline: 2px;
+  background: color-mix(in srgb, var(--app-glass-border-strong) 85%, transparent);
+  flex: none;
+}
+.assistant-dispatch-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+}
+@media (max-width: 640px) {
+  .assistant-dispatch-header {
+    padding: 7px 10px;
+    gap: 5px;
+  }
+  .assistant-dispatch-divider {
+    display: none;
+  }
 }
 .assistant-compose .ant-sender-input {
-  font-size: 13px;
+  font-size: 13.5px;
+  line-height: 1.55;
 }
 .assistant-compose .ant-sender-content {
-  padding: 16px 16px 4px;
+  padding: 12px 14px 6px;
 }
 .assistant-compose .ant-sender-footer {
-  padding: 4px 10px 10px;
+  padding: 4px 10px 10px 12px;
   border: 0;
   background: transparent;
 }
@@ -1033,7 +1102,18 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   margin: 0;
 }
 .assistant-compose .agent-composer-tools {
-  row-gap: 8px;
+  row-gap: 6px;
+}
+.assistant-compose .agent-composer-leading > .ant-btn-icon-only {
+  width: 30px;
+  min-width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  color: var(--app-secondary);
+}
+.assistant-compose .agent-composer-leading > .ant-btn-icon-only:not(:disabled):hover {
+  background: var(--app-glass-surface-hover);
+  color: var(--app-text);
 }
 /* Keep the home draft mounted, but expose only the active conversation composer. */
 .assistant-compose[data-suppressed="true"] {

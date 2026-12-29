@@ -717,17 +717,17 @@
   background: var(--app-glass-surface-hover);
 }
 .workspace-stage .assistant-compose .ant-sender {
-  border-color: var(--app-glass-border);
+  border-color: color-mix(in srgb, var(--app-glass-border-strong) 82%, transparent);
   background: var(--app-glass-surface);
   backdrop-filter: var(--app-glass-blur);
   -webkit-backdrop-filter: var(--app-glass-blur);
   box-shadow: var(--app-glass-shadow);
 }
 .workspace-stage .assistant-compose .ant-sender:focus-within {
-  border-color: var(--app-accent-border);
+  border-color: color-mix(in srgb, var(--app-accent-border) 78%, var(--app-glass-border-strong));
   box-shadow:
     inset 0 1px 0 var(--app-glass-highlight),
-    0 0 0 2px color-mix(in srgb, var(--stage-accent) 18%, transparent),
+    0 0 0 2px color-mix(in srgb, var(--stage-accent) 14%, transparent),
     var(--app-glass-shadow);
 }
 
