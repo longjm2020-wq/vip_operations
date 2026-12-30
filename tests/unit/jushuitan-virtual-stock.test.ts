@@ -6,7 +6,9 @@ import { PGlite } from "@electric-sql/pglite";
 import {
   JUSHUITAN_CLEAR_RESERVED_REMINDER,
   calculateJushuitanVirtualStock,
-  selectStandardJushuitanSources,
+  normalizeStandardStyleCode,
+  normalizeVipStyleCode,
+  selectVipJushuitanSources,
   unwrapJushuitanVirtualStockPreviewResponse,
 } from "../../packages/contracts/src/jushuitan-virtual-stock.js";
 import {
@@ -53,9 +55,12 @@ const ctx = (): Context => ({
   key: crypto.randomUUID(),
 });
 
-it("严格遵循合并在仓可用库存与标准款号隔离口径计算各类熔断增补分支", () => {
-  // 分支 1：熔断值=2，初始=1 & 标准实际=0 => 2 - 0 = 2
-  // 合并总库存：标准(0) + 别名(1) = 1，标准实际=0 -> 初始=1 -> 增补为 2
+it("严格遵循合并在仓可用库存与唯品款号隔离口径计算各类熔断增补分支", () => {
+  expect(normalizeVipStyleCode("XFW19-31391L")).toBe("XFW19X31391L");
+  expect(normalizeStandardStyleCode("XFW19X31391L")).toBe("XFW19-31391L");
+
+  // 分支 1：熔断值=2，初始=1 & 唯品实际=0 => 2 - 0 = 2
+  // 合并总库存：唯品(0) + 标准/别名(1) = 1，唯品实际=0 -> 初始=1 -> 增补为 2
   const boostFromZero = calculateJushuitanVirtualStock({
     skuCode: "XFA21X31318L0101",
     styleNo: "XFA21X31318L",
@@ -136,7 +141,7 @@ it("严格遵循合并在仓可用库存与标准款号隔离口径计算各类�
     changed: true,
   });
 
-  // 分支 3：初始 < 0，且标准款号（实际+进货+销退-订单占有）< 熔断值 2 => 置为 0
+  // 分支 3：初始 < 0，且唯品款号（实际+进货+销退-订单占有）< 熔断值 2 => 置为 0
   const resetToZero = calculateJushuitanVirtualStock({
     skuCode: "XFA21X31318L0103",
     styleNo: "XFA21X31318L",
@@ -182,7 +187,7 @@ it("严格遵循合并在仓可用库存与标准款号隔离口径计算各类�
     changed: true,
   });
 
-  // 分支 4：初始 < 0，且标准款号（实际+进货+销退-订单占有）>= 熔断值 2 => 保留初始原值 + 强提醒
+  // 分支 4：初始 < 0，且唯品款号（实际+进货+销退-订单占有）>= 熔断值 2 => 保留初始原值 + 强提醒
   const clearReserved = calculateJushuitanVirtualStock({
     skuCode: "XFA21X31318L0104",
     styleNo: "XFA21X31318L",
@@ -287,7 +292,7 @@ it("严格遵循合并在仓可用库存与标准款号隔离口径计算各类�
   });
 
   // 分支 7：旧快照无 styleCode 兜底按主商品编码匹配
-  const legacy = selectStandardJushuitanSources(
+  const legacy = selectVipJushuitanSources(
     { skuCode: "XFA21X31318L0101", barcode: "BAR1", styleNo: "XFA21X31318L" },
     [
       {
@@ -313,8 +318,8 @@ it("严格遵循合并在仓可用库存与标准款号隔离口径计算各类�
     ],
   );
   expect(legacy.usedLegacyFallback).toBe(true);
-  expect(legacy.standardSources).toHaveLength(1);
-  expect(legacy.standardSources[0].sourceSku).toBe("XFA21X31318L0101");
+  expect(legacy.vipSources).toHaveLength(1);
+  expect(legacy.vipSources[0].sourceSku).toBe("XFA21X31318L0101");
 });
 
 describeOrPglite();
@@ -523,10 +528,10 @@ function describeOrPglite() {
       "颜色",
       "尺码",
       "在仓可用库存（合并）",
-      "标准款号实际库存数",
-      "标准款号进货仓库存",
-      "标准款号销退仓库存",
-      "标准款号订单占有数",
+      "唯品款号实际库存数",
+      "唯品款号进货仓库存",
+      "唯品款号销退仓库存",
+      "唯品款号订单占有数",
       "聚水潭当前虚拟库存数",
     ]);
     expect(main.getRow(5).getCell(1).value).toBe("XFA21X31318L0104");

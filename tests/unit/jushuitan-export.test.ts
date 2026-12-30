@@ -289,14 +289,14 @@ it("reads bounded ZIP64 exports and rejects excessive expanded size", () => {
   ).toThrow("超过100MB");
 });
 it("queries both style formats while preserving leading X and deduplicating styles", () => {
-  expect(
-    jstStyleQueryGroups([
-      { ...target, style_no: "XFA16X31196L" },
-      { ...target, style_no: "XFA16-31196L" },
-      { ...target, style_no: "H49XJMX16579" },
-      { ...target, style_no: "PLAIN" },
-    ])?.map((group) => group.codes),
-  ).toEqual([
+  const groups = jstStyleQueryGroups([
+    { ...target, style_no: "XFA16X31196L" },
+    { ...target, style_no: "XFA16-31196L" },
+    { ...target, style_no: "H49XJMX16579" },
+    { ...target, style_no: "PLAIN" },
+  ]);
+  expect(groups?.map((group) => group.label)).toEqual(["唯品款号", "标准款号"]);
+  expect(groups?.map((group) => group.codes)).toEqual([
     ["XFA16X31196L", "H49XJMX16579", "PLAIN"],
     ["XFA16-31196L", "H49-JM-16579"],
   ]);

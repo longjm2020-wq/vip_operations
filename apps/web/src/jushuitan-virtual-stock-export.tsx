@@ -122,7 +122,7 @@ function displayQty(value: number | null | undefined, emptyText = "—") {
 
 /**
  * 【聚水潭虚拟库存导出】抽屉工作台：
- * 按「合并在仓可用库存 - 标准款号实际库存」计算初始虚拟库存，并依据唯品会熔断值执行防熔断增补与负库存提醒，
+ * 按「合并在仓可用库存 - 唯品款号实际库存」计算初始虚拟库存，并依据唯品会熔断值执行防熔断增补与负库存提醒，
  * 支持核验预览与双工作表 Excel 导出（明确提醒导入聚水潭前删除核验列）。
  */
 export function JushuitanVirtualStockExport(props: Props) {
@@ -344,7 +344,7 @@ export function JushuitanVirtualStockExport(props: Props) {
       },
       {
         title: (
-          <Tooltip title="聚水潭合并标准款号与连字符/别名来源后的：实际库存 + 销退仓 + 进货仓 - 订单占有">
+          <Tooltip title="聚水潭合并唯品款号（如 XFW19X31391L）与标准款号（如 XFW19-31391L）／别名来源后的：实际库存 + 销退仓 + 进货仓 - 订单占有">
             <span>在仓可用（合并）</span>
           </Tooltip>
         ),
@@ -355,8 +355,8 @@ export function JushuitanVirtualStockExport(props: Props) {
       },
       {
         title: (
-          <Tooltip title="仅取聚水潭标准款号来源的实际库存数">
-            <span>标准实际库存</span>
+          <Tooltip title="仅取聚水潭唯品款号（如 XFW19X31391L）来源的实际库存数">
+            <span>唯品实际库存</span>
           </Tooltip>
         ),
         dataIndex: "standardPhysicalQty",
@@ -366,8 +366,8 @@ export function JushuitanVirtualStockExport(props: Props) {
       },
       {
         title: (
-          <Tooltip title="仅取聚水潭标准款号来源的 进货仓 / 销退仓 / 订单占有">
-            <span>标准 进/退/占</span>
+          <Tooltip title="仅取聚水潭唯品款号（如 XFW19X31391L）来源的 进货仓 / 销退仓 / 订单占有">
+            <span>唯品 进/退/占</span>
           </Tooltip>
         ),
         width: 125,
@@ -398,7 +398,7 @@ export function JushuitanVirtualStockExport(props: Props) {
       },
       {
         title: (
-          <Tooltip title="在仓可用库存（合并） - 标准款号实际库存数。此列仅用于核验，导入聚水潭前请删除">
+          <Tooltip title="在仓可用库存（合并） - 唯品款号实际库存数。此列仅用于核验，导入聚水潭前请删除">
             <span>初始虚拟库存数</span>
           </Tooltip>
         ),
@@ -486,7 +486,7 @@ export function JushuitanVirtualStockExport(props: Props) {
 
   return (
     <>
-      <Tooltip title="按合并在仓可用库存与标准款号实际库存计算并导出唯品会同步用虚拟库存表">
+      <Tooltip title="按合并在仓可用库存与唯品款号实际库存计算并导出唯品会同步用虚拟库存表">
         <Button
           aria-label="虚拟库存导出"
           icon={<CloudDownloadOutlined />}
@@ -539,7 +539,7 @@ export function JushuitanVirtualStockExport(props: Props) {
               type="info"
               showIcon
               title="当前聚水潭快照同步于本次升级前"
-              description="部分来源记录尚未保存原始款式编码，已自动按主商品编码／条码兜底识别标准款号；下次执行「聚水潭同步 → 立即同步（本机）」后将直接按款式编码精准识别。"
+              description="部分来源记录尚未保存原始款式编码，已自动按主商品编码／条码兜底识别唯品款号；下次执行「聚水潭同步 → 立即同步（本机）」后将直接按款式编码精准识别。"
             />
           )}
           {props.dimension !== "sku" && (

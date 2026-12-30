@@ -11,7 +11,7 @@ import { inventorySearchCodesSchema } from "./inventory-search.js";
 /** 唯品会库存同步默认熔断值（条码库存低于该值将无法上线售卖）。 */
 export const JUSHUITAN_VIRTUAL_STOCK_DEFAULT_THRESHOLD = 2;
 
-/** 负初始虚拟库存且标准款号净可用库存达到或超过熔断值时的强制提醒文案。 */
+/** 负初始虚拟库存且唯品款号净可用库存达到或超过熔断值时的强制提醒文案。 */
 export const JUSHUITAN_CLEAR_RESERVED_REMINDER =
   "请先把当前订单占有数发完清零后再设置增补操作后的虚拟库存数";
 
@@ -42,7 +42,7 @@ export const jushuitanVirtualStockStatusLabels: Record<
   RESET_TO_ZERO: "已增补（置零）",
   CLEAR_RESERVED_FIRST: "需先清零订单占有",
   KEEP_INITIAL: "按初始值（不增补）",
-  MISSING_STANDARD: "缺标准款号记录",
+  MISSING_STANDARD: "缺唯品款号记录",
   DATA_INCOMPLETE: "数据不完整",
   UNMATCHED: "未匹配聚水潭",
 };
@@ -109,6 +109,11 @@ export type JushuitanVirtualStockCalcInput = {
   sources: JushuitanSourceEntry[];
 };
 
+/**
+ * 虚拟库存计算结果。
+ * 说明：为兼容滚动发布期间的前后端协议，`standard*` JSON 键名与 `MISSING_STANDARD` 枚举值保持不变，
+ * 其业务口径均严格对应「唯品款号（如 XFW19X31391L）」来源记录。
+ */
 export type JushuitanVirtualStockCalcResult = {
   exportSkuCode: string;
   standardSourceSkus: string[];
@@ -129,13 +134,13 @@ export type JushuitanVirtualStockCalcResult = {
   changed: boolean;
 };
 
-/** 规范化标准款号（与聚水潭批量查询口径一致：将连字符替换为 X 并转大写）。 */
-export function normalizeStandardStyleCode(styleNo: string) {
+/** 规范化唯品款号（如 XFW19X31391L：将连字符替换为 X 并转大写）。 */
+export function normalizeVipStyleCode(styleNo: string) {
   return styleNo.trim().replaceAll("-", "X").toUpperCase();
 }
 
-/** 规范化连字符款号（保留前缀 X 如 XFA/XFW，仅替换中间分隔符 X 为连字符）。 */
-export function normalizeAlternateStyleCode(styleNo: string) {
+/** 规范化标准款号（如 XFW19-31391L：保留前缀 X 如 XFA/XFW，仅替换中间分隔符 X 为连字符）。 */
+export function normalizeStandardStyleCode(styleNo: string) {
   const trimmed = styleNo.trim();
   if (!trimmed) return "";
   return (trimmed[0] + trimmed.slice(1).replaceAll("X", "-")).toUpperCase();
@@ -153,30 +158,30 @@ function sumNullable(values: (number | null)[]): number | null {
 }
 
 /**
- * 从某网站 SKU 关联的聚水潭来源明细中筛选标准款号来源记录：
- * - 新快照优先精确匹配 `styleCode === 标准款号`；
+ * 从某网站 SKU 关联的聚水潭来源明细中筛选唯品款号（如 XFW19X31391L）来源记录：
+ * - 新快照优先精确匹配 `styleCode === 唯品款号`；
  * - 旧快照（所有来源 `styleCode` 均为空）兜底按主商品编码或款号前缀识别。
  */
-export function selectStandardJushuitanSources(
+export function selectVipJushuitanSources(
   sku: { skuCode: string; barcode?: string | null; styleNo: string },
   sources: JushuitanSourceEntry[],
-): { standardSources: JushuitanSourceEntry[]; usedLegacyFallback: boolean } {
+): { vipSources: JushuitanSourceEntry[]; usedLegacyFallback: boolean } {
   if (!sources.length) {
-    return { standardSources: [], usedLegacyFallback: false };
+    return { vipSources: [], usedLegacyFallback: false };
   }
+  const vipStyle = normalizeVipStyleCode(sku.styleNo);
   const standardStyle = normalizeStandardStyleCode(sku.styleNo);
-  const alternateStyle = normalizeAlternateStyleCode(sku.styleNo);
   const hasStyleCode = sources.some((src) => Boolean(src.styleCode?.trim()));
   if (hasStyleCode) {
-    const matched = standardStyle
+    const matched = vipStyle
       ? sources.filter(
-          (src) => (src.styleCode ?? "").trim().toUpperCase() === standardStyle,
+          (src) => (src.styleCode ?? "").trim().toUpperCase() === vipStyle,
         )
       : [];
-    return { standardSources: matched, usedLegacyFallback: false };
+    return { vipSources: matched, usedLegacyFallback: false };
   }
 
-  // 迁移前旧快照未写入 style_code，优先按主商品编码/条码匹配，再兜底按标准款号前缀识别
+  // 迁移前旧快照未写入 style_code，优先按主商品编码/条码匹配，再兜底按唯品款号前缀识别
   const primaryCodes = new Set(
     [sku.skuCode, sku.barcode]
       .filter((code): code is string => Boolean(code?.trim()))
@@ -186,32 +191,32 @@ export function selectStandardJushuitanSources(
     primaryCodes.has(src.sourceSku.trim().toUpperCase()),
   );
   if (exactMatches.length) {
-    return { standardSources: exactMatches, usedLegacyFallback: true };
+    return { vipSources: exactMatches, usedLegacyFallback: true };
   }
-  const prefixMatches = standardStyle
+  const prefixMatches = vipStyle
     ? sources.filter((src) => {
         const upper = src.sourceSku.trim().toUpperCase();
         return (
-          upper.startsWith(standardStyle) &&
-          (alternateStyle === standardStyle || !upper.startsWith(alternateStyle))
+          upper.startsWith(vipStyle) &&
+          (standardStyle === vipStyle || !upper.startsWith(standardStyle))
         );
       })
     : [];
-  return { standardSources: prefixMatches, usedLegacyFallback: true };
+  return { vipSources: prefixMatches, usedLegacyFallback: true };
 }
 
 /**
  * 计算单条 SKU 的【聚水潭虚拟库存导出】结果：
- * - 初始虚拟库存数 = 合并后在仓可用库存 - 标准款号实际库存数；
- * - 增补判断条件严格只取标准款号来源的实际/进货/销退/订单占有数据；
- * - 负初始虚拟库存且标准款号净可用库存 >= 熔断值时，保留初始虚拟库存数原值并强制提醒先清零订单占有数。
+ * - 初始虚拟库存数 = 合并后在仓可用库存 - 唯品款号实际库存数；
+ * - 增补判断条件严格只取唯品款号（如 XFW19X31391L）来源的实际/进货/销退/订单占有数据；
+ * - 负初始虚拟库存且唯品款号净可用库存 >= 熔断值时，保留初始虚拟库存数原值并强制提醒先清零订单占有数。
  */
 export function calculateJushuitanVirtualStock(
   input: JushuitanVirtualStockCalcInput,
 ): JushuitanVirtualStockCalcResult {
   const { skuCode, barcode, styleNo, threshold, merged, sources } = input;
-  const { standardSources, usedLegacyFallback } =
-    selectStandardJushuitanSources({ skuCode, barcode, styleNo }, sources);
+  const { vipSources: standardSources, usedLegacyFallback } =
+    selectVipJushuitanSources({ skuCode, barcode, styleNo }, sources);
 
   const primarySkuUpper = skuCode.trim().toUpperCase();
   const preferredSource =
@@ -295,8 +300,8 @@ export function calculateJushuitanVirtualStock(
       adjustedVirtualQty: null,
       exportVirtualQty: null,
       status: "MISSING_STANDARD",
-      reminder: "聚水潭未查到标准款号来源记录，请核对款号映射后重算",
-      detailNote: `仅找到 ${sources.length} 条非标准款号来源记录`,
+      reminder: "聚水潭未查到唯品款号来源记录，请核对款号映射后重算",
+      detailNote: `仅找到 ${sources.length} 条非唯品款号来源记录`,
       changed: false,
     };
   }
@@ -308,7 +313,7 @@ export function calculateJushuitanVirtualStock(
       adjustedVirtualQty: null,
       exportVirtualQty: null,
       status: "DATA_INCOMPLETE",
-      reminder: "合并库存或标准款号实际库存存在未知值，无法计算",
+      reminder: "合并库存或唯品款号实际库存存在未知值，无法计算",
       detailNote: "请先确认聚水潭原始导出表对应数量字段是否为空",
       changed: false,
     };
@@ -334,12 +339,12 @@ export function calculateJushuitanVirtualStock(
       exportVirtualQty: adjustedVirtualQty,
       status: "BOOST_TO_THRESHOLD",
       reminder: `已按熔断值 ${threshold} 增补：${threshold} - ${standardPhysicalQty} = ${adjustedVirtualQty}`,
-      detailNote: `合并总可用 ${mergedAvailableQty}，标准实际库存 ${standardPhysicalQty}，防熔断增补`,
+      detailNote: `合并总可用 ${mergedAvailableQty}，唯品实际库存 ${standardPhysicalQty}，防熔断增补`,
       changed: isChanged(adjustedVirtualQty),
     };
   }
 
-  // 条件 2：负初始虚拟库存处理（判断标准款号 实际+进货+销退-订单占有 与熔断值关系）
+  // 条件 2：负初始虚拟库存处理（判断唯品款号 实际+进货+销退-订单占有 与熔断值关系）
   if (initialVirtualQty < 0) {
     if (standardNetAvailableQty === null) {
       return {
@@ -348,8 +353,8 @@ export function calculateJushuitanVirtualStock(
         adjustedVirtualQty: null,
         exportVirtualQty: initialVirtualQty,
         status: "DATA_INCOMPLETE",
-        reminder: "标准款号进货/销退/订单占有存在未知值，保留初始虚拟库存数",
-        detailNote: `初始虚拟库存 ${initialVirtualQty} < 0，但标准款号字段不完整`,
+        reminder: "唯品款号进货/销退/订单占有存在未知值，保留初始虚拟库存数",
+        detailNote: `初始虚拟库存 ${initialVirtualQty} < 0，但唯品款号字段不完整`,
         changed: isChanged(initialVirtualQty),
       };
     }
@@ -360,8 +365,8 @@ export function calculateJushuitanVirtualStock(
         adjustedVirtualQty: 0,
         exportVirtualQty: 0,
         status: "RESET_TO_ZERO",
-        reminder: `标准款号净可用 ${standardNetAvailableQty} < 熔断值 ${threshold}，已置为 0`,
-        detailNote: `初始虚拟库存 ${initialVirtualQty} < 0，标准款号净可用 ${standardNetAvailableQty}`,
+        reminder: `唯品款号净可用 ${standardNetAvailableQty} < 熔断值 ${threshold}，已置为 0`,
+        detailNote: `初始虚拟库存 ${initialVirtualQty} < 0，唯品款号净可用 ${standardNetAvailableQty}`,
         changed: isChanged(0),
       };
     }
@@ -372,7 +377,7 @@ export function calculateJushuitanVirtualStock(
       exportVirtualQty: initialVirtualQty,
       status: "CLEAR_RESERVED_FIRST",
       reminder: JUSHUITAN_CLEAR_RESERVED_REMINDER,
-      detailNote: `标准款号净可用 ${standardNetAvailableQty} ≥ 熔断值 ${threshold}（当前订单占有 ${standardReservedQty}），已保留初始值 ${initialVirtualQty}`,
+      detailNote: `唯品款号净可用 ${standardNetAvailableQty} ≥ 熔断值 ${threshold}（当前订单占有 ${standardReservedQty}），已保留初始值 ${initialVirtualQty}`,
       changed: isChanged(initialVirtualQty),
     };
   }
@@ -385,7 +390,7 @@ export function calculateJushuitanVirtualStock(
     exportVirtualQty: initialVirtualQty,
     status: "KEEP_INITIAL",
     reminder: "",
-    detailNote: `合并总可用 ${mergedAvailableQty} - 标准实际库存 ${standardPhysicalQty} = ${initialVirtualQty}`,
+    detailNote: `合并总可用 ${mergedAvailableQty} - 唯品实际库存 ${standardPhysicalQty} = ${initialVirtualQty}`,
     changed: isChanged(initialVirtualQty),
   };
 }

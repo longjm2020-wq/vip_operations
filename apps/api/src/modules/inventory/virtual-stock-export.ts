@@ -517,25 +517,25 @@ export async function exportJushuitanVirtualStockWorkbook(
       style: { numFmt: "#,##0" },
     },
     {
-      header: "标准款号实际库存数",
+      header: "唯品款号实际库存数",
       key: "standardPhysicalQty",
       width: 18,
       style: { numFmt: "#,##0" },
     },
     {
-      header: "标准款号进货仓库存",
+      header: "唯品款号进货仓库存",
       key: "standardIncomingQty",
       width: 18,
       style: { numFmt: "#,##0" },
     },
     {
-      header: "标准款号销退仓库存",
+      header: "唯品款号销退仓库存",
       key: "standardReturnQty",
       width: 18,
       style: { numFmt: "#,##0" },
     },
     {
-      header: "标准款号订单占有数",
+      header: "唯品款号订单占有数",
       key: "standardReservedQty",
       width: 18,
       style: { numFmt: "#,##0" },
@@ -633,22 +633,22 @@ export async function exportJushuitanVirtualStockWorkbook(
       value: `${summary.warning}（这些行在主表「虚拟库存数」中保留初始值，请先将订单占有数发完清零后再手动设置虚拟库存）`,
     },
     { label: "与当前虚拟库存有变化条码数", value: summary.changed },
-    { label: "无法计算／缺标准款号条码数", value: summary.unavailable },
+    { label: "无法计算／缺唯品款号条码数", value: summary.unavailable },
     {
       label: "初始虚拟库存数公式",
       value:
-        "初始虚拟库存数 = 在仓可用库存（合并标准款号与连字符/别名来源：实际+销退+进货-订单占有） - 标准款号实际库存数",
+        "初始虚拟库存数 = 在仓可用库存（合并唯品款号与标准款号/别名来源：实际+销退+进货-订单占有） - 唯品款号实际库存数",
     },
     {
-      label: "增补操作规则（严格取标准款号来源）",
-      value: `1）低库存防熔断：若 0 < 初始虚拟库存数 + 标准款号实际库存数 < 熔断值 ${query.threshold}（如熔断值 2 时初始=1&实际=0 → 2；初始=0&实际=1 → 1），增补为 熔断值 - 标准款号实际库存数；\n2）负初始虚拟库存：若标准款号（实际+进货+销退-订单占有）< 熔断值 ${query.threshold}，增补设为 0；若 ≥ 熔断值 ${query.threshold}，不可直接设为 0，保留初始值并提醒先将订单占有数发完清零；\n3）其他条件不做增补，直接按初始虚拟库存数。`,
+      label: "增补操作规则（严格取唯品款号来源）",
+      value: `1）低库存防熔断：若 0 < 初始虚拟库存数 + 唯品款号实际库存数 < 熔断值 ${query.threshold}（如熔断值 2 时初始=1&实际=0 → 2；初始=0&实际=1 → 1），增补为 熔断值 - 唯品款号实际库存数；\n2）负初始虚拟库存：若唯品款号（实际+进货+销退-订单占有）< 熔断值 ${query.threshold}，增补设为 0；若 ≥ 熔断值 ${query.threshold}，不可直接设为 0，保留初始值并提醒先将订单占有数发完清零；\n3）其他条件不做增补，直接按初始虚拟库存数。`,
     },
     ...(summary.usedLegacyFallback
       ? [
           {
-            label: "标准款号识别提示",
+            label: "唯品款号识别提示",
             value:
-              "当前聚水潭快照同步于本次升级前，部分记录未保存原始款式编码，已按主商品编码/条码兜底识别标准款号；下次执行「立即同步（本机）」后将直接按款式编码精准识别。",
+              "当前聚水潭快照同步于本次升级前，部分记录未保存原始款式编码，已按主商品编码/条码兜底识别唯品款号；下次执行「立即同步（本机）」后将直接按款式编码精准识别。",
           },
         ]
       : []),

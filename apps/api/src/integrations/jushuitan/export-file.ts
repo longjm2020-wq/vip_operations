@@ -46,20 +46,21 @@ export type JstMatchedExport = {
 export function jstStyleQueryGroups(targets: JstTarget[]) {
   if (!targets.length || targets.some((target) => !target.style_no))
     return null;
-  const standard = new Set<string>(),
-    alternate = new Set<string>();
+  const vip = new Set<string>(),
+    standard = new Set<string>();
   for (const target of targets) {
     const style = target.style_no!.trim();
     if (!style || style.length > 128 || /[,，\s\u0000-\u001f]/.test(style))
       throw new JstExportError("网站款号无法用于聚水潭批量精确查询，请先核对");
-    standard.add(style.replaceAll("-", "X"));
-    // Preserve the prefix X in XFA/XFW; replace separators inside the code.
-    alternate.add(style[0] + style.slice(1).replaceAll("X", "-"));
+    // 唯品款号（如 XFW19X31391L）：连字符统一替换为 X
+    vip.add(style.replaceAll("-", "X"));
+    // 标准款号（如 XFW19-31391L）：保留前缀 X（如 XFA/XFW），仅将中间分隔符 X 替换为连字符
+    standard.add(style[0] + style.slice(1).replaceAll("X", "-"));
   }
-  for (const style of standard) alternate.delete(style);
+  for (const style of vip) standard.delete(style);
   return [
+    { label: "唯品款号", codes: [...vip] },
     { label: "标准款号", codes: [...standard] },
-    { label: "连字符款号", codes: [...alternate] },
   ].filter((group) => group.codes.length);
 }
 export function assertJstStyleScope(
