@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Alert, App, Button, Input, Modal, Space, Typography } from "antd";
 import { CloseCircleOutlined, UnorderedListOutlined } from "@ant-design/icons";
 import { PageSearch, PageSearchInput } from "./page-search";
@@ -7,7 +7,7 @@ import { INVENTORY_SEARCH_CODES_LIMIT, inventorySearchCodesSchema, splitInventor
 export function InventorySearch({ codes, onSearch }: { codes: string[]; onSearch: (value: string, codes: string[]) => void }) {
   const [value, setValue] = useState(""), [draft, setDraft] = useState(""), [open, setOpen] = useState(false);
   const { message } = App.useApp();
-  const parsed = splitInventorySearchCodes(draft);
+  const parsed = useMemo(() => splitInventorySearchCodes(draft), [draft]);
   const apply = () => {
     const result = inventorySearchCodesSchema.safeParse(parsed);
     if (!result.success) { void message.error(`一次最多查询${INVENTORY_SEARCH_CODES_LIMIT}个编码，每个编码最多100个字符`); return; }
