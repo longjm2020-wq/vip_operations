@@ -46,11 +46,13 @@ export async function officeClipboardWorkbook(payload: OfficeClipboardPayload, h
     cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFF3F4F6" } };
     cell.alignment = { vertical: "middle", wrapText: true };
   });
+  const skippedKeys = new Set((payload.skipped ?? []).map(item => `${item.rowId}::${item.columnKey}`));
   for (let rowIndex = 0; rowIndex < payload.cells.length; rowIndex++) {
     const cells = payload.cells[rowIndex];
     const row = sheet.addRow(cells.map(cell => cell.image ? "" : cell.text));
-    row.height = Math.min(240, Math.max(cells.some(cell => cell.image) ? WORKBOOK_IMAGE_ROW_HEIGHT : 24,
-      ...cells.map(cell => Math.min(10, cell.text.split(/\r\n?|\n/).length) * 15)));
+    const hasEmbeddedImage = cells.some(cell => Boolean(cell.image && payload.images.get(`${cell.image.rowId}::${cell.image.columnKey}`)?.jpeg));
+    row.height = Math.min(240, Math.max(hasEmbeddedImage ? WORKBOOK_IMAGE_ROW_HEIGHT : 24,
+      ...cells.map(cell => Math.min(10, (cell.image ? "" : cell.text).split(/\r\n?|\n/).length) * 15)));
     row.eachCell({ includeEmpty: true }, cell => {
       cell.numFmt = "@";
       cell.alignment = { vertical: "middle", wrapText: true };
@@ -58,8 +60,12 @@ export async function officeClipboardWorkbook(payload: OfficeClipboardPayload, h
     for (let columnIndex = 0; columnIndex < cells.length; columnIndex++) {
       const cell = cells[columnIndex];
       if (!cell.image) continue;
-      const picture = payload.images.get(`${cell.image.rowId}::${cell.image.columnKey}`);
-      if (!picture?.jpeg) throw Error("图片资料不完整，请重新准备后下载");
+      const key = `${cell.image.rowId}::${cell.image.columnKey}`;
+      const picture = payload.images.get(key);
+      if (!picture?.jpeg) {
+        if (skippedKeys.has(key)) continue;
+        throw Error("图片资料不完整，请重新准备后下载");
+      }
       const bytes = new Uint8Array(await picture.jpeg.arrayBuffer());
       let binary = "";
       for (let offset = 0; offset < bytes.length; offset += 8192)

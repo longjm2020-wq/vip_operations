@@ -101,18 +101,39 @@ test("62 rows and 124 pictures retain all seven columns in the clipboard and emb
   expect(workbook.worksheets[0].getCell(63, 2).value).toBe("00062");
 });
 
-test("the 45th failing picture identifies its style and field and a fresh preparation can succeed", async ({ page }) => {
+test("the 45th failing picture is skipped without blocking the rest and a fresh preparation can succeed", async ({ page }) => {
   const state = await fixture(page, { count: 62, failedImage: 44 });
   await page.locator('th[data-selection-column="images"]').click();
   await page.locator('th[data-selection-column="custom:photos"]').click({ modifiers: ["Control"] });
   await copy(page);
-  await expect(page.getByText("00023 · 图片（第 45/124 张图片）准备失败：原图超过 32 MB，请压缩或重新上传后复制")).toBeVisible();
-  await expect(page.getByRole("button", { name: "下载带图表格" })).toBeDisabled();
-  expect(await copies(page)).toHaveLength(0);
+  await expect.poll(async () => (await copies(page)).length).toBe(1);
+  expect((await copies(page))[0]["text/html"].match(/<img /g)).toHaveLength(123);
+  expect((await copies(page))[0]["text/html"]).not.toContain("/test-images/");
+  await expect(page.getByText("已跳过 1 张无法读取的图片（对应单元格已留空，其余 123 张可正常复制或下载）")).toBeVisible();
+  await expect(page.getByText("00023 · 图片（第 45/124 张图片）：原图超过 32 MB，请压缩或重新上传后复制")).toBeVisible();
+  await expect(page.getByRole("button", { name: "下载带图表格" })).toBeEnabled();
+  const downloaded = page.waitForEvent("download");
+  await page.getByRole("button", { name: "下载带图表格" }).click();
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.readFile((await (await downloaded).path())!);
+  expect(workbook.worksheets[0].rowCount).toBe(63);
+  expect(workbook.worksheets[0].getImages()).toHaveLength(123);
+  expect(workbook.worksheets[0].getCell(24, 1).value).toBe("");
   state.recoverPictures();
   await page.getByRole("button", { name: "重新准备" }).click();
-  await expect.poll(async () => (await copies(page)).length).toBe(1);
-  expect((await copies(page))[0]["text/html"].match(/<img /g)).toHaveLength(124);
+  await expect.poll(async () => (await copies(page)).length).toBe(2);
+  expect((await copies(page))[1]["text/html"].match(/<img /g)).toHaveLength(124);
+  await expect(page.getByText(/已跳过 .* 张无法读取的图片/)).toHaveCount(0);
+});
+
+test("a single unreadable picture still reports failure without copying or enabling download", async ({ page }) => {
+  await fixture(page, { count: 2, failedImage: 0 });
+  await cell(page, 1, "images").click({ position: { x: 2, y: 2 } });
+  await copy(page);
+  await expect(page.getByText("本次图文未复制")).toBeVisible();
+  await expect(page.getByText("0001 · 图片（第 1/1 张图片）准备失败")).toBeVisible();
+  await expect(page.getByRole("button", { name: "下载带图表格" })).toBeDisabled();
+  expect(await copies(page)).toHaveLength(0);
 });
 
 for (const selection of ["headers", "filled-axis shortcut"] as const) {

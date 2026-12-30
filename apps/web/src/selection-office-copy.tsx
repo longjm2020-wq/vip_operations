@@ -88,7 +88,7 @@ export function SelectionOfficeCopy({ request, onClose, onCopied, prepare }: Pro
   return <Modal title="复制图文到 Excel / WPS" open={!!request} onCancel={onClose} width={620}
     footer={<Space wrap>
       <Button aria-label="关闭复制窗口" onClick={onClose}>{phase === "copied" ? "完成" : "关闭"}</Button>
-      {phase === "error" && <Button onClick={() => setRetry(value => value + 1)}>重新准备</Button>}
+      {(phase === "error" || (payload?.skipped.length ?? 0) > 0) && <Button onClick={() => setRetry(value => value + 1)}>重新准备</Button>}
       <Button icon={<DownloadOutlined />} disabled={!payload} loading={downloading} onClick={() => void download()}>下载带图表格</Button>
       <Button type="primary" aria-label={phase === "copied" ? "再次复制" : "复制图文"} icon={<CopyOutlined />} disabled={!payload} loading={phase === "copying"} onClick={() => void copy()}>{phase === "copied" ? "再次复制" : "复制图文"}</Button>
     </Space>}>
@@ -97,6 +97,24 @@ export function SelectionOfficeCopy({ request, onClose, onCopied, prepare }: Pro
       <Progress percent={total ? Math.floor(completed / total * 100) : 0} format={() => `${completed} / ${total}`} /></>
       : phase === "copied" ? <Alert type="success" showIcon title="图文已复制，可切换到 Excel / WPS 粘贴" description="请使用普通粘贴或保留源格式。若目标表格仍只显示地址，请下载带图表格，图片已嵌入文件。" />
       : phase !== "error" && <Alert type="info" showIcon title={phase === "copying" ? "正在写入剪贴板…" : "图片已准备，请点击「复制图文」"} description="也可在此窗口按 Ctrl+C；看到复制完成后，再切换到 Excel / WPS 粘贴。" />}
+    {phase !== "error" && payload && payload.skipped.length > 0 && (
+      <Alert
+        style={{ marginTop: 12 }}
+        type="warning"
+        showIcon
+        title={`已跳过 ${payload.skipped.length} 张无法读取的图片（对应单元格已留空，其余 ${payload.images.size} 张可正常复制或下载）`}
+        description={(
+          <div style={{ maxHeight: 140, overflowY: "auto" }}>
+            {payload.skipped.slice(0, 20).map(item => (
+              <div key={`${item.rowId}::${item.columnKey}`}>{item.label}（第 {item.index}/{item.total} 张图片）：{item.reason}</div>
+            ))}
+            {payload.skipped.length > 20 && (
+              <div>其余 {payload.skipped.length - 20} 张已省略，可在原表补传图片后点击「重新准备」。</div>
+            )}
+          </div>
+        )}
+      />
+    )}
     {!!error && <Alert style={{ marginTop: 12 }} type={phase === "error" ? "error" : "warning"} showIcon title={phase === "error" ? "本次图文未复制" : "复制提示"} description={error} />}
     <p style={{ marginBottom: 0, marginTop: 12 }}>「下载带图表格」首行包含所选列的字段名，下方保留可编辑文字及对应图片，打开文件后无需联网加载图片。关闭窗口不修改原表资料。</p>
   </Modal>;
