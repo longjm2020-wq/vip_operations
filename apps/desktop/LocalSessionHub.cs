@@ -1524,7 +1524,7 @@ sealed class LocalSessionHub : IDisposable {
             // 幂等安装无侵入在途 XHR/fetch 请求计数监听器（仅统计在途与状态码，绝不读取请求头/Cookie/内容）
             await win.EvalInFrameAsync(invFrame, BuildJstInstallNetMonitorScript());
 
-            // 对齐聚水潭官方「精」精确查找上限（最多 5000 个），默认按 4500 款 / 60000 字符直出两批（唯品款号 + 标准款号）
+            // 对齐聚水潭官方「精」精确查找上限（最多 5000 个），默认按 4500 款 / 60000 字符直出两批（标准款号 + 连字符款号）
             int activeMaxCount = 4500;
             int activeMaxChars = 60000;
             try {
@@ -1554,7 +1554,7 @@ sealed class LocalSessionHub : IDisposable {
             for (int gIdx = 0; gIdx < groups.Count; gIdx++) {
                 var grp = groups[gIdx];
                 string gLabel = groups.Count == 2
-                    ? (gIdx == 0 ? "唯品款号" : "标准款号")
+                    ? (gIdx == 0 ? "标准款号" : "连字符款号")
                     : ("第" + (gIdx + 1) + "组");
                 totalRequestedStyles += grp.Count;
                 var initialBatches = SplitCodesIntoBatches(grp, activeMaxCount, activeMaxChars, 0, gLabel);
