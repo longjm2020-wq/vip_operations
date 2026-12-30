@@ -142,6 +142,7 @@ it("严格遵循合并在仓可用库存与唯品款号隔离口径计算各类�
   });
 
   // 分支 3：初始 < 0，且唯品款号（实际+进货+销退-订单占有）< 熔断值 2 => 置为 0
+  // 唯品净可用 = 1 + 0 + 0 - 1 = 0；标准净可用 = 0 + 0 + 0 - 1 = -1（封底为 0，不倒扣唯品）
   const resetToZero = calculateJushuitanVirtualStock({
     skuCode: "XFA21X31318L0103",
     styleNo: "XFA21X31318L",
@@ -151,7 +152,7 @@ it("严格遵循合并在仓可用库存与唯品款号隔离口径计算各类�
       physicalQty: 1,
       incomingQty: 0,
       returnQty: 0,
-      reservedQty: 2, // 合并在仓可用 = 1 - 2 = -1
+      reservedQty: 2,
       virtualQty: 5,
     },
     sources: [
@@ -159,10 +160,10 @@ it("严格遵循合并在仓可用库存与唯品款号隔离口径计算各类�
         sourceSku: "XFA21X31318L0103",
         targetCode: "XFA21X31318L0103",
         styleCode: "XFA21X31318L",
-        physicalQty: 1, // 初始 = -1 - 1 = -2 < 0
-        incomingQty: 1,
+        physicalQty: 1,
+        incomingQty: 0,
         returnQty: 0,
-        reservedQty: 1, // 标准净可用 = 1 + 1 + 0 - 1 = 1 < 2
+        reservedQty: 1, // 唯品净可用 = 1 - 1 = 0 < 2
         virtualQty: 5,
       },
       {
@@ -170,17 +171,17 @@ it("严格遵循合并在仓可用库存与唯品款号隔离口径计算各类�
         targetCode: "XFA21X31318L0103",
         styleCode: "XFA21-31318L",
         physicalQty: 0,
-        incomingQty: 5, // 别名进货不计入标准净可用判定
+        incomingQty: 0,
         returnQty: 0,
-        reservedQty: 1,
+        reservedQty: 1, // 标准净可用 = -1，封底为 0 不倒扣唯品
         virtualQty: 0,
       },
     ],
   });
   expect(resetToZero).toMatchObject({
-    mergedAvailableQty: -1,
-    standardNetAvailableQty: 1,
-    initialVirtualQty: -2,
+    mergedAvailableQty: 0,
+    standardNetAvailableQty: 0,
+    initialVirtualQty: -1,
     adjustedVirtualQty: 0,
     exportVirtualQty: 0,
     status: "RESET_TO_ZERO",
@@ -248,6 +249,16 @@ it("严格遵循合并在仓可用库存与唯品款号隔离口径计算各类�
         reservedQty: 0,
         virtualQty: 2,
       },
+      {
+        sourceSku: "XFA21-31318L0105",
+        targetCode: "XFA21X31318L0105",
+        styleCode: "XFA21-31318L",
+        physicalQty: 2,
+        incomingQty: 0,
+        returnQty: 0,
+        reservedQty: 0,
+        virtualQty: 0,
+      },
     ],
   });
   expect(keepInitial).toMatchObject({
@@ -276,6 +287,16 @@ it("严格遵循合并在仓可用库存与唯品款号隔离口径计算各类�
         sourceSku: "XFA21X31318L0106",
         targetCode: "XFA21X31318L0106",
         styleCode: "XFA21X31318L",
+        physicalQty: 1,
+        incomingQty: 0,
+        returnQty: 0,
+        reservedQty: 0,
+        virtualQty: 0,
+      },
+      {
+        sourceSku: "XFA21-31318L0106",
+        targetCode: "XFA21X31318L0106",
+        styleCode: "XFA21-31318L",
         physicalQty: 1,
         incomingQty: 0,
         returnQty: 0,
@@ -320,6 +341,222 @@ it("严格遵循合并在仓可用库存与唯品款号隔离口径计算各类�
   expect(legacy.usedLegacyFallback).toBe(true);
   expect(legacy.vipSources).toHaveLength(1);
   expect(legacy.vipSources[0].sourceSku).toBe("XFA21X31318L0101");
+});
+
+it("标准款号订单占有仅扣减自身库存，净可用最低按 0 计，不倒扣唯品款号库存", () => {
+  // 1. 截图第 3 行燕麦色：唯品实际=2、进/退/占=0/0/0，标准款号占有=1 => 合并可用=2，初始=0，不误报清零订单占有
+  const oatRow = calculateJushuitanVirtualStock({
+    skuCode: "XFW19X31391L055010",
+    styleNo: "XFW19X31391L",
+    threshold: 2,
+    merged: {
+      matched: true,
+      physicalQty: 2,
+      incomingQty: 0,
+      returnQty: 0,
+      reservedQty: 1,
+      virtualQty: 0,
+    },
+    sources: [
+      {
+        sourceSku: "XFW19X31391L055010",
+        targetCode: "XFW19X31391L055010",
+        styleCode: "XFW19X31391L",
+        physicalQty: 2,
+        incomingQty: 0,
+        returnQty: 0,
+        reservedQty: 0,
+        virtualQty: 0,
+      },
+      {
+        sourceSku: "XFW19-31391L055010",
+        targetCode: "XFW19X31391L055010",
+        styleCode: "XFW19-31391L",
+        physicalQty: 0,
+        incomingQty: 0,
+        returnQty: 0,
+        reservedQty: 1,
+        virtualQty: 0,
+      },
+    ],
+  });
+  expect(oatRow).toMatchObject({
+    mergedAvailableQty: 2,
+    initialVirtualQty: 0,
+    adjustedVirtualQty: null,
+    exportVirtualQty: 0,
+    status: "KEEP_INITIAL",
+  });
+
+  // 2. 截图第 1 行白色：唯品=0/0/0/0，标准占有=1 => 合并可用=0，初始=0，按初始值 0
+  const whiteRow = calculateJushuitanVirtualStock({
+    skuCode: "XFW19X31391L002010",
+    styleNo: "XFW19X31391L",
+    threshold: 2,
+    merged: {
+      matched: true,
+      physicalQty: 0,
+      incomingQty: 0,
+      returnQty: 0,
+      reservedQty: 1,
+      virtualQty: 0,
+    },
+    sources: [
+      {
+        sourceSku: "XFW19X31391L002010",
+        targetCode: "XFW19X31391L002010",
+        styleCode: "XFW19X31391L",
+        physicalQty: 0,
+        incomingQty: 0,
+        returnQty: 0,
+        reservedQty: 0,
+        virtualQty: 0,
+      },
+      {
+        sourceSku: "XFW19-31391L002010",
+        targetCode: "XFW19X31391L002010",
+        styleCode: "XFW19-31391L",
+        physicalQty: 0,
+        incomingQty: 0,
+        returnQty: 0,
+        reservedQty: 1,
+        virtualQty: 0,
+      },
+    ],
+  });
+  expect(whiteRow).toMatchObject({
+    mergedAvailableQty: 0,
+    initialVirtualQty: 0,
+    exportVirtualQty: 0,
+    status: "KEEP_INITIAL",
+  });
+
+  // 3. 标准款号有正余量：唯品净可用=1，标准 2-1=+1 => 合并可用=2，初始=1
+  const positiveStandard = calculateJushuitanVirtualStock({
+    skuCode: "XFW19X31391L029010",
+    styleNo: "XFW19X31391L",
+    threshold: 2,
+    merged: {
+      matched: true,
+      physicalQty: 3,
+      incomingQty: 0,
+      returnQty: 0,
+      reservedQty: 1,
+      virtualQty: 0,
+    },
+    sources: [
+      {
+        sourceSku: "XFW19X31391L029010",
+        targetCode: "XFW19X31391L029010",
+        styleCode: "XFW19X31391L",
+        physicalQty: 1,
+        incomingQty: 0,
+        returnQty: 0,
+        reservedQty: 0,
+        virtualQty: 0,
+      },
+      {
+        sourceSku: "XFW19-31391L029010",
+        targetCode: "XFW19X31391L029010",
+        styleCode: "XFW19-31391L",
+        physicalQty: 2,
+        incomingQty: 0,
+        returnQty: 0,
+        reservedQty: 1,
+        virtualQty: 0,
+      },
+    ],
+  });
+  expect(positiveStandard).toMatchObject({
+    mergedAvailableQty: 2,
+    initialVirtualQty: 1,
+    exportVirtualQty: 1,
+    status: "KEEP_INITIAL",
+  });
+
+  // 4. 唯品自身有订单占有且标准有负占有：唯品 3-1=2，标准 0-2=-2（封底为 0）=> 合并可用=2，初始=-1，仍提示清零占有
+  const vipOwnReserved = calculateJushuitanVirtualStock({
+    skuCode: "XFW19X31391L099010",
+    styleNo: "XFW19X31391L",
+    threshold: 2,
+    merged: {
+      matched: true,
+      physicalQty: 3,
+      incomingQty: 0,
+      returnQty: 0,
+      reservedQty: 3,
+      virtualQty: 0,
+    },
+    sources: [
+      {
+        sourceSku: "XFW19X31391L099010",
+        targetCode: "XFW19X31391L099010",
+        styleCode: "XFW19X31391L",
+        physicalQty: 3,
+        incomingQty: 0,
+        returnQty: 0,
+        reservedQty: 1,
+        virtualQty: 0,
+      },
+      {
+        sourceSku: "XFW19-31391L099010",
+        targetCode: "XFW19X31391L099010",
+        styleCode: "XFW19-31391L",
+        physicalQty: 0,
+        incomingQty: 0,
+        returnQty: 0,
+        reservedQty: 2,
+        virtualQty: 0,
+      },
+    ],
+  });
+  expect(vipOwnReserved).toMatchObject({
+    mergedAvailableQty: 2,
+    initialVirtualQty: -1,
+    exportVirtualQty: -1,
+    status: "CLEAR_RESERVED_FIRST",
+  });
+
+  // 5. 非唯品来源存在未知数量字段时，标记数据不完整
+  const incompleteNonVip = calculateJushuitanVirtualStock({
+    skuCode: "XFW19X31391L088010",
+    styleNo: "XFW19X31391L",
+    threshold: 2,
+    merged: {
+      matched: true,
+      physicalQty: 2,
+      incomingQty: 0,
+      returnQty: 0,
+      reservedQty: null,
+      virtualQty: 0,
+    },
+    sources: [
+      {
+        sourceSku: "XFW19X31391L088010",
+        targetCode: "XFW19X31391L088010",
+        styleCode: "XFW19X31391L",
+        physicalQty: 2,
+        incomingQty: 0,
+        returnQty: 0,
+        reservedQty: 0,
+        virtualQty: 0,
+      },
+      {
+        sourceSku: "XFW19-31391L088010",
+        targetCode: "XFW19X31391L088010",
+        styleCode: "XFW19-31391L",
+        physicalQty: 0,
+        incomingQty: 0,
+        returnQty: 0,
+        reservedQty: null,
+        virtualQty: 0,
+      },
+    ],
+  });
+  expect(incompleteNonVip).toMatchObject({
+    mergedAvailableQty: null,
+    status: "DATA_INCOMPLETE",
+  });
 });
 
 describeOrPglite();

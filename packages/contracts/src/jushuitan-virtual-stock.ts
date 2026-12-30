@@ -207,7 +207,10 @@ export function selectVipJushuitanSources(
 
 /**
  * 计算单条 SKU 的【聚水潭虚拟库存导出】结果：
- * - 初始虚拟库存数 = 合并后在仓可用库存 - 唯品款号实际库存数；
+ * - 在仓可用（合并） = 唯品款号净可用 + max(0, 标准/非唯品来源净可用)；
+ *   标准款号（如 XFW19-31391L）的订单占有仅扣减其自身实际/进货/销退库存，净可用最低按 0 计，
+ *   不倒扣唯品款号（如 XFW19X31391L）的实际/进货/销退库存；
+ * - 初始虚拟库存数 = 在仓可用（合并） - 唯品款号实际库存数；
  * - 增补判断条件严格只取唯品款号（如 XFW19X31391L）来源的实际/进货/销退/订单占有数据；
  * - 负初始虚拟库存且唯品款号净可用库存 >= 熔断值时，保留初始虚拟库存数原值并强制提醒先清零订单占有数。
  */
@@ -217,6 +220,8 @@ export function calculateJushuitanVirtualStock(
   const { skuCode, barcode, styleNo, threshold, merged, sources } = input;
   const { vipSources: standardSources, usedLegacyFallback } =
     selectVipJushuitanSources({ skuCode, barcode, styleNo }, sources);
+  const vipSourceSet = new Set(standardSources);
+  const nonVipSources = sources.filter((src) => !vipSourceSet.has(src));
 
   const primarySkuUpper = skuCode.trim().toUpperCase();
   const preferredSource =
@@ -226,7 +231,7 @@ export function calculateJushuitanVirtualStock(
   const exportSkuCode = preferredSource?.sourceSku ?? skuCode;
   const standardSourceSkus = standardSources.map((src) => src.sourceSku);
 
-  const mergedAvailableQty =
+  const rawMergedAvailableQty =
     merged.physicalQty == null ||
     merged.returnQty == null ||
     merged.incomingQty == null ||
@@ -266,6 +271,36 @@ export function calculateJushuitanVirtualStock(
         standardIncomingQty +
         standardReturnQty -
         standardReservedQty;
+
+  // 非唯品（标准款号/别名）来源先扣自身订单占有，净可用最低按 0 计，不倒扣唯品款号库存
+  const nonVipPhysicalQty = nonVipSources.length
+    ? sumNullable(nonVipSources.map((src) => src.physicalQty))
+    : 0;
+  const nonVipIncomingQty = nonVipSources.length
+    ? sumNullable(nonVipSources.map((src) => src.incomingQty))
+    : 0;
+  const nonVipReturnQty = nonVipSources.length
+    ? sumNullable(nonVipSources.map((src) => src.returnQty))
+    : 0;
+  const nonVipReservedQty = nonVipSources.length
+    ? sumNullable(nonVipSources.map((src) => src.reservedQty))
+    : 0;
+  const nonVipNetAvailableQty =
+    nonVipPhysicalQty == null ||
+    nonVipIncomingQty == null ||
+    nonVipReturnQty == null ||
+    nonVipReservedQty == null
+      ? null
+      : nonVipPhysicalQty +
+        nonVipIncomingQty +
+        nonVipReturnQty -
+        nonVipReservedQty;
+
+  const mergedAvailableQty = standardSources.length
+    ? standardNetAvailableQty === null || nonVipNetAvailableQty === null
+      ? null
+      : standardNetAvailableQty + Math.max(0, nonVipNetAvailableQty)
+    : rawMergedAvailableQty;
 
   const base = {
     exportSkuCode,

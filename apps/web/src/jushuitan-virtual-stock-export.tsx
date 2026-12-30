@@ -344,7 +344,7 @@ export function JushuitanVirtualStockExport(props: Props) {
       },
       {
         title: (
-          <Tooltip title="聚水潭合并唯品款号（如 XFW19X31391L）与标准款号（如 XFW19-31391L）／别名来源后的：实际库存 + 销退仓 + 进货仓 - 订单占有">
+          <Tooltip title="唯品款号净可用 + max(0, 标准款号／别名净可用)；标准款号（如 XFW19-31391L）的订单占有仅扣减自身库存，最低按 0 计，不倒扣唯品款号（如 XFW19X31391L）库存">
             <span>在仓可用（合并）</span>
           </Tooltip>
         ),
