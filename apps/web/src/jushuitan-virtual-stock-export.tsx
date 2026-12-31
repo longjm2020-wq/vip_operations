@@ -344,7 +344,7 @@ export function JushuitanVirtualStockExport(props: Props) {
       },
       {
         title: (
-          <Tooltip title="唯品款号净可用 + max(0, 标准款号／别名净可用)；标准款号（如 XFW19-31391L）的订单占有仅扣减自身库存，最低按 0 计，不倒扣唯品款号（如 XFW19X31391L）库存">
+          <Tooltip title="唯品款号净可用 + max(0, 标准款号／别名净可用)；标准款号（如 XFW19-31391L）的订单占有仅扣减自身库存，最低按 0 计，不倒扣唯品款号（如 XFW19X31391L）库存；已匹配来源中无库存记录的空白数量项自动按 0 计">
             <span>在仓可用（合并）</span>
           </Tooltip>
         ),

@@ -158,6 +158,21 @@ function sumNullable(values: (number | null)[]): number | null {
 }
 
 /**
+ * 对可空整数数组求和；将 `null`/`undefined`（聚水潭无仓库记录留空）自动视为 `0`。
+ * 若遇到非安全整数或累加溢出，则返回 `null` 作为安全兜底。
+ */
+function sumOrZero(values: (number | null)[]): number | null {
+  let total = 0;
+  for (const value of values) {
+    if (value == null) continue;
+    if (!Number.isSafeInteger(value)) return null;
+    total += value;
+    if (!Number.isSafeInteger(total)) return null;
+  }
+  return total;
+}
+
+/**
  * 从某网站 SKU 关联的聚水潭来源明细中筛选唯品款号（如 XFW19X31391L）来源记录：
  * - 新快照优先精确匹配 `styleCode === 唯品款号`；
  * - 旧快照（所有来源 `styleCode` 均为空）兜底按主商品编码或款号前缀识别。
@@ -207,6 +222,8 @@ export function selectVipJushuitanSources(
 
 /**
  * 计算单条 SKU 的【聚水潭虚拟库存导出】结果：
+ * - 聚水潭已匹配来源中无仓库库存记录留空（`null`）的数量字段（实际/进货/销退/订单占有）
+ *   自动按 `0` 参与计算，避免拖累合并可用库存与虚拟库存计算（当前虚拟库存参考值仍保留 `null`）；
  * - 在仓可用（合并） = 唯品款号净可用 + max(0, 标准/非唯品来源净可用)；
  *   标准款号（如 XFW19-31391L）的订单占有仅扣减其自身实际/进货/销退库存，净可用最低按 0 计，
  *   不倒扣唯品款号（如 XFW19X31391L）的实际/进货/销退库存；
@@ -231,29 +248,42 @@ export function calculateJushuitanVirtualStock(
   const exportSkuCode = preferredSource?.sourceSku ?? skuCode;
   const standardSourceSkus = standardSources.map((src) => src.sourceSku);
 
+  const rawMergedPhysicalQty = merged.matched
+    ? sumOrZero([merged.physicalQty])
+    : null;
+  const rawMergedReturnQty = merged.matched
+    ? sumOrZero([merged.returnQty])
+    : null;
+  const rawMergedIncomingQty = merged.matched
+    ? sumOrZero([merged.incomingQty])
+    : null;
+  const rawMergedReservedQty = merged.matched
+    ? sumOrZero([merged.reservedQty])
+    : null;
   const rawMergedAvailableQty =
-    merged.physicalQty == null ||
-    merged.returnQty == null ||
-    merged.incomingQty == null ||
-    merged.reservedQty == null
+    rawMergedPhysicalQty == null ||
+    rawMergedReturnQty == null ||
+    rawMergedIncomingQty == null ||
+    rawMergedReservedQty == null
       ? null
-      : merged.physicalQty +
-        merged.returnQty +
-        merged.incomingQty -
-        merged.reservedQty;
+      : rawMergedPhysicalQty +
+        rawMergedReturnQty +
+        rawMergedIncomingQty -
+        rawMergedReservedQty;
 
   const standardPhysicalQty = standardSources.length
-    ? sumNullable(standardSources.map((src) => src.physicalQty))
+    ? sumOrZero(standardSources.map((src) => src.physicalQty))
     : null;
   const standardIncomingQty = standardSources.length
-    ? sumNullable(standardSources.map((src) => src.incomingQty))
+    ? sumOrZero(standardSources.map((src) => src.incomingQty))
     : null;
   const standardReturnQty = standardSources.length
-    ? sumNullable(standardSources.map((src) => src.returnQty))
+    ? sumOrZero(standardSources.map((src) => src.returnQty))
     : null;
   const standardReservedQty = standardSources.length
-    ? sumNullable(standardSources.map((src) => src.reservedQty))
+    ? sumOrZero(standardSources.map((src) => src.reservedQty))
     : null;
+  // 当前虚拟库存仅作参考对比，原表未设值仍保持 null（页面显示「空」），不补 0
   const standardCurrentVirtual = standardSources.length
     ? sumNullable(standardSources.map((src) => src.virtualQty))
     : null;
@@ -274,16 +304,16 @@ export function calculateJushuitanVirtualStock(
 
   // 非唯品（标准款号/别名）来源先扣自身订单占有，净可用最低按 0 计，不倒扣唯品款号库存
   const nonVipPhysicalQty = nonVipSources.length
-    ? sumNullable(nonVipSources.map((src) => src.physicalQty))
+    ? sumOrZero(nonVipSources.map((src) => src.physicalQty))
     : 0;
   const nonVipIncomingQty = nonVipSources.length
-    ? sumNullable(nonVipSources.map((src) => src.incomingQty))
+    ? sumOrZero(nonVipSources.map((src) => src.incomingQty))
     : 0;
   const nonVipReturnQty = nonVipSources.length
-    ? sumNullable(nonVipSources.map((src) => src.returnQty))
+    ? sumOrZero(nonVipSources.map((src) => src.returnQty))
     : 0;
   const nonVipReservedQty = nonVipSources.length
-    ? sumNullable(nonVipSources.map((src) => src.reservedQty))
+    ? sumOrZero(nonVipSources.map((src) => src.reservedQty))
     : 0;
   const nonVipNetAvailableQty =
     nonVipPhysicalQty == null ||
@@ -300,7 +330,9 @@ export function calculateJushuitanVirtualStock(
     ? standardNetAvailableQty === null || nonVipNetAvailableQty === null
       ? null
       : standardNetAvailableQty + Math.max(0, nonVipNetAvailableQty)
-    : rawMergedAvailableQty;
+    : sources.length
+      ? nonVipNetAvailableQty
+      : rawMergedAvailableQty;
 
   const base = {
     exportSkuCode,

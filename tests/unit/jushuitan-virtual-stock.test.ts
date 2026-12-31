@@ -517,8 +517,58 @@ it("标准款号订单占有仅扣减自身库存，净可用最低按 0 计，�
     status: "CLEAR_RESERVED_FIRST",
   });
 
-  // 5. 非唯品来源存在未知数量字段时，标记数据不完整
-  const incompleteNonVip = calculateJushuitanVirtualStock({
+  // 5. 还原截图场景：唯品来源实际=1/进退占=0/虚拟=1，标准款号来源数量全为空白（聚水潭无仓库记录）=> 自动补 0
+  const screenshotBlankStandard = calculateJushuitanVirtualStock({
+    skuCode: "XFW60X31997L009004",
+    styleNo: "XFW60X31997L",
+    threshold: 2,
+    merged: {
+      matched: true,
+      physicalQty: null,
+      incomingQty: null,
+      returnQty: null,
+      reservedQty: null,
+      virtualQty: null,
+    },
+    sources: [
+      {
+        sourceSku: "XFW60X31997L009004",
+        targetCode: "XFW60X31997L009004",
+        styleCode: "XFW60X31997L",
+        physicalQty: 1,
+        incomingQty: 0,
+        returnQty: 0,
+        reservedQty: 0,
+        virtualQty: 1,
+      },
+      {
+        sourceSku: "XFW60-31997L009004",
+        targetCode: "XFW60X31997L009004",
+        styleCode: "XFW60-31997L",
+        physicalQty: null,
+        incomingQty: null,
+        returnQty: null,
+        reservedQty: null,
+        virtualQty: null,
+      },
+    ],
+  });
+  expect(screenshotBlankStandard).toMatchObject({
+    mergedAvailableQty: 1,
+    standardPhysicalQty: 1,
+    standardIncomingQty: 0,
+    standardReturnQty: 0,
+    standardReservedQty: 0,
+    currentVirtualQty: 1,
+    initialVirtualQty: 0,
+    adjustedVirtualQty: 1,
+    exportVirtualQty: 1,
+    status: "BOOST_TO_THRESHOLD",
+    changed: false,
+  });
+
+  // 6. 非唯品来源存在部分未知数量字段时，空白项自动按 0 计
+  const partialNullNonVip = calculateJushuitanVirtualStock({
     skuCode: "XFW19X31391L088010",
     styleNo: "XFW19X31391L",
     threshold: 2,
@@ -553,9 +603,127 @@ it("标准款号订单占有仅扣减自身库存，净可用最低按 0 计，�
       },
     ],
   });
-  expect(incompleteNonVip).toMatchObject({
+  expect(partialNullNonVip).toMatchObject({
+    mergedAvailableQty: 2,
+    initialVirtualQty: 0,
+    exportVirtualQty: 0,
+    status: "KEEP_INITIAL",
+  });
+
+  // 7. 唯品来源数量全为空白（建档无仓库记录），标准款号来源实际=3 => 唯品补 0
+  const blankVipWithStandardStock = calculateJushuitanVirtualStock({
+    skuCode: "XFW19X31391L077010",
+    styleNo: "XFW19X31391L",
+    threshold: 2,
+    merged: {
+      matched: true,
+      physicalQty: null,
+      incomingQty: null,
+      returnQty: null,
+      reservedQty: null,
+      virtualQty: null,
+    },
+    sources: [
+      {
+        sourceSku: "XFW19X31391L077010",
+        targetCode: "XFW19X31391L077010",
+        styleCode: "XFW19X31391L",
+        physicalQty: null,
+        incomingQty: null,
+        returnQty: null,
+        reservedQty: null,
+        virtualQty: null,
+      },
+      {
+        sourceSku: "XFW19-31391L077010",
+        targetCode: "XFW19X31391L077010",
+        styleCode: "XFW19-31391L",
+        physicalQty: 3,
+        incomingQty: 0,
+        returnQty: 0,
+        reservedQty: 0,
+        virtualQty: 0,
+      },
+    ],
+  });
+  expect(blankVipWithStandardStock).toMatchObject({
+    standardPhysicalQty: 0,
+    standardIncomingQty: 0,
+    standardReturnQty: 0,
+    standardReservedQty: 0,
+    currentVirtualQty: null,
+    mergedAvailableQty: 3,
+    initialVirtualQty: 3,
+    exportVirtualQty: 3,
+    status: "KEEP_INITIAL",
+  });
+
+  // 8. 唯品来源与标准来源均全为空白 => 自动补 0
+  const bothBlankSources = calculateJushuitanVirtualStock({
+    skuCode: "XFW19X31391L066010",
+    styleNo: "XFW19X31391L",
+    threshold: 2,
+    merged: {
+      matched: true,
+      physicalQty: null,
+      incomingQty: null,
+      returnQty: null,
+      reservedQty: null,
+      virtualQty: null,
+    },
+    sources: [
+      {
+        sourceSku: "XFW19X31391L066010",
+        targetCode: "XFW19X31391L066010",
+        styleCode: "XFW19X31391L",
+        physicalQty: null,
+        incomingQty: null,
+        returnQty: null,
+        reservedQty: null,
+        virtualQty: null,
+      },
+      {
+        sourceSku: "XFW19-31391L066010",
+        targetCode: "XFW19X31391L066010",
+        styleCode: "XFW19-31391L",
+        physicalQty: null,
+        incomingQty: null,
+        returnQty: null,
+        reservedQty: null,
+        virtualQty: null,
+      },
+    ],
+  });
+  expect(bothBlankSources).toMatchObject({
+    standardPhysicalQty: 0,
+    currentVirtualQty: null,
+    mergedAvailableQty: 0,
+    initialVirtualQty: 0,
+    exportVirtualQty: 0,
+    status: "KEEP_INITIAL",
+  });
+
+  // 9. 聚水潭完全未匹配 => 仍保持 UNMATCHED 与 mergedAvailableQty: null
+  const unmatched = calculateJushuitanVirtualStock({
+    skuCode: "XFW19X31391L055999",
+    styleNo: "XFW19X31391L",
+    threshold: 2,
+    merged: {
+      matched: false,
+      physicalQty: null,
+      incomingQty: null,
+      returnQty: null,
+      reservedQty: null,
+      virtualQty: null,
+    },
+    sources: [],
+  });
+  expect(unmatched).toMatchObject({
     mergedAvailableQty: null,
-    status: "DATA_INCOMPLETE",
+    standardPhysicalQty: null,
+    initialVirtualQty: null,
+    exportVirtualQty: null,
+    status: "UNMATCHED",
   });
 });
 
@@ -578,7 +746,8 @@ function describeOrPglite() {
         (1,1,'XFA21X31318L0101',NULL,'白色','S'),
         (2,1,'XFA21X31318L0102',NULL,'白色','M'),
         (3,1,'XFA21X31318L0103',NULL,'白色','L'),
-        (4,1,'XFA21X31318L0104',NULL,'白色','XL');
+        (4,1,'XFA21X31318L0104',NULL,'白色','XL'),
+        (5,1,'XFA21X31318L0105',NULL,'咖色','L');
       CREATE TABLE inventory_sku_references(sku_id bigint UNIQUE,article_no text DEFAULT '');
       CREATE TABLE inventory_replenishment_policies(user_id bigint PRIMARY KEY,policy jsonb NOT NULL,revision int NOT NULL DEFAULT 1);
       CREATE TABLE compass_imports(id uuid PRIMARY KEY,dimension text,status text,end_date date);
@@ -639,6 +808,8 @@ function describeOrPglite() {
         ["XFA21X31318L", "XFA21X31318L0103", "", "白色;L", 1, 1, 0, 0, 5, 0, 0],
         ["XFA21-31318L", "XFA21-31318L0103", "XFA21X31318L0103", "白色;L", 0, 1, 0, 0, 0, 0, 0],
         ["XFA21X31318L", "XFA21X31318L0104", "", "白色;XL", 3, 1, 0, 0, 0, 0, 0],
+        ["XFA21X31318L", "XFA21X31318L0105", "", "咖色;L", 1, 0, 0, 0, 1, 0, 0],
+        ["XFA21-31318L", "XFA21-31318L0105", "XFA21X31318L0105", "咖色;L", "", "", "", "", "", "", ""],
       ]),
       "库存",
     );
@@ -649,7 +820,7 @@ function describeOrPglite() {
         {
           fileName: "测试库存.xlsx",
           base64: bytes.toString("base64"),
-          expectedCount: 6,
+          expectedCount: 8,
         },
       ],
     });
@@ -701,12 +872,13 @@ function describeOrPglite() {
     ).toThrow("虚拟库存预览数据格式异常，请刷新重试");
 
     expect(preview.summary).toMatchObject({
-      total: 4,
-      boostToThreshold: 2,
+      total: 5,
+      boostToThreshold: 3,
       resetToZero: 1,
       warning: 1,
-      boosted: 3,
-      actionable: 4,
+      boosted: 4,
+      actionable: 5,
+      unavailable: 0,
       usedLegacyFallback: false,
     });
     expect(
@@ -728,6 +900,18 @@ function describeOrPglite() {
       status: "CLEAR_RESERVED_FIRST",
       reminder: JUSHUITAN_CLEAR_RESERVED_REMINDER,
     });
+    expect(
+      preview.data.find((r) => r.exportSkuCode === "XFA21X31318L0105"),
+    ).toMatchObject({
+      mergedAvailableQty: 1,
+      standardPhysicalQty: 1,
+      currentVirtualQty: 1,
+      initialVirtualQty: 0,
+      adjustedVirtualQty: 1,
+      exportVirtualQty: 1,
+      status: "BOOST_TO_THRESHOLD",
+      changed: false,
+    });
 
     const warningsOnly = await previewJushuitanVirtualStock(actor, {
       threshold: 2,
@@ -743,7 +927,7 @@ function describeOrPglite() {
     expect(exported.fileName).toMatch(
       /^聚水潭虚拟库存导出_熔断2_\d{4}-\d{2}-\d{2}\.xlsx$/,
     );
-    expect(exported.totalCount).toBe(4);
+    expect(exported.totalCount).toBe(5);
     expect(exported.warningCount).toBe(1);
 
     const wbOut = new ExcelJS.Workbook();
@@ -778,6 +962,11 @@ function describeOrPglite() {
     expect(main.getRow(5).getCell(5).value).toBe(
       JUSHUITAN_CLEAR_RESERVED_REMINDER,
     );
+    expect(main.getRow(6).getCell(1).value).toBe("XFA21X31318L0105");
+    expect(main.getRow(6).getCell(2).value).toBe(1);
+    expect(main.getRow(6).getCell(3).value).toBe(0);
+    expect(main.getRow(6).getCell(4).value).toBe(1);
+    expect(main.getRow(6).getCell(10).value).toBe(1);
     const guide = wbOut.worksheets[1];
     expect(String(guide.getRow(2).getCell(2).value)).toContain(
       "初始虚拟库存数",
