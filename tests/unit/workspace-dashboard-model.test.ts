@@ -3,13 +3,19 @@ import {
   buildCompassSparkPath,
   buildGreetingByHour,
   buildTrendSparkGeometry,
+  buildWorkspaceHeroHeadline,
   formatCompactRmb,
   formatDeltaPercent,
   normalizeDashboardCards,
   orderedAllDashboardCards,
   resolveDashboardViewMode,
+  selectFreshPendingActions,
+  stripTaskSpecSuffix,
 } from "../../apps/web/src/workspace-dashboard-model.js";
-import type { WorkspaceDashboardDailyPoint } from "../../packages/contracts/src/workspace-dashboard.js";
+import type {
+  WorkspaceDashboardDailyPoint,
+  WorkspaceDashboardPendingItem,
+} from "../../packages/contracts/src/workspace-dashboard.js";
 
 describe("workspace-dashboard-model 纯逻辑", () => {
   it("按 viewMode 和是否有业务数据解析实际呈现模式", () => {
@@ -100,5 +106,96 @@ describe("workspace-dashboard-model 纯逻辑", () => {
     expect(buildGreetingByHour(13)).toBe("中午好");
     expect(buildGreetingByHour(16)).toBe("下午好");
     expect(buildGreetingByHour(21)).toBe("晚上好");
+  });
+
+  it("剥离机器规格后缀并生成纯净居中问候标题", () => {
+    expect(
+      stripTaskSpecSuffix(
+        "生成2条10秒视频 【任务创作规格】视频模型：AgentAI · MU Video | 模式：参考图",
+      ),
+    ).toBe("生成2条10秒视频");
+    expect(stripTaskSpecSuffix("  【任务创作规格】纯规格文本  ")).toBe(
+      "【任务创作规格】纯规格文本",
+    );
+    expect(stripTaskSpecSuffix("普通标题")).toBe("普通标题");
+
+    expect(buildWorkspaceHeroHeadline("Loong龙", 0, 21)).toBe(
+      "晚上好，Loong龙，XUTI 智能工作台已就绪",
+    );
+    expect(buildWorkspaceHeroHeadline("  ", 3, 9)).toBe(
+      "早上好，主人，3 项任务正在后台推进",
+    );
+  });
+
+  it("按时间窗过滤陈年任务待办并按目标优先与更新时间倒序排列", () => {
+    const now = Date.parse("2027-01-01T12:00:00.000Z");
+    const isoAgo = (hours: number) =>
+      new Date(now - hours * 3600 * 1000).toISOString();
+
+    const items: WorkspaceDashboardPendingItem[] = [
+      {
+        id: "t-old-attn",
+        kind: "task_attention",
+        title: "30小时前待核对",
+        detail: "",
+        targetId: "1",
+        updatedAt: isoAgo(30),
+      },
+      {
+        id: "t-fresh-attn",
+        kind: "task_attention",
+        title: "5小时前待核对",
+        detail: "",
+        targetId: "2",
+        updatedAt: isoAgo(5),
+      },
+      {
+        id: "t-old-input",
+        kind: "task_input",
+        title: "50小时前待补充",
+        detail: "",
+        targetId: "3",
+        updatedAt: isoAgo(50),
+      },
+      {
+        id: "t-fresh-input",
+        kind: "task_input",
+        title: "12小时前待补充",
+        detail: "",
+        targetId: "4",
+        updatedAt: isoAgo(12),
+      },
+      {
+        id: "g-old-block",
+        kind: "goal_blocked",
+        title: "旧阻塞目标",
+        detail: "",
+        targetId: "g1",
+        updatedAt: isoAgo(240),
+      },
+      {
+        id: "g-new-review",
+        kind: "goal_review",
+        title: "新待确认目标",
+        detail: "",
+        targetId: "g2",
+        updatedAt: isoAgo(2),
+      },
+      {
+        id: "t-invalid",
+        kind: "task_input",
+        title: "时间异常任务",
+        detail: "",
+        targetId: "5",
+        updatedAt: "not-a-date",
+      },
+    ];
+
+    expect(selectFreshPendingActions(items, now).map((i) => i.id)).toEqual([
+      "g-new-review",
+      "g-old-block",
+      "t-fresh-attn",
+      "t-fresh-input",
+    ]);
   });
 });

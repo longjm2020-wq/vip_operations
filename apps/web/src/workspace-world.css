@@ -57,9 +57,6 @@
   pointer-events: none;
   transition: opacity 260ms ease;
 }
-.personal-workspace[data-dashboard-active="true"] .workspace-world-backdrop {
-  opacity: 0.46;
-}
 .workspace-image-reveal {
   border-radius: 14px;
 }

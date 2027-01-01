@@ -354,4 +354,44 @@ describe("workspace-dashboard 聚合接口与偏好持久化", () => {
     expect(row.config.note).toBe("保持原备忘");
     expect((row.config.dashboard as { viewMode: string }).viewMode).toBe("zen");
   });
+
+  it("自动剥离任务标题中的【任务创作规格】机器拼接后缀", async () => {
+    const empId = randomUUID();
+    const runId = randomUUID();
+    const empProfile = employeeTemplate("video");
+    const pollutedGoal =
+      "生成2条10秒的冬季外套视频 【任务创作规格】视频模型：AgentAI · MU Video | 模式：参考图生视频 | 画面比例：9:16";
+
+    await mockState.db!.query(
+      "INSERT INTO personal_assistant_employees(id,user_id,profile) VALUES($1,1,$2::jsonb)",
+      [empId, JSON.stringify(empProfile)],
+    );
+    await mockState.db!.query(
+      "INSERT INTO personal_assistant_team_runs(id,user_id,request_hash,input,state,status,stage) VALUES($1,1,'h-spec',$2::jsonb,$3::jsonb,'NEEDS_USER','待确认参数')",
+      [
+        runId,
+        JSON.stringify({
+          goal: pollutedGoal,
+          employeeContext: {
+            employees: [{ id: empId, version: 1, profile: empProfile }],
+          },
+        }),
+        JSON.stringify({
+          steps: [],
+        }),
+      ],
+    );
+    await mockState.db!.query(
+      "INSERT INTO personal_assistant_employee_tasks(run_id,user_id,employee_id,employee_ids,origin,max_model_calls) VALUES($1,1,$2,$3::uuid[],'dispatch',40)",
+      [runId, empId, [empId]],
+    );
+
+    const dash = await readWorkspaceDashboard(ownerCtx);
+    expect(dash.pendingActions).toHaveLength(1);
+    expect(dash.pendingActions[0].title).toBe("生成2条10秒的冬季外套视频");
+    expect(dash.pendingActions[0].title).not.toContain("【任务创作规格】");
+    expect(dash.liveTasks).toHaveLength(1);
+    expect(dash.liveTasks[0].goal).toBe("生成2条10秒的冬季外套视频");
+    expect(dash.liveTasks[0].goal).not.toContain("【任务创作规格】");
+  });
 });

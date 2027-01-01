@@ -127,6 +127,18 @@ function safeExcerpt(text: unknown, maxLen = 140): string {
   return cleaned.slice(0, maxLen) + "…";
 }
 
+/** 清洗任务标题中的机器拼接规格后缀并折叠空白后按长度截断。 */
+function cleanTaskTitle(text: unknown, maxLen = 40): string {
+  const raw = assistantPublicText(String(text || ""));
+  const stripped = raw
+    .replace(/\s*【任务创作规格】[\s\S]*$/u, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const base = stripped || raw.replace(/\s+/g, " ").trim();
+  if (base.length <= maxLen) return base;
+  return base.slice(0, maxLen) + "…";
+}
+
 function buildInputRequestId(row: Row): string | undefined {
   if (
     row.status === "NEEDS_USER" &&
@@ -543,7 +555,7 @@ export async function readWorkspaceDashboard(
       pendingActions.push({
         id: `task-${r.id}`,
         kind: inputRequestId ? "task_input" : "task_attention",
-        title: safeExcerpt(r.group_name || r.goal, 40),
+        title: cleanTaskTitle(r.group_name || r.goal, 40),
         detail: safeExcerpt(r.stage || "需要你补充资料或核对结果", 68),
         targetId: String(r.id),
         origin: r.origin === "direct" ? "direct" : "dispatch",
@@ -557,12 +569,14 @@ export async function readWorkspaceDashboard(
     if (liveCandidates.length < 6) {
       liveCandidates.push({
         id: String(r.id),
-        goal: safeExcerpt(r.goal, 80),
+        goal: cleanTaskTitle(r.goal, 80),
         origin: r.origin === "direct" ? "direct" : "dispatch",
         status,
         stage: safeExcerpt(r.stage || status, 60),
         paused: Boolean(r.paused),
-        ...(r.group_name ? { groupName: String(r.group_name) } : {}),
+        ...(r.group_name
+          ? { groupName: cleanTaskTitle(r.group_name, 60) }
+          : {}),
         ...(r.employee_id ? { employeeId: String(r.employee_id) } : {}),
         ...(inputRequestId ? { inputRequestId } : {}),
         stepCount: Number(r.step_count || 0),
@@ -644,9 +658,11 @@ export async function readWorkspaceDashboard(
     recentDeliverables.push({
       artifactId: String(a.artifact_id),
       taskId: String(a.run_id),
-      taskGoal: safeExcerpt(a.task_goal, 48),
+      taskGoal: cleanTaskTitle(a.task_goal, 48),
       origin: a.origin === "direct" ? "direct" : "dispatch",
-      ...(a.group_name ? { groupName: String(a.group_name) } : {}),
+      ...(a.group_name
+        ? { groupName: cleanTaskTitle(a.group_name, 48) }
+        : {}),
       title: safeExcerpt(a.title, 36),
       kind: String(a.kind || "text"),
       excerpt: safeExcerpt(a.content, 90),

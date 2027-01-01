@@ -1,56 +1,28 @@
-import { useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useContext, useMemo, useState } from "react";
+import { App, Button, Popover, Progress, Tag } from "antd";
 import {
-  Alert,
-  App,
-  Button,
-  Popover,
-  Progress,
-  Segmented,
-  Spin,
-  Switch,
-  Tag,
-  Tooltip,
-} from "antd";
-import {
-  AppstoreOutlined,
-  ArrowDownOutlined,
   ArrowRightOutlined,
-  ArrowUpOutlined,
   BarChartOutlined,
   CameraOutlined,
-  CheckCircleOutlined,
+  CompassOutlined,
   DashboardOutlined,
-  DislikeOutlined,
-  ExclamationCircleOutlined,
-  FileTextOutlined,
-  FolderOpenOutlined,
-  LikeOutlined,
   PauseCircleOutlined,
   PlayCircleOutlined,
-  ReloadOutlined,
+  RollbackOutlined,
   SearchOutlined,
-  SettingOutlined,
-  SlidersOutlined,
   SwapOutlined,
-  TeamOutlined,
-  ThunderboltOutlined,
   UnorderedListOutlined,
 } from "@ant-design/icons";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
 import { api } from "./api";
 import { useUser } from "./shared";
 import { AssistantHubContext } from "./assistant-hub-context";
 import { WorkspaceWelcomeCards } from "./workspace-welcome-cards";
 import {
-  buildCompassSparkPath,
-  buildGreetingByHour,
-  buildTrendSparkGeometry,
-  formatCompactRmb,
-  formatDeltaPercent,
+  buildWorkspaceHeroHeadline,
   formatRelativeTimeShort,
-  orderedAllDashboardCards,
-  resolveDashboardViewMode,
+  selectFreshPendingActions,
+  stripTaskSpecSuffix,
 } from "./workspace-dashboard-model";
 import { formatDispatchModeLabel } from "./assistant-employee-board-model";
 import { canUsePersonalAssistant } from "../../../packages/contracts/src/personal-assistant";
@@ -60,21 +32,12 @@ import {
   employeeReuseRetouchGoal,
   employeeSampleRetouchGoal,
 } from "../../../packages/contracts/src/assistant-employees";
-import {
-  defaultWorkspaceDashboardPref,
-  workspaceDashboardCardIds,
-  workspaceDashboardCardLabels,
-  type WorkspaceDashboardCardId,
-  type WorkspaceDashboardDeliverable,
-  type WorkspaceDashboardLiveTask,
-  type WorkspaceDashboardPayload,
-  type WorkspaceDashboardPendingItem,
-  type WorkspaceDashboardPref,
-  type WorkspaceDashboardViewMode,
+import type {
+  WorkspaceDashboardLiveTask,
+  WorkspaceDashboardPayload,
+  WorkspaceDashboardPendingItem,
 } from "../../../packages/contracts/src/workspace-dashboard";
 import "./workspace-dashboard.css";
-
-const prefStorageKey = (uid: string | number) => `xuti.workspace.dashboard.${uid}`;
 
 const statusLabels: Record<string, string> = {
   QUEUED: "排队中",
@@ -93,12 +56,12 @@ const statusLabels: Record<string, string> = {
 
 const pendingKindMeta: Record<
   WorkspaceDashboardPendingItem["kind"],
-  { label: string; color: string }
+  { label: string; color: string; cta: string }
 > = {
-  task_input: { label: "待补充", color: "warning" },
-  task_attention: { label: "待核对", color: "orange" },
-  goal_review: { label: "待确认", color: "gold" },
-  goal_blocked: { label: "已阻塞", color: "error" },
+  task_input: { label: "待补充", color: "warning", cta: "去补充" },
+  task_attention: { label: "待核对", color: "orange", cta: "查看" },
+  goal_review: { label: "待确认", color: "gold", cta: "去确认" },
+  goal_blocked: { label: "已阻塞", color: "error", cta: "查看" },
 };
 
 const engineNames: Record<string, string> = {
@@ -107,38 +70,6 @@ const engineNames: Record<string, string> = {
 };
 
 const liveStatuses = new Set(["QUEUED", "PLANNING", "RUNNING", "REVIEWING"]);
-
-function readLocalPref(uid: string | number): WorkspaceDashboardPref | undefined {
-  try {
-    const raw = localStorage.getItem(prefStorageKey(uid));
-    if (!raw) return undefined;
-    const parsed = JSON.parse(raw) as Partial<WorkspaceDashboardPref>;
-    return {
-      viewMode:
-        parsed.viewMode === "dashboard" ||
-        parsed.viewMode === "zen" ||
-        parsed.viewMode === "auto"
-          ? parsed.viewMode
-          : "auto",
-      hiddenCards: Array.isArray(parsed.hiddenCards)
-        ? parsed.hiddenCards.filter((id): id is WorkspaceDashboardCardId =>
-            (workspaceDashboardCardIds as readonly string[]).includes(id),
-          )
-        : [],
-      cardOrder: orderedAllDashboardCards(parsed),
-    };
-  } catch {
-    return undefined;
-  }
-}
-
-function writeLocalPref(uid: string | number, pref: WorkspaceDashboardPref) {
-  try {
-    localStorage.setItem(prefStorageKey(uid), JSON.stringify(pref));
-  } catch {
-    // 忽略本地存储异常
-  }
-}
 
 function taskPercent(task: WorkspaceDashboardLiveTask): number {
   if (task.status === "DONE") return 100;
@@ -154,167 +85,45 @@ function taskPercent(task: WorkspaceDashboardLiveTask): number {
   return 8;
 }
 
-/** 成果缩略图（失败时优雅降级为文档/媒体图标）。 */
-function DeliverableThumb({
-  item,
-  onOpen,
-}: {
-  item: WorkspaceDashboardDeliverable;
-  onOpen: () => void;
-}) {
-  const [imgFailed, setImgFailed] = useState(false);
-  const isImage = Boolean(item.file?.mime.startsWith("image/")) && !imgFailed;
-  return (
-    <div
-      className="wd-deliv-media"
-      role="button"
-      tabIndex={0}
-      aria-label={`预览成果：${item.title}`}
-      onClick={onOpen}
-      onKeyDown={(e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          onOpen();
-        }
-      }}
-    >
-      {isImage && item.file ? (
-        <img
-          src={`/api/v1/my-workspace/assistant/files/${encodeURIComponent(item.file.id)}/preview`}
-          alt={item.file.name || item.title}
-          loading="lazy"
-          onError={() => setImgFailed(true)}
-        />
-      ) : (
-        <div className="wd-deliv-doc-icon">
-          <FileTextOutlined />
-          <span>{item.file?.name || item.excerpt || item.title}</span>
-        </div>
-      )}
-    </div>
-  );
-}
-
-/** 首页可视化指挥舱（V1 + V2），支持与极简星环一键切换。 */
-export function WorkspaceDashboard({
-  hidden = false,
-  initialPref,
-  onActiveChange,
-}: {
-  hidden?: boolean;
-  initialPref?: WorkspaceDashboardPref;
-  onActiveChange?: (active: boolean) => void;
-}) {
+/** 极简星环首页：顶部轻量通道/运行/近期待办胶囊 + 居中问候语 + 底部高频快启按钮。 */
+export function WorkspaceDashboard({ hidden = false }: { hidden?: boolean }) {
   const user = useUser();
-  const navigate = useNavigate();
   const hub = useContext(AssistantHubContext);
-  const queryClient = useQueryClient();
   const { message } = App.useApp();
 
   const canUseAssistant = canUsePersonalAssistant({
     permissions: user.permissions,
   });
 
-  const [pref, setPref] = useState<WorkspaceDashboardPref>(
-    () => initialPref ?? readLocalPref(user.id) ?? defaultWorkspaceDashboardPref,
-  );
+  // 默认直接呈现纯净极简态，不读取历史 zen 偏好；可一键切换探索能力浮卡。
+  const [showShowcase, setShowShowcase] = useState(false);
   const [busyTaskId, setBusyTaskId] = useState<string>();
-  const [ratingId, setRatingId] = useState<string>();
-  const [prefSaving, setPrefSaving] = useState(false);
-
-  useEffect(() => {
-    if (initialPref) {
-      setPref({
-        viewMode: initialPref.viewMode,
-        hiddenCards: initialPref.hiddenCards ?? [],
-        cardOrder: orderedAllDashboardCards(initialPref),
-      });
-      writeLocalPref(user.id, initialPref);
-    } else {
-      const local = readLocalPref(user.id);
-      if (local) setPref(local);
-    }
-  }, [user.id, initialPref]);
 
   const dashboardQuery = useQuery({
     queryKey: ["workspace-dashboard", user.id],
-    enabled: canUseAssistant && !hidden,
+    enabled: canUseAssistant && !hidden && !showShowcase,
     queryFn: async () =>
       (await api("/my-workspace/dashboard")).data as WorkspaceDashboardPayload,
-    staleTime: 8000,
+    staleTime: 10000,
     refetchInterval: (q) =>
-      (q.state.data?.kpi.activeTasks ?? 0) > 0 ? 8000 : 30000,
+      (q.state.data?.kpi.activeTasks ?? 0) > 0 ? 8000 : 45000,
   });
 
   const data = dashboardQuery.data;
 
-  // 若服务端返回更新的偏好且本地无更早指定，保持一致
-  const hasWorkspaceData = data?.hasWorkspaceData ?? false;
-  const effectiveView = useMemo(
-    () =>
-      canUseAssistant
-        ? resolveDashboardViewMode(pref, hasWorkspaceData)
-        : "zen",
-    [canUseAssistant, pref, hasWorkspaceData],
+  const runningTasks = useMemo(
+    () => (data?.liveTasks ?? []).filter((t) => liveStatuses.has(t.status)),
+    [data?.liveTasks],
   );
-  const isDashboardActive = !hidden && effectiveView === "dashboard";
+  const freshPending = useMemo(
+    () => selectFreshPendingActions(data?.pendingActions ?? []),
+    [data?.pendingActions],
+  );
+  const todayDoneRuns = data?.kpi.todayDoneRuns ?? 0;
 
-  useEffect(() => {
-    onActiveChange?.(isDashboardActive);
-  }, [isDashboardActive, onActiveChange]);
-
-  const persistPref = async (next: WorkspaceDashboardPref) => {
-    const normalized: WorkspaceDashboardPref = {
-      viewMode: next.viewMode,
-      hiddenCards: [...new Set(next.hiddenCards)],
-      cardOrder: orderedAllDashboardCards(next),
-    };
-    setPref(normalized);
-    writeLocalPref(user.id, normalized);
-    if (!canUseAssistant) return;
-    setPrefSaving(true);
-    try {
-      await api("/my-workspace/dashboard/preferences", "POST", normalized);
-      void queryClient.invalidateQueries({
-        queryKey: ["personal-workspace", user.id],
-      });
-    } catch {
-      // 保留当前本地偏好，避免打断用户操作
-    } finally {
-      setPrefSaving(false);
-    }
-  };
-
-  const setViewMode = (mode: WorkspaceDashboardViewMode) => {
-    void persistPref({ ...pref, viewMode: mode });
-  };
-
-  const toggleCardVisible = (id: WorkspaceDashboardCardId, visible: boolean) => {
-    const hiddenSet = new Set(pref.hiddenCards);
-    if (visible) hiddenSet.delete(id);
-    else hiddenSet.add(id);
-    void persistPref({ ...pref, hiddenCards: [...hiddenSet] });
-  };
-
-  const moveCardOrder = (id: WorkspaceDashboardCardId, offset: -1 | 1) => {
-    const list = orderedAllDashboardCards(pref);
-    const idx = list.indexOf(id);
-    const target = idx + offset;
-    if (idx < 0 || target < 0 || target >= list.length) return;
-    [list[idx], list[target]] = [list[target], list[idx]];
-    void persistPref({ ...pref, cardOrder: list });
-  };
-
-  const resetPref = () => {
-    void persistPref({
-      ...defaultWorkspaceDashboardPref,
-      viewMode: "dashboard",
-      cardOrder: [...defaultWorkspaceDashboardPref.cardOrder],
-      hiddenCards: [],
-    });
-  };
-
-  const openTaskTarget = (task: Pick<WorkspaceDashboardLiveTask, "id" | "origin" | "employeeId">) => {
+  const openTaskTarget = (
+    task: Pick<WorkspaceDashboardLiveTask, "id" | "origin" | "employeeId">,
+  ) => {
     if (task.origin === "dispatch") {
       hub?.workbench?.openEmployee("group:" + task.id);
     } else {
@@ -371,56 +180,6 @@ export function WorkspaceDashboard({
     }
   };
 
-  const handleRate = async (
-    item: WorkspaceDashboardDeliverable,
-    rating: "accept" | "reject",
-  ) => {
-    setRatingId(item.artifactId);
-    try {
-      await api(
-        `/my-workspace/assistant/employees/tasks/${encodeURIComponent(item.taskId)}/rating`,
-        "POST",
-        { rating },
-      );
-      await dashboardQuery.refetch();
-      message.success(
-        rating === "accept" ? "已采纳并允许复用" : "已退回并停用复用",
-      );
-    } catch (e) {
-      message.error((e as Error).message);
-    } finally {
-      setRatingId(undefined);
-    }
-  };
-
-  const handleOpenDeliverable = (item: WorkspaceDashboardDeliverable) => {
-    if (item.file && hub?.previewArtifact) {
-      hub.previewArtifact(item.file);
-      return;
-    }
-    if (item.file) {
-      window.open(
-        `/api/v1/my-workspace/assistant/files/${encodeURIComponent(item.file.id)}/content`,
-        "_blank",
-        "noopener,noreferrer",
-      );
-      return;
-    }
-    hub?.workbench?.openEmployee(
-      item.origin === "dispatch" ? "group:" + item.taskId : undefined,
-    );
-  };
-
-  const handleReuseDeliverable = (item: WorkspaceDashboardDeliverable) => {
-    if (!item.file) return;
-    hub?.workbench?.stageEmployeeInput?.({
-      mode: "auto",
-      attachments: [item.file],
-      focus: true,
-    });
-    message.success("已带入下方指令框");
-  };
-
   const stagePrompt = (text: string) => {
     hub?.workbench?.stageEmployeeInput?.({
       mode: "auto",
@@ -429,43 +188,26 @@ export function WorkspaceDashboard({
     });
   };
 
-  const trendGeo = useMemo(
-    () => buildTrendSparkGeometry(data?.dailyTrend ?? [], 248, 86),
-    [data?.dailyTrend],
-  );
-  const compassGeo = useMemo(
-    () => buildCompassSparkPath(data?.compass?.recent7d ?? [], 228, 48),
-    [data?.compass?.recent7d],
-  );
-
-  // 未开通 AI 助理时沿用原有极简星环页
+  // 未开通 AI 助理权限时沿用原有能力引导星场
   if (!canUseAssistant) {
     return <WorkspaceWelcomeCards hidden={hidden} />;
   }
 
-  // 极简星环模式：保留原漂浮卡并在右上角提供一键切回指挥舱入口
-  if (effectiveView === "zen") {
+  // 用户手动开启「功能探索」时展示原 6 张漂浮能力引导卡
+  if (showShowcase) {
     return (
       <>
         <WorkspaceWelcomeCards hidden={hidden} />
         {!hidden && (
-          <div className="workspace-dashboard-zen-toggle" data-world-ui>
+          <div className="wd-showcase-toggle" data-world-ui>
             <button
               type="button"
-              className="workspace-dashboard-zen-btn"
-              aria-label="进入指挥舱"
-              onClick={() => setViewMode("dashboard")}
+              className="wd-pill"
+              aria-label="返回工作台"
+              onClick={() => setShowShowcase(false)}
             >
-              <DashboardOutlined />
-              <span>指挥舱</span>
-              {(data?.kpi.pendingCount ?? 0) > 0 && (
-                <Tag
-                  color="warning"
-                  style={{ margin: 0, paddingInline: 5, lineHeight: "16px" }}
-                >
-                  {data?.kpi.pendingCount}
-                </Tag>
-              )}
+              <RollbackOutlined />
+              <span>返回工作台</span>
             </button>
           </div>
         )}
@@ -474,11 +216,6 @@ export function WorkspaceDashboard({
   }
 
   if (hidden) return null;
-
-  const hiddenSet = new Set(pref.hiddenCards);
-  const orderedIds = orderedAllDashboardCards(pref).filter(
-    (id) => !hiddenSet.has(id) && (id !== "compass_pulse" || data?.compass !== null),
-  );
 
   const localActivity = hub?.workbench?.agentActivity;
   const localEngines = hub?.workbench?.agentEngines ?? [];
@@ -490,679 +227,169 @@ export function WorkspaceDashboard({
     ]),
   );
 
-  const prefPopoverContent = (
-    <div className="wd-pref-panel">
-      {orderedAllDashboardCards(pref).map((id, idx, arr) => {
-        const disabledByPerm = id === "compass_pulse" && data?.compass === null;
+  const displayName = user.displayName || user.username || "主人";
+  const parallelSteps = data?.kpi.parallelSteps ?? 0;
+
+  const runningPopoverContent = (
+    <div className="wd-pop-list">
+      {runningTasks.slice(0, 6).map((task) => {
+        const cleanTitle = stripTaskSpecSuffix(task.groupName || task.goal);
+        const pct = taskPercent(task);
         return (
-          <div key={id} className="wd-pref-row">
-            <span>
-              {workspaceDashboardCardLabels[id]}
-              {disabledByPerm ? "（无权限）" : ""}
-            </span>
-            <div className="wd-pref-order-btns">
-              <Button
-                size="small"
-                type="text"
-                icon={<ArrowUpOutlined />}
-                aria-label={`上移${workspaceDashboardCardLabels[id]}`}
-                disabled={idx === 0 || prefSaving}
-                onClick={() => moveCardOrder(id, -1)}
-              />
-              <Button
-                size="small"
-                type="text"
-                icon={<ArrowDownOutlined />}
-                aria-label={`下移${workspaceDashboardCardLabels[id]}`}
-                disabled={idx === arr.length - 1 || prefSaving}
-                onClick={() => moveCardOrder(id, 1)}
-              />
-              <Switch
-                size="small"
-                checked={!hiddenSet.has(id) && !disabledByPerm}
-                disabled={disabledByPerm || prefSaving}
-                aria-label={`显示${workspaceDashboardCardLabels[id]}`}
-                onChange={(checked) => toggleCardVisible(id, checked)}
-              />
+          <div key={task.id} className="wd-pop-item">
+            <div className="wd-pop-item-head">
+              <strong title={cleanTitle}>{cleanTitle}</strong>
+              <div className="wd-pop-tags">
+                {task.dispatchInfo && (
+                  <Tag>{formatDispatchModeLabel(task.dispatchInfo.mode)}</Tag>
+                )}
+                <Tag color="processing">
+                  {task.paused ? "已暂停" : statusLabels[task.status] || task.status}
+                </Tag>
+              </div>
+            </div>
+            <Progress
+              percent={pct}
+              size="small"
+              showInfo={false}
+              status={task.paused ? "normal" : "active"}
+            />
+            <div className="wd-pop-item-foot">
+              <span>
+                {task.stepCount > 0
+                  ? `${task.completedSteps}/${task.stepCount} 步`
+                  : task.stage}
+                {task.dispatchInfo && task.dispatchInfo.active > 0
+                  ? ` · 并行 ${task.dispatchInfo.active}/${task.dispatchInfo.capacity}`
+                  : ""}
+                {` · ${formatRelativeTimeShort(task.updatedAt)}`}
+              </span>
+              <div className="wd-pop-actions">
+                <Button
+                  size="small"
+                  type="text"
+                  loading={busyTaskId === task.id}
+                  aria-label={task.paused ? "继续任务" : "暂停任务"}
+                  icon={
+                    task.paused ? (
+                      <PlayCircleOutlined />
+                    ) : (
+                      <PauseCircleOutlined />
+                    )
+                  }
+                  onClick={() =>
+                    void handleTaskControl(
+                      task.id,
+                      task.paused ? "resume" : "pause",
+                    )
+                  }
+                />
+                <Button
+                  size="small"
+                  type="text"
+                  onClick={() => openTaskTarget(task)}
+                >
+                  打开
+                </Button>
+              </div>
             </div>
           </div>
         );
       })}
-      <div className="wd-section-divider" />
-      <Button size="small" block onClick={resetPref} disabled={prefSaving}>
-        恢复默认布局
-      </Button>
+      <div className="wd-pop-foot">
+        <button
+          type="button"
+          className="wd-pop-link"
+          onClick={() => hub?.workbench?.openEmployee("board")}
+        >
+          任务看板 <ArrowRightOutlined />
+        </button>
+      </div>
     </div>
   );
 
-  const renderCard = (cardId: WorkspaceDashboardCardId): ReactNode => {
-    if (cardId === "action_center") {
-      const pending = data?.pendingActions ?? [];
-      const goals = data?.activeGoals ?? [];
-      return (
-        <section key={cardId} className="wd-card" aria-label="行动中心与目标">
-          <div className="wd-card-head">
-            <span className="wd-card-title">
-              <ExclamationCircleOutlined /> 行动中心
-              {pending.length > 0 && (
-                <Tag color="warning" style={{ margin: 0, lineHeight: "16px" }}>
-                  {pending.length}
-                </Tag>
-              )}
-            </span>
-            <button
-              type="button"
-              className="wd-card-link"
-              onClick={() => hub?.workbench?.openGoal?.()}
-            >
-              目标工作台 <ArrowRightOutlined />
-            </button>
-          </div>
-
-          {pending.length === 0 ? (
-            <div className="wd-empty-green">
-              <CheckCircleOutlined />
-              <span>全部流程畅通，暂无待你拍板事项</span>
-            </div>
-          ) : (
-            <div className="wd-list">
-              {pending.slice(0, 4).map((item) => {
-                const meta = pendingKindMeta[item.kind];
-                return (
-                  <div key={item.id} className="wd-pending-item">
-                    <div className="wd-pending-body">
-                      <div className="wd-pending-top">
-                        <Tag
-                          color={meta.color}
-                          style={{ margin: 0, lineHeight: "16px", paddingInline: 5 }}
-                        >
-                          {meta.label}
-                        </Tag>
-                        <strong title={item.title}>{item.title}</strong>
-                      </div>
-                      <small title={item.detail}>{item.detail}</small>
-                    </div>
-                    <Button
-                      size="small"
-                      type="primary"
-                      ghost
-                      onClick={() => handlePendingAction(item)}
-                    >
-                      {item.kind === "task_input"
-                        ? "去补充"
-                        : item.kind === "goal_review"
-                          ? "去确认"
-                          : "查看"}
-                    </Button>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          <div className="wd-section-divider" />
-          <div className="wd-card-head">
-            <span className="wd-card-title">长期目标心跳</span>
-            <span className="wd-muted">{goals.length} 项进行中</span>
-          </div>
-          {goals.length === 0 ? (
-            <p className="wd-muted" style={{ margin: 0 }}>
-              暂无进行中的周期目标，可在顶部「目标」创建 30 天经营或周报计划。
-            </p>
-          ) : (
-            <div className="wd-list">
-              {goals.slice(0, 3).map((g) => {
-                const pct = Math.min(
-                  100,
-                  Math.round((g.completed / Math.max(1, g.rounds)) * 100),
-                );
-                const remain = Math.max(0, g.budgetRmb - g.consumedRmb);
-                return (
-                  <div
-                    key={g.id}
-                    className="wd-goal-item"
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => hub?.workbench?.openGoal?.(g.id)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") hub?.workbench?.openGoal?.(g.id);
-                    }}
-                  >
-                    <div className="wd-goal-top">
-                      <strong title={g.title}>{g.title}</strong>
-                      <Tag
-                        color={
-                          g.status === "REVIEW"
-                            ? "gold"
-                            : g.status === "BLOCKED"
-                              ? "error"
-                              : "processing"
-                        }
-                        style={{ margin: 0, lineHeight: "16px", paddingInline: 5 }}
-                      >
-                        {statusLabels[g.status] || g.status}
-                      </Tag>
-                    </div>
-                    <Progress percent={pct} size="small" showInfo={false} />
-                    <div className="wd-goal-meta">
-                      <span>
-                        第 {g.completed}/{g.rounds} 轮
-                      </span>
-                      <span>剩预算 ¥{remain.toFixed(1)}</span>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
-      );
-    }
-
-    if (cardId === "live_production") {
-      const tasks = data?.liveTasks ?? [];
-      return (
-        <section key={cardId} className="wd-card" aria-label="实时并行生产">
-          <div className="wd-card-head">
-            <span className="wd-card-title">
-              <ThunderboltOutlined />{" "}
-              {(data?.kpi.activeTasks ?? 0) > 0 ? "实时并行生产" : "最近交付动态"}
-            </span>
-            <button
-              type="button"
-              className="wd-card-link"
-              onClick={() => hub?.workbench?.openEmployee("board")}
-            >
-              任务看板 <ArrowRightOutlined />
-            </button>
-          </div>
-          {tasks.length === 0 ? (
-            <p className="wd-muted" style={{ margin: 0 }}>
-              还没有正在运行或近期完成的任务，从下方快启栏或指令框发起第一单。
-            </p>
-          ) : (
-            <div className="wd-list">
-              {tasks.slice(0, 3).map((task) => {
-                const live = liveStatuses.has(task.status);
-                const pct = taskPercent(task);
-                return (
-                  <div key={task.id} className="wd-task-item">
-                    <div className="wd-task-top">
-                      <div className="wd-task-title-wrap">
-                        <span
-                          className={`wd-dot${live ? " is-busy" : task.status === "DONE" ? " is-online" : ""}`}
-                        />
-                        <strong title={task.goal}>
-                          {task.groupName || task.goal}
-                        </strong>
-                      </div>
-                      <div className="wd-task-tags">
-                        {task.dispatchInfo && (
-                          <Tag>{formatDispatchModeLabel(task.dispatchInfo.mode)}</Tag>
-                        )}
-                        <Tag
-                          color={
-                            task.status === "DONE"
-                              ? "success"
-                              : task.status === "NEEDS_USER"
-                                ? "warning"
-                                : live
-                                  ? "processing"
-                                  : undefined
-                          }
-                        >
-                          {task.inputRequestId
-                            ? "待补充"
-                            : task.paused && live
-                              ? "已暂停"
-                              : statusLabels[task.status] || task.status}
-                        </Tag>
-                      </div>
-                    </div>
-                    <Progress
-                      percent={pct}
-                      size="small"
-                      showInfo={false}
-                      status={
-                        task.status === "DONE"
-                          ? "success"
-                          : task.paused
-                            ? "normal"
-                            : live
-                              ? "active"
-                              : "normal"
-                      }
-                    />
-                    <div className="wd-task-foot">
-                      <span>
-                        {task.stepCount > 0 ? `${task.completedSteps}/${task.stepCount} 步` : task.stage}
-                        {task.dispatchInfo
-                          ? live
-                            ? ` · 并行 ${task.dispatchInfo.active}/${task.dispatchInfo.capacity}`
-                            : task.dispatchInfo.peak > 0
-                              ? ` · 峰值 ${task.dispatchInfo.peak}`
-                              : ""
-                          : ""}
-                        {task.dispatchInfo && task.dispatchInfo.reused > 0
-                          ? ` · 复用×${task.dispatchInfo.reused}`
-                          : ""}
-                        {task.tokenLedger &&
-                        (task.tokenLedger.costRmb > 0 ||
-                          task.tokenLedger.totalTokens > 0)
-                          ? ` · ${task.tokenLedger.exactCostCalls === 0 ? "估 " : ""}¥${task.tokenLedger.costRmb.toFixed(2)}`
-                          : ""}
-                        {` · ${formatRelativeTimeShort(task.updatedAt)}`}
-                      </span>
-                      <div className="wd-task-actions">
-                        {live && (
-                          <Button
-                            size="small"
-                            type="text"
-                            loading={busyTaskId === task.id}
-                            aria-label={task.paused ? "继续任务" : "暂停任务"}
-                            icon={
-                              task.paused ? (
-                                <PlayCircleOutlined />
-                              ) : (
-                                <PauseCircleOutlined />
-                              )
-                            }
-                            onClick={() =>
-                              void handleTaskControl(
-                                task.id,
-                                task.paused ? "resume" : "pause",
-                              )
-                            }
-                          />
-                        )}
-                        <Button
-                          size="small"
-                          type="text"
-                          onClick={() => openTaskTarget(task)}
-                        >
-                          打开
-                        </Button>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
-      );
-    }
-
-    if (cardId === "deliverables") {
-      const items = data?.recentDeliverables ?? [];
-      return (
-        <section key={cardId} className="wd-card" aria-label="最近已验收成果">
-          <div className="wd-card-head">
-            <span className="wd-card-title">
-              <FolderOpenOutlined /> 最近已验收成果
-            </span>
-            <button
-              type="button"
-              className="wd-card-link"
-              onClick={() => hub?.workbench?.openEmployee("board")}
-            >
-              全部产物 <ArrowRightOutlined />
-            </button>
-          </div>
-          {items.length === 0 ? (
-            <p className="wd-muted" style={{ margin: 0 }}>
-              暂无通过验收的成品，任务完成后图片与报告将自动汇总到这里。
-            </p>
-          ) : (
-            <div className="wd-deliverable-grid">
-              {items.slice(0, 4).map((item) => (
-                <article key={item.artifactId} className="wd-deliv-card">
-                  <DeliverableThumb
-                    item={item}
-                    onOpen={() => handleOpenDeliverable(item)}
-                  />
-                  <div className="wd-deliv-title" title={item.title}>
-                    {item.title}
-                  </div>
-                  <div className="wd-deliv-actions">
-                    <span className="wd-muted" style={{ fontSize: 10 }}>
-                      {formatRelativeTimeShort(item.createdAt)}
-                    </span>
-                    <div className="wd-deliv-btns">
-                      {item.canRate && (
-                        <>
-                          <Tooltip title="采纳交付（允许后续复用）">
-                            <Button
-                              size="small"
-                              type={item.rating === "accept" ? "primary" : "text"}
-                              loading={ratingId === item.artifactId}
-                              icon={<LikeOutlined />}
-                              aria-label="采纳交付"
-                              onClick={() => void handleRate(item, "accept")}
-                            />
-                          </Tooltip>
-                          <Tooltip title="退回（停用后续复用）">
-                            <Button
-                              size="small"
-                              danger={item.rating === "reject"}
-                              type={item.rating === "reject" ? "primary" : "text"}
-                              loading={ratingId === item.artifactId}
-                              icon={<DislikeOutlined />}
-                              aria-label="停用复用"
-                              onClick={() => void handleRate(item, "reject")}
-                            />
-                          </Tooltip>
-                        </>
-                      )}
-                      {item.file && (
-                        <Tooltip title="带入底部指令框继续创作">
-                          <Button
-                            size="small"
-                            type="text"
-                            icon={<SwapOutlined />}
-                            aria-label="带入新任务"
-                            onClick={() => handleReuseDeliverable(item)}
-                          />
-                        </Tooltip>
-                      )}
-                    </div>
-                  </div>
-                </article>
-              ))}
-            </div>
-          )}
-        </section>
-      );
-    }
-
-    if (cardId === "compass_pulse") {
-      const compass = data?.compass;
-      if (!compass) return null;
-      return (
-        <section key={cardId} className="wd-card" aria-label="经营罗盘对比">
-          <div className="wd-card-head">
-            <span className="wd-card-title">
-              <BarChartOutlined /> 经营罗盘 · 昨日
-            </span>
-            <button
-              type="button"
-              className="wd-card-link"
-              onClick={() => navigate("/analytics/compass")}
-            >
-              详情 <ArrowRightOutlined />
-            </button>
-          </div>
-          {!compass.available || !compass.yesterday ? (
-            <p className="wd-muted" style={{ margin: 0 }}>
-              昨日款号报表尚未更新，前往经营分析导入后可自动对比涨跌。
-            </p>
-          ) : (
-            <>
-              <div className="wd-compass-stats">
-                <strong>{formatCompactRmb(compass.yesterday.salesAmount)}</strong>
-                <Tag
-                  color={
-                    (compass.salesDeltaPct ?? 0) > 0
-                      ? "success"
-                      : (compass.salesDeltaPct ?? 0) < 0
-                        ? "error"
-                        : "default"
-                  }
-                  style={{ margin: 0 }}
-                >
-                  较前日 {formatDeltaPercent(compass.salesDeltaPct)}
-                </Tag>
+  const pendingPopoverContent = (
+    <div className="wd-pop-list">
+      {freshPending.slice(0, 6).map((item) => {
+        const meta = pendingKindMeta[item.kind];
+        const cleanTitle = stripTaskSpecSuffix(item.title);
+        return (
+          <div key={item.id} className="wd-pop-item is-pending">
+            <div className="wd-pop-item-head">
+              <div className="wd-pop-pending-title">
+                <Tag color={meta.color}>{meta.label}</Tag>
+                <strong title={cleanTitle}>{cleanTitle}</strong>
               </div>
-              <div className="wd-compass-sub">
-                <span>净额 {formatCompactRmb(compass.yesterday.netSalesAmount)}</span>
-                <span>销 {compass.yesterday.salesQty ?? "—"}</span>
-                <span>退 {compass.yesterday.returnsQty ?? "—"}</span>
-              </div>
-              {compassGeo.hasData && (
-                <svg
-                  className="wd-spark-svg"
-                  viewBox="0 0 228 48"
-                  aria-label="近 7 日销售额趋势"
-                >
-                  <path
-                    d={compassGeo.areaPath}
-                    fill="rgba(107, 212, 236, 0.14)"
-                  />
-                  <path
-                    d={compassGeo.linePath}
-                    fill="none"
-                    stroke="#6bd4ec"
-                    strokeWidth="1.8"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                  <circle
-                    cx={compassGeo.lastX}
-                    cy={compassGeo.lastY}
-                    r="2.8"
-                    fill="#6bd4ec"
-                  />
-                </svg>
-              )}
-            </>
-          )}
-          {compass.notices.slice(0, 1).map((n) => (
-            <div key={n.key} className="wd-notice-line" title={`${n.name}：${n.message}`}>
-              <ExclamationCircleOutlined />
-              <span>
-                {n.name} · {n.message}
-              </span>
+              <Button
+                size="small"
+                type="primary"
+                ghost
+                onClick={() => handlePendingAction(item)}
+              >
+                {meta.cta}
+              </Button>
             </div>
-          ))}
-        </section>
-      );
-    }
-
-    if (cardId === "actuary_roi") {
-      const a = data?.actuary7d;
-      return (
-        <section key={cardId} className="wd-card" aria-label="7日算力 ROI">
-          <div className="wd-card-head">
-            <span className="wd-card-title">
-              <SlidersOutlined /> 近 7 日算力 ROI
-            </span>
-            <button
-              type="button"
-              className="wd-card-link"
-              onClick={() => hub?.workbench?.openEmployee("board")}
-            >
-              看板 <ArrowRightOutlined />
-            </button>
-          </div>
-          <div className="wd-metric-pair">
-            <div className="wd-metric-box">
-              <span>{a && a.exactCostCalls === 0 ? "估算费用" : "累计费用"}</span>
-              <strong>¥{(a?.costRmb ?? 0).toFixed(2)}</strong>
-              <small>缓存命中 {a?.cacheHitRate ?? 0}%</small>
-            </div>
-            <div className="wd-metric-box is-save">
-              <span>精算/复用已省</span>
-              <strong>≈¥{(a?.estimatedSavedRmb ?? 0).toFixed(2)}</strong>
-              <small>
-                静默 {a?.localSilentJobs ?? 0} · 复用 {a?.reusedCount ?? 0}
-              </small>
+            <div className="wd-pop-item-foot">
+              <span title={item.detail}>{item.detail}</span>
+              <span>{formatRelativeTimeShort(item.updatedAt)}</span>
             </div>
           </div>
-          <div className="wd-spark-wrap">
-            <div className="wd-spark-legend">
-              <span>柱：合格交付</span>
-              <span>线：单次均价</span>
-            </div>
-            <svg
-              className="wd-spark-svg"
-              viewBox="0 0 248 86"
-              aria-label="近 7 日合格交付数与单次交付平均成本趋势"
-            >
-              {trendGeo.bars.map((bar) => (
-                <g key={bar.date}>
-                  <title>{`${bar.label}｜合格交付 ${bar.deliveries} · 费用 ¥${bar.costRmb.toFixed(3)}${bar.avgCost !== null ? ` · 均价 ¥${bar.avgCost.toFixed(3)}` : ""}`}</title>
-                  <rect
-                    className="wd-spark-bar"
-                    x={bar.x}
-                    y={bar.height > 0 ? bar.y : 66}
-                    width={bar.width}
-                    height={bar.height > 0 ? bar.height : 2}
-                    rx={3}
-                  />
-                  <text
-                    className="wd-spark-axis"
-                    x={bar.dotX}
-                    y={82}
-                    textAnchor="middle"
-                  >
-                    {bar.label.slice(3)}
-                  </text>
-                </g>
-              ))}
-              {trendGeo.hasCostLine && (
-                <path
-                  d={trendGeo.linePath}
-                  fill="none"
-                  stroke="#e5b869"
-                  strokeWidth="1.6"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              )}
-              {trendGeo.bars.map(
-                (bar) =>
-                  bar.dotY !== null && (
-                    <circle
-                      key={`dot-${bar.date}`}
-                      cx={bar.dotX}
-                      cy={bar.dotY}
-                      r="2.4"
-                      fill="#e5b869"
-                    />
-                  ),
-              )}
-            </svg>
-          </div>
-        </section>
-      );
-    }
-
-    // team_roster
-    const roster = data?.employees ?? [];
-    return (
-      <section key={cardId} className="wd-card" aria-label="AI 员工席位">
-        <div className="wd-card-head">
-          <span className="wd-card-title">
-            <TeamOutlined /> AI 员工 ({data?.kpi.totalEmployees ?? roster.length})
-          </span>
-          <button
-            type="button"
-            className="wd-card-link"
-            onClick={() => hub?.workbench?.openEmployee("directory")}
-          >
-            全员 <ArrowRightOutlined />
-          </button>
-        </div>
-        <div className="wd-roster-summary">
-          <span>忙 {data?.kpi.busyEmployees ?? 0}</span>
-          <span>排 {data?.kpi.queuedEmployees ?? 0}</span>
-          <span>闲 {data?.kpi.idleEmployees ?? 0}</span>
-        </div>
-        {roster.length === 0 ? (
-          <p className="wd-muted" style={{ margin: 0 }}>
-            暂无在职员工，可在「AI 员工」新建岗位。
-          </p>
-        ) : (
-          <div className="wd-roster-grid">
-            {roster.slice(0, 18).map((emp) => {
-              const dotClass =
-                emp.activeTasks > 0
-                  ? "is-busy"
-                  : emp.queuedTasks > 0
-                    ? "is-queued"
-                    : emp.accepting
-                      ? "is-online"
-                      : "";
-              return (
-                <Tooltip
-                  key={emp.id}
-                  title={`${emp.name} · Gen-${emp.generation} · 一次通过率 ${emp.firstPassRate}%（点击直接 @ 派单）`}
-                >
-                  <button
-                    type="button"
-                    className="wd-emp-chip"
-                    onClick={() =>
-                      hub?.workbench?.stageEmployeeInput?.({
-                        mode: "employee",
-                        employeeId: emp.id,
-                        employeeName: emp.name,
-                        focus: true,
-                      })
-                    }
-                  >
-                    <i className={`wd-dot ${dotClass}`} />
-                    <span>{emp.name}</span>
-                    {emp.generation > 1 && (
-                      <small className="wd-emp-gen">G{emp.generation}</small>
-                    )}
-                  </button>
-                </Tooltip>
-              );
-            })}
-          </div>
-        )}
-      </section>
-    );
-  };
-
-  const colGroups: Record<"left" | "mid" | "right", WorkspaceDashboardCardId[]> = {
-    left: orderedIds.filter((id) => id === "action_center"),
-    mid: orderedIds.filter(
-      (id) => id === "live_production" || id === "deliverables",
-    ),
-    right: orderedIds.filter(
-      (id) =>
-        id === "compass_pulse" || id === "actuary_roi" || id === "team_roster",
-    ),
-  };
-
-  const displayName = user.displayName || user.username || "主人";
+        );
+      })}
+    </div>
+  );
 
   return (
     <div
       className="workspace-dashboard-stage"
-      aria-label="智能工作台可视化指挥舱"
+      aria-label="智能工作台极简概览"
     >
-      {/* 顶部问候与系统脉搏条 */}
-      <header className="wd-pulse-bar" data-world-ui>
-        <div className="wd-pulse-left">
-          <h2 className="wd-greeting">
-            {buildGreetingByHour()}，{displayName}
-          </h2>
-          <div className="wd-pulse-kpis">
-            <span>
-              今日完成 <strong>{data?.kpi.todayDoneRuns ?? 0}</strong>
-            </span>
-            <span className={(data?.kpi.activeTasks ?? 0) > 0 ? "is-live" : undefined}>
-              推进中 <strong>{data?.kpi.activeTasks ?? 0}</strong>
-              {(data?.kpi.parallelSteps ?? 0) > 0
-                ? `（${data?.kpi.parallelSteps} 路并行）`
-                : ""}
-            </span>
-            <span className={(data?.kpi.pendingCount ?? 0) > 0 ? "is-warn" : undefined}>
-              待拍板 <strong>{data?.kpi.pendingCount ?? 0}</strong>
-            </span>
-            {(data?.kpi.reusedToday ?? 0) > 0 && (
-              <span>
-                今日复用 <strong>{data?.kpi.reusedToday}</strong>
-              </span>
-            )}
-          </div>
+      {/* 顶部左右两端轻量悬浮胶囊栏（中间留白给实时语音字幕） */}
+      <header className="wd-top-bar">
+        <div className="wd-top-left" data-world-ui>
+          {runningTasks.length > 0 && (
+            <Popover
+              trigger="click"
+              placement="bottomLeft"
+              title="正在后台推进的任务"
+              content={runningPopoverContent}
+            >
+              <button type="button" className="wd-pill wd-pill-live">
+                <i className="wd-dot is-busy is-pulse" />
+                <span>
+                  {runningTasks.length} 项运行中
+                  {parallelSteps > 0 ? ` · ${parallelSteps} 路并行` : ""}
+                </span>
+              </button>
+            </Popover>
+          )}
+          {freshPending.length > 0 && (
+            <Popover
+              trigger="click"
+              placement="bottomLeft"
+              title="近期待你处理"
+              content={pendingPopoverContent}
+            >
+              <button type="button" className="wd-pill wd-pill-pending">
+                <i className="wd-dot is-pending" />
+                <span>{freshPending.length} 项待处理</span>
+              </button>
+            </Popover>
+          )}
+          {todayDoneRuns > 0 && (
+            <button
+              type="button"
+              className="wd-pill wd-pill-muted"
+              onClick={() => hub?.workbench?.openEmployee("board")}
+            >
+              <span>今日完成 {todayDoneRuns}</span>
+            </button>
+          )}
         </div>
 
-        <div className="wd-pulse-right">
-          <div className="wd-channel-pills">
-            <span className="wd-channel-pill">
+        <div className="wd-top-right" data-world-ui>
+          <div className="wd-status-cluster" aria-label="本机通道与订阅状态">
+            <span className="wd-status-seg">
               <i
                 className={`wd-dot${hub?.workbench?.desktopOnline ? " is-online" : ""}`}
               />
@@ -1173,101 +400,42 @@ export function WorkspaceDashboard({
                 const used = sessions.filter((s) => s.engine === engine).length;
                 const cap = localActivity.parallel ? 2 : 1;
                 return (
-                  <span key={engine} className="wd-channel-pill">
-                    <i className={`wd-dot${used > 0 ? " is-busy" : " is-online"}`} />
+                  <span key={engine} className="wd-status-seg">
+                    <i
+                      className={`wd-dot${used > 0 ? " is-busy" : " is-online"}`}
+                    />
                     {engineNames[engine] || engine} {used}/{cap}
                   </span>
                 );
               })
             ) : data?.slots ? (
-              <span className="wd-channel-pill">
+              <span className="wd-status-seg">
                 <i className="wd-dot is-online" />
                 订阅槽位 {data.slots.busy}/{data.slots.total}
               </span>
             ) : null}
           </div>
 
-          <Button
-            size="small"
-            type="text"
-            icon={<ReloadOutlined />}
-            aria-label="刷新指挥舱"
-            loading={dashboardQuery.isFetching}
-            onClick={() => void dashboardQuery.refetch()}
-          />
-          <Popover
-            trigger="click"
-            placement="bottomRight"
-            title="自定义指挥舱卡片"
-            content={prefPopoverContent}
+          <button
+            type="button"
+            className="wd-pill"
+            aria-label="展开站点 AI 功能浮卡"
+            onClick={() => setShowShowcase(true)}
           >
-            <Button
-              size="small"
-              type="text"
-              icon={<SettingOutlined />}
-              aria-label="自定义指挥舱卡片"
-            />
-          </Popover>
-          <Segmented
-            size="small"
-            aria-label="切换首页视图"
-            value="dashboard"
-            onChange={(val) => setViewMode(val as WorkspaceDashboardViewMode)}
-            options={[
-              {
-                value: "dashboard",
-                label: "指挥舱",
-                icon: <DashboardOutlined />,
-              },
-              { value: "zen", label: "极简", icon: <AppstoreOutlined /> },
-            ]}
-          />
+            <CompassOutlined />
+            <span>功能探索</span>
+          </button>
         </div>
       </header>
 
-      {dashboardQuery.error && (
-        <div style={{ pointerEvents: "auto" }} data-world-ui>
-          <Alert
-            type="error"
-            showIcon
-            title={dashboardQuery.error.message}
-            action={
-              <Button size="small" onClick={() => void dashboardQuery.refetch()}>
-                重试
-              </Button>
-            }
-          />
-        </div>
-      )}
-
-      {/* 核心 3 栏 Bento 主视区 */}
-      <div className="wd-bento-scroll" data-world-ui>
-        {dashboardQuery.isLoading && !data ? (
-          <div style={{ display: "grid", placeItems: "center", height: 180 }}>
-            <Spin />
-          </div>
-        ) : (
-          <div className="wd-bento-grid">
-            {colGroups.left.length > 0 && (
-              <div className="wd-col-left">
-                {colGroups.left.map((id) => renderCard(id))}
-              </div>
-            )}
-            {colGroups.mid.length > 0 && (
-              <div className="wd-col-mid">
-                {colGroups.mid.map((id) => renderCard(id))}
-              </div>
-            )}
-            {colGroups.right.length > 0 && (
-              <div className="wd-col-right">
-                {colGroups.right.map((id) => renderCard(id))}
-              </div>
-            )}
-          </div>
-        )}
+      {/* 中上方纯净居中问候语，大面积留白让星环 100% 通透呼吸 */}
+      <div className="wd-center-hero">
+        <h2 className="wd-hero-title">
+          {buildWorkspaceHeroHeadline(displayName, runningTasks.length)}
+        </h2>
       </div>
 
-      {/* 高频产线快启栏 */}
+      {/* 底部高频产线快启栏 */}
       <div className="wd-quick-bar" data-world-ui aria-label="高频产线快启">
         <button
           type="button"

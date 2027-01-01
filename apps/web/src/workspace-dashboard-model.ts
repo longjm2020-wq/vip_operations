@@ -3,6 +3,7 @@ import {
   workspaceDashboardCardIds,
   type WorkspaceDashboardCardId,
   type WorkspaceDashboardDailyPoint,
+  type WorkspaceDashboardPendingItem,
   type WorkspaceDashboardPref,
 } from "../../../packages/contracts/src/workspace-dashboard.js";
 
@@ -233,4 +234,66 @@ export function buildGreetingByHour(hour = new Date().getHours()): string {
   if (hour < 14) return "中午好";
   if (hour < 18) return "下午好";
   return "晚上好";
+}
+
+/** 剔除任务标题中「【任务创作规格】」及其后的机器拼接参数，为空时回退原文。 */
+export function stripTaskSpecSuffix(text: string): string {
+  const raw = String(text || "");
+  const stripped = raw
+    .replace(/\s*【任务创作规格】[\s\S]*$/u, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return stripped || raw.replace(/\s+/g, " ").trim();
+}
+
+const TASK_INPUT_FRESH_MS = 48 * 3600 * 1000;
+const TASK_ATTENTION_FRESH_MS = 24 * 3600 * 1000;
+
+/** 过滤陈年废弃的待核对/待补充任务，保留目标待确认/阻塞与近期任务待办。 */
+export function selectFreshPendingActions(
+  items: WorkspaceDashboardPendingItem[],
+  nowMs = Date.now(),
+): WorkspaceDashboardPendingItem[] {
+  const timeOf = (iso: string) => {
+    const ts = new Date(iso).getTime();
+    return Number.isFinite(ts) ? ts : NaN;
+  };
+  const isGoal = (item: WorkspaceDashboardPendingItem) =>
+    item.kind === "goal_review" || item.kind === "goal_blocked";
+
+  const kept = items.filter((item) => {
+    if (isGoal(item)) return true;
+    const ts = timeOf(item.updatedAt);
+    if (!Number.isFinite(ts)) return false;
+    const ageMs = nowMs - ts;
+    if (item.kind === "task_input") return ageMs <= TASK_INPUT_FRESH_MS;
+    if (item.kind === "task_attention") return ageMs <= TASK_ATTENTION_FRESH_MS;
+    return false;
+  });
+
+  return kept.sort((a, b) => {
+    const ga = isGoal(a) ? 0 : 1;
+    const gb = isGoal(b) ? 0 : 1;
+    if (ga !== gb) return ga - gb;
+    const ta = timeOf(a.updatedAt);
+    const tb = timeOf(b.updatedAt);
+    if (Number.isFinite(ta) && Number.isFinite(tb)) return tb - ta;
+    if (Number.isFinite(tb)) return 1;
+    if (Number.isFinite(ta)) return -1;
+    return 0;
+  });
+}
+
+/** 生成首页居中纯净问候标题，空闲态保持克制、运行态轻声告知进度。 */
+export function buildWorkspaceHeroHeadline(
+  displayName: string,
+  activeTasks: number,
+  hour?: number,
+): string {
+  const greeting = buildGreetingByHour(hour);
+  const name = displayName.trim() || "主人";
+  if (activeTasks > 0) {
+    return `${greeting}，${name}，${activeTasks} 项任务正在后台推进`;
+  }
+  return `${greeting}，${name}，XUTI 智能工作台已就绪`;
 }
