@@ -32,7 +32,10 @@ import { AgentFileLink } from "./assistant-agent-panel";
 import { ArtifactCard, teamActive } from "./assistant-team-panel";
 import {
   filterEmployeeBoardTasks,
+  formatDispatchModeLabel,
+  formatPlanSourceLabel,
   groupTasksByBoardColumn,
+  summarizeBoardDispatch,
   summarizeEmployeeBoard,
   taskProgressPercent,
   type EmployeeBoardFilters,
@@ -119,6 +122,8 @@ export function AssistantEmployeeBoard({
   const [fullscreen, setFullscreen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [busyId, setBusyId] = useState<string>();
+  const [ratingBusy, setRatingBusy] = useState(false);
+  const [ratingError, setRatingError] = useState("");
   const [detailTaskId, setDetailTaskId] = useState<string>();
   const [filters, setFilters] = useState<EmployeeBoardFilters>({
     search: "",
@@ -144,6 +149,7 @@ export function AssistantEmployeeBoard({
     [employees],
   );
   const summary = useMemo(() => summarizeEmployeeBoard(tasks), [tasks]);
+  const dispatchSummary = useMemo(() => summarizeBoardDispatch(tasks), [tasks]);
   const filtered = useMemo(
     () => filterEmployeeBoardTasks(tasks, filters),
     [tasks, filters],
@@ -164,6 +170,21 @@ export function AssistantEmployeeBoard({
       detailSummary && teamActive(detailSummary.status) ? 5000 : false,
   });
   const detailTask = detailQuery.data ?? detailSummary;
+
+  const handleRate = async (taskId: string, rating: "accept" | "reject") => {
+    setRatingBusy(true);
+    setRatingError("");
+    try {
+      await api(`${root}/tasks/${encodeURIComponent(taskId)}/rating`, "POST", {
+        rating,
+      });
+      await Promise.all([detailQuery.refetch(), refresh()]);
+    } catch (err) {
+      setRatingError((err as Error).message);
+    } finally {
+      setRatingBusy(false);
+    }
+  };
 
   const handleControl = async (
     taskId: string,
@@ -291,6 +312,57 @@ export function AssistantEmployeeBoard({
         </div>
       </div>
 
+      {(dispatchSummary.trackedTasks > 0 || dispatchSummary.tokensTotal > 0) && (
+        <div
+          className="employee-board-dispatch-bar"
+          aria-label="调度与费用回执摘要"
+        >
+          <span>
+            并行 <strong>{dispatchSummary.activeSteps}</strong>
+            {dispatchSummary.waitingSteps > 0
+              ? ` · 等待 ${dispatchSummary.waitingSteps}`
+              : ""}
+          </span>
+          {dispatchSummary.peakParallel > 0 && (
+            <span>
+              峰值并发 <strong>{dispatchSummary.peakParallel}</strong>
+            </span>
+          )}
+          {dispatchSummary.slots != null && (
+            <span>
+              订阅槽位{" "}
+              <strong>
+                {dispatchSummary.busy ?? 0}/{dispatchSummary.slots}
+              </strong>
+            </span>
+          )}
+          <span>
+            核验 代码 <strong>{dispatchSummary.codeChecksTotal}</strong> / 模型{" "}
+            <strong>{dispatchSummary.modelChecksTotal}</strong>
+          </span>
+          {dispatchSummary.reusedTotal > 0 && (
+            <span>
+              复用 <strong>{dispatchSummary.reusedTotal}</strong>
+            </span>
+          )}
+          {dispatchSummary.recoveriesTotal > 0 && (
+            <span>
+              恢复 <strong>{dispatchSummary.recoveriesTotal}</strong>
+            </span>
+          )}
+          {(dispatchSummary.tokensTotal > 0 ||
+            dispatchSummary.costRmbTotal > 0) && (
+            <span>
+              费用{" "}
+              <strong>
+                {dispatchSummary.exactCostCalls === 0 ? "估 " : ""}¥
+                {dispatchSummary.costRmbTotal.toFixed(2)}
+              </strong>
+            </span>
+          )}
+        </div>
+      )}
+
       {error && (
         <Alert
           type="error"
@@ -342,11 +414,35 @@ export function AssistantEmployeeBoard({
                     return (
                       <article key={task.id} className="employee-board-card">
                         <div className="employee-board-card-top">
-                          <span
-                            className={`employee-board-origin origin-${task.origin}`}
-                          >
-                            {task.origin === "dispatch" ? "执行群" : "直接交办"}
-                          </span>
+                          <div className="employee-board-card-badges">
+                            <span
+                              className={`employee-board-origin origin-${task.origin}`}
+                            >
+                              {task.origin === "dispatch" ? "执行群" : "直接交办"}
+                            </span>
+                            {task.dispatchInfo && (
+                              <Tag className="employee-board-mini-tag">
+                                {formatDispatchModeLabel(task.dispatchInfo.mode)}
+                              </Tag>
+                            )}
+                            {task.dispatchInfo?.plan === "reuse" && (
+                              <Tag
+                                color="cyan"
+                                className="employee-board-mini-tag"
+                              >
+                                复用流程
+                              </Tag>
+                            )}
+                            {task.dispatchInfo &&
+                              task.dispatchInfo.reused > 0 && (
+                                <Tag
+                                  color="blue"
+                                  className="employee-board-mini-tag"
+                                >
+                                  复用 ×{task.dispatchInfo.reused}
+                                </Tag>
+                              )}
+                          </div>
                           <Tag color={taskTagColor(task)}>
                             {taskStatusText(task)}
                           </Tag>
@@ -387,13 +483,26 @@ export function AssistantEmployeeBoard({
                           <span title={task.stage}>{task.stage}</span>
                           <small>
                             {stepTotal > 0 ? `步骤 ${stepDone}/${stepTotal} · ` : ""}
+                            {task.dispatchInfo
+                              ? active
+                                ? `并行 ${task.dispatchInfo.active}/${task.dispatchInfo.capacity} · `
+                                : task.dispatchInfo.peak > 0
+                                  ? `峰值 ${task.dispatchInfo.peak} · `
+                                  : ""
+                              : ""}
                             调用 {task.modelCalls}/{task.maxModelCalls}
-                            {task.tokenLedger && task.tokenLedger.totalTokens > 0
+                            {task.dispatchInfo &&
+                            task.dispatchInfo.recoveries > 0
+                              ? ` · 恢复 ${task.dispatchInfo.recoveries}`
+                              : ""}
+                            {task.tokenLedger &&
+                            (task.tokenLedger.totalTokens > 0 ||
+                              task.tokenLedger.costRmb > 0)
                               ? ` · ${
                                   task.tokenLedger.totalTokens >= 1000
                                     ? `${(task.tokenLedger.totalTokens / 1000).toFixed(1)}k`
                                     : task.tokenLedger.totalTokens
-                                } · ¥${task.tokenLedger.costRmb.toFixed(2)}`
+                                } · ${task.tokenLedger.exactCostCalls === 0 ? "估 " : ""}¥${task.tokenLedger.costRmb.toFixed(2)}${task.tokenLedger.cacheHitRate > 0 ? ` · 缓存 ${task.tokenLedger.cacheHitRate}%` : ""}`
                               : ""}
                             {resultCount > 0 ? ` · 产物 ${resultCount}` : ""}
                             {" · "}
@@ -474,7 +583,10 @@ export function AssistantEmployeeBoard({
 
       <Modal
         open={!!detailTaskId}
-        onCancel={() => setDetailTaskId(undefined)}
+        onCancel={() => {
+          setDetailTaskId(undefined);
+          setRatingError("");
+        }}
         title={detailTask ? `任务详情 · ${taskStatusText(detailTask)}` : "任务详情"}
         footer={
           detailTask ? (
@@ -513,6 +625,109 @@ export function AssistantEmployeeBoard({
             {detailTask.error && (
               <Alert type="warning" showIcon title={detailTask.error} />
             )}
+            {ratingError && (
+              <Alert type="error" showIcon title={ratingError} />
+            )}
+            {detailTask.dispatchInfo && (
+              <div className="employee-board-detail-block employee-board-dispatch-detail">
+                <div className="employee-board-dispatch-head">
+                  <strong>调度与费用回执</strong>
+                  {detailTask.dispatchInfo.rating && (
+                    <Tag
+                      color={
+                        detailTask.dispatchInfo.rating === "accept"
+                          ? "success"
+                          : "error"
+                      }
+                    >
+                      {detailTask.dispatchInfo.rating === "accept"
+                        ? "已采纳"
+                        : "已停用复用"}
+                    </Tag>
+                  )}
+                </div>
+                <div className="employee-board-dispatch-grid">
+                  <span>
+                    验收模式：{formatDispatchModeLabel(detailTask.dispatchInfo.mode)}
+                  </span>
+                  <span>
+                    规划方式：{formatPlanSourceLabel(detailTask.dispatchInfo.plan)}
+                  </span>
+                  <span>
+                    并发上限 / 峰值：{detailTask.dispatchInfo.capacity} /{" "}
+                    {detailTask.dispatchInfo.peak}
+                  </span>
+                  <span>
+                    核验次数：代码 {detailTask.dispatchInfo.codeChecks} / 模型{" "}
+                    {detailTask.dispatchInfo.modelChecks}
+                  </span>
+                  <span>
+                    复用 / 恢复：{detailTask.dispatchInfo.reused} /{" "}
+                    {detailTask.dispatchInfo.recoveries}
+                  </span>
+                  {detailTask.dispatchInfo.slots != null && (
+                    <span>
+                      订阅槽位：{detailTask.dispatchInfo.busy ?? 0}/
+                      {detailTask.dispatchInfo.slots}
+                    </span>
+                  )}
+                  {detailTask.tokenLedger && (
+                    <span>
+                      费用回执：
+                      {detailTask.tokenLedger.exactCostCalls === 0 ? "估 " : ""}¥
+                      {detailTask.tokenLedger.costRmb.toFixed(3)}（
+                      {detailTask.tokenLedger.totalTokens.toLocaleString()} Tokens
+                      {detailTask.tokenLedger.cacheHitRate > 0
+                        ? ` · 缓存 ${detailTask.tokenLedger.cacheHitRate}%`
+                        : ""}
+                      ）
+                    </span>
+                  )}
+                </div>
+                {detailTask.status === "DONE" && (
+                  <div className="employee-board-rating-actions">
+                    <Button
+                      size="small"
+                      type={
+                        detailTask.dispatchInfo.rating === "accept"
+                          ? "primary"
+                          : "default"
+                      }
+                      loading={ratingBusy}
+                      onClick={() => void handleRate(detailTask.id, "accept")}
+                    >
+                      采纳交付
+                    </Button>
+                    <Button
+                      size="small"
+                      danger
+                      type={
+                        detailTask.dispatchInfo.rating === "reject"
+                          ? "primary"
+                          : "default"
+                      }
+                      loading={ratingBusy}
+                      onClick={() => void handleRate(detailTask.id, "reject")}
+                    >
+                      退回（停用复用）
+                    </Button>
+                  </div>
+                )}
+              </div>
+            )}
+            {!!detailTask.dispatchInfo?.facts?.length && (
+              <div className="employee-board-detail-block">
+                <strong>已提取关键事实</strong>
+                <ul className="employee-board-detail-facts">
+                  {detailTask.dispatchInfo.facts.map((item) => (
+                    <li key={item.stepId}>
+                      <small>{item.stepId}</small>
+                      <span>{item.facts.join("；")}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
             {detailTask.plan && (
               <div className="employee-board-detail-block">
                 <strong>执行方案</strong>
@@ -533,7 +748,9 @@ export function AssistantEmployeeBoard({
                         {detailTask.members.find((m) => m.id === step.memberId)
                           ?.name || step.memberId}
                         {step.model ? ` · 模型：${step.model}` : ""}
+                        {step.auditReason ? ` · 验收原因：${step.auditReason}` : ""}
                       </small>
+                      {step.routeReason && <small>{step.routeReason}</small>}
                       {step.review && <p>验收：{step.review}</p>}
                       {step.error && <p>{step.error}</p>}
                     </li>

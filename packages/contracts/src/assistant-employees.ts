@@ -19,12 +19,23 @@ export const employeeKinds = [
   "research",
   "custom",
 ] as const;
-export const employeeReviewModes = ["fast", "strict"] as const;
+export const employeeReviewModes = ["adaptive", "fast", "final_only", "strict"] as const;
+export const employeeReviewOptions = [
+  { value: "adaptive", label: "智能验收", title: "复杂、研究、关键交付和返工独立复审，批量图片按组试修抽检，常规文字由代码核验" },
+  { value: "fast", label: "快速直出", title: "代码检查后交付，逐张精修仍需首图模型验收" },
+  { value: "final_only", label: "仅终审", title: "代码检查中间步骤，合并审核最终交付，样图仍需先验收" },
+  { value: "strict", label: "严格验收", title: "每步独立模型复审，目标任务强制使用" },
+] as const;
 export const employeeWritingTemplates = [
   { title: "商品卖点", prefix: "根据以下商品资料写一份卖点文案：", instruction: "把已给出的商品事实转为卖点与适用场景，保留款号、颜色、版型和限制。" },
   { title: "社媒短文", prefix: "根据以下素材写一篇社媒短文：", instruction: "结合给定受众与素材，一次交付标题、正文和行动建议。" },
   { title: "周度复盘", prefix: "根据以下数据写一份周度复盘：", instruction: "按数据表现、可能原因和下周行动整理周报，区分事实与推断，缺失数据不外推。" },
 ] as const;
+export const employeeInspectionGoal = "检查上传图片的尺寸、文件大小、亮度、整体色彩与重复项，输出素材体检报告。";
+export const employeeReuseRetouchGoal = "逐张精修，优先沿用相同原图和相同设置下已验收的成品。其余原图先验样图再处理。";
+export const isRetouchPreset = (goal: string) =>
+  goal === employeeSampleRetouchGoal || goal === employeeReuseRetouchGoal;
+export const employeeBatchPrefix = "【逐项执行】";
 export const employeeSampleRetouchGoal =
   "逐张精修所附商品原图，每张独立输出一张成品。先对首张做模型验收，通过后并行处理其余图片。保留服装原色、版型、面料纹理和人物身份，仅清理杂点和多余褶皱。";
 export type EmployeeReviewMode = (typeof employeeReviewModes)[number];

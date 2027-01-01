@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   boardColumnOf,
   filterEmployeeBoardTasks,
+  formatDispatchModeLabel,
+  formatPlanSourceLabel,
   groupTasksByBoardColumn,
+  summarizeBoardDispatch,
   summarizeEmployeeBoard,
   taskProgressPercent,
 } from "../../apps/web/src/assistant-employee-board-model.js";
@@ -124,5 +127,112 @@ describe("assistant-employee-board-model", () => {
       ),
     ).toBe(50);
     expect(taskProgressPercent(makeTask({ status: "QUEUED" }))).toBe(8);
+  });
+
+  it("summarizes dispatch metrics, latest slot telemetry, cost receipts and labels", () => {
+    expect(formatDispatchModeLabel("adaptive")).toBe("智能验收");
+    expect(formatDispatchModeLabel("final_only")).toBe("仅终审");
+    expect(formatDispatchModeLabel("fast")).toBe("快速直出");
+    expect(formatDispatchModeLabel("strict")).toBe("严格验收");
+    expect(formatPlanSourceLabel("direct")).toBe("免规划直达");
+    expect(formatPlanSourceLabel("reuse")).toBe("复用工作流");
+    expect(formatPlanSourceLabel("model")).toBe("模型规划");
+
+    const ledgerBase = {
+      calls: 2,
+      inputTokens: 800,
+      outputTokens: 200,
+      reasoningTokens: 0,
+      cachedTokens: 0,
+      totalTokens: 1000,
+      costRmb: 0.125,
+      exactCostCalls: 0,
+      cacheHitRate: 0,
+      reworkTokens: 0,
+      reworkCostRmb: 0,
+      estimatedSavedRmb: 0,
+      localSilentJobs: 0,
+      codeRefereeBlocked: 0,
+      cascadeEscalations: 0,
+      contextFoldedChars: 0,
+      budgetLimitRmb: 12,
+      budgetWarned: false,
+      budgetExceeded: false,
+      recommendedRoute: "cloud_tiered" as const,
+      routeReason: "",
+      byPurpose: {
+        plan: { calls: 0, inputTokens: 0, outputTokens: 0, reasoningTokens: 0, cachedTokens: 0, totalTokens: 0, costRmb: 0, exactCostCalls: 0 },
+        knowledge: { calls: 0, inputTokens: 0, outputTokens: 0, reasoningTokens: 0, cachedTokens: 0, totalTokens: 0, costRmb: 0, exactCostCalls: 0 },
+        execute: { calls: 0, inputTokens: 0, outputTokens: 0, reasoningTokens: 0, cachedTokens: 0, totalTokens: 0, costRmb: 0, exactCostCalls: 0 },
+        review: { calls: 0, inputTokens: 0, outputTokens: 0, reasoningTokens: 0, cachedTokens: 0, totalTokens: 0, costRmb: 0, exactCostCalls: 0 },
+        rework: { calls: 0, inputTokens: 0, outputTokens: 0, reasoningTokens: 0, cachedTokens: 0, totalTokens: 0, costRmb: 0, exactCostCalls: 0 },
+      },
+      byModel: [],
+      byEmployee: [],
+    };
+
+    const summary = summarizeBoardDispatch([
+      makeTask({
+        id: "old-live",
+        status: "RUNNING",
+        updatedAt: "2027-01-01T10:00:00.000Z",
+        dispatchInfo: {
+          mode: "adaptive",
+          plan: "model",
+          slots: 2,
+          busy: 1,
+          capacity: 2,
+          peak: 2,
+          waiting: 1,
+          active: 2,
+          codeChecks: 1,
+          modelChecks: 1,
+          recoveries: 1,
+          reused: 0,
+        },
+        tokenLedger: ledgerBase,
+      }),
+      makeTask({
+        id: "latest-done",
+        status: "DONE",
+        updatedAt: "2027-01-01T12:00:00.000Z",
+        dispatchInfo: {
+          mode: "final_only",
+          plan: "reuse",
+          slots: 4,
+          busy: 3,
+          capacity: 4,
+          peak: 3,
+          waiting: 2,
+          active: 1,
+          codeChecks: 3,
+          modelChecks: 1,
+          recoveries: 0,
+          reused: 2,
+        },
+        tokenLedger: {
+          ...ledgerBase,
+          totalTokens: 500,
+          costRmb: 0.05,
+          exactCostCalls: 1,
+        },
+      }),
+    ]);
+
+    expect(summary).toEqual({
+      activeSteps: 2,
+      waitingSteps: 1,
+      peakParallel: 3,
+      slots: 4,
+      busy: 3,
+      reusedTotal: 2,
+      codeChecksTotal: 4,
+      modelChecksTotal: 2,
+      recoveriesTotal: 1,
+      tokensTotal: 1500,
+      costRmbTotal: 0.175,
+      exactCostCalls: 1,
+      trackedTasks: 2,
+    });
   });
 });

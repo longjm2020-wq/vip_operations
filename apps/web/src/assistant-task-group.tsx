@@ -48,6 +48,10 @@ import {
   useAgentAttachmentUpload,
   type AgentOptions,
 } from "./assistant-agent-panel";
+import {
+  formatDispatchModeLabel,
+  formatPlanSourceLabel,
+} from "./assistant-employee-board-model";
 import { teamActive } from "./assistant-team-panel";
 import type { DesktopState } from "../../../packages/contracts/src/assistant-desktop";
 import {
@@ -59,6 +63,7 @@ import {
 import type { AgentFile } from "../../../packages/contracts/src/assistant-agent";
 import {
   employeeKindLabels,
+  employeeReviewOptions,
   maxEmployeesPerTask,
   type Employee,
   type EmployeeCatalog,
@@ -295,7 +300,7 @@ export function TaskGroupListView({
   employeeIds,
   sending,
   submitError,
-  reviewMode = "fast",
+  reviewMode = "adaptive",
   onReviewModeChange,
   viewMode = "groups",
   onViewModeChange,
@@ -540,9 +545,7 @@ export function TaskGroupListView({
               <TeamOutlined /> 新建任务执行群
             </strong>
             <span>
-              {reviewMode === "strict"
-                ? "按需精准拉入必需员工 + 质检员独立复审"
-                : "按需精准拉入必需员工，通过 0-Token 代码校验后快速直出"}
+              {employeeReviewOptions.find((item) => item.value === reviewMode)?.title}
             </span>
           </div>
 
@@ -555,13 +558,8 @@ export function TaskGroupListView({
                 size="small"
                 value={reviewMode}
                 disabled={sending}
-                onChange={(val) =>
-                  onReviewModeChange(val === "strict" ? "strict" : "fast")
-                }
-                options={[
-                  { value: "fast", label: "快速直出（推荐）" },
-                  { value: "strict", label: "严格验收" },
-                ]}
+                onChange={(val) => onReviewModeChange(val as EmployeeReviewMode)}
+                options={[...employeeReviewOptions]}
               />
             </div>
           )}
@@ -1030,6 +1028,27 @@ export function TaskGroupRoomView({
     }
   };
 
+  const runRate = async (rating: "accept" | "reject") => {
+    if (busyAction) return;
+    setBusyAction("rating");
+    try {
+      await api(`${root}/tasks/${encodeURIComponent(task.id)}/rating`, "POST", {
+        rating,
+      });
+      await Promise.all([
+        detail.refetch(),
+        queryClient.invalidateQueries({ queryKey: ["employee-tasks", user.id] }),
+      ]);
+      message.success(
+        rating === "accept" ? "已采纳本次交付" : "已退回并停用后续复用",
+      );
+    } catch (e) {
+      message.error((e as Error).message);
+    } finally {
+      setBusyAction("");
+    }
+  };
+
   const sendSupplement = async () => {
     if (
       !task.inputRequestId ||
@@ -1145,6 +1164,27 @@ export function TaskGroupRoomView({
               原班追派
             </Button>
           )}
+          {task.status === "DONE" && task.dispatchInfo && (
+            <>
+              <Button
+                size="small"
+                type={task.dispatchInfo.rating === "accept" ? "primary" : "default"}
+                loading={busyAction === "rating"}
+                onClick={() => void runRate("accept")}
+              >
+                {task.dispatchInfo.rating === "accept" ? "已采纳" : "采纳"}
+              </Button>
+              <Button
+                size="small"
+                danger
+                type={task.dispatchInfo.rating === "reject" ? "primary" : "default"}
+                loading={busyAction === "rating"}
+                onClick={() => void runRate("reject")}
+              >
+                {task.dispatchInfo.rating === "reject" ? "已停用复用" : "停用复用"}
+              </Button>
+            </>
+          )}
           {running && (
             <>
               <Button
@@ -1197,6 +1237,20 @@ export function TaskGroupRoomView({
               ))
             )}
           </div>
+          {task.dispatchInfo && (
+            <span className="task-group-call-counter">
+              {formatDispatchModeLabel(task.dispatchInfo.mode)} ·{" "}
+              {formatPlanSourceLabel(task.dispatchInfo.plan)} · 峰值{" "}
+              {task.dispatchInfo.peak} · 核验 {task.dispatchInfo.codeChecks}/
+              {task.dispatchInfo.modelChecks}
+              {task.dispatchInfo.reused > 0
+                ? ` · 复用 ${task.dispatchInfo.reused}`
+                : ""}
+              {task.dispatchInfo.recoveries > 0
+                ? ` · 恢复 ${task.dispatchInfo.recoveries}`
+                : ""}
+            </span>
+          )}
           {task.steps.length > 0 && (
             <button
               type="button"
@@ -1227,6 +1281,7 @@ export function TaskGroupRoomView({
                   </span>
                   <small>
                     {mName} · {stepStatusLabels[s.status] || s.status}
+                    {s.auditReason ? ` · ${s.auditReason}` : ""}
                   </small>
                 </div>
               );

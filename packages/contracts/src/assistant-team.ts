@@ -513,7 +513,25 @@ export type TeamTokenLedger = TeamTokenUsageBucket & {
   byEmployee: TeamTokenEmployeeBreakdown[];
 };
 
+export type TeamDispatchInfo = {
+  mode: "fast" | "adaptive" | "final_only" | "strict";
+  rating?: "accept" | "reject";
+  plan: "direct" | "model" | "reuse";
+  slots?: number;
+  busy?: number;
+  capacity: number;
+  peak: number;
+  waiting: number;
+  active: number;
+  codeChecks: number;
+  modelChecks: number;
+  recoveries: number;
+  reused: number;
+  workflowId?: string;
+  facts?: { stepId: string; facts: string[]; fileIds: string[] }[];
+};
 export type TeamStep = TeamPlanStep & {
+  auditReason?: string;
   status: TeamStepStatus;
   needsInput?: boolean;
   attempts: number;
@@ -590,5 +608,6 @@ export type TeamRun = {
   groupName?: string;
   activeEmployeeIds?: string[];
   groupMessages?: TeamGroupMessage[];
+  dispatchInfo?: TeamDispatchInfo;
   tokenLedger?: TeamTokenLedger;
 };

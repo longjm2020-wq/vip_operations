@@ -1,3 +1,4 @@
+import { employeeReviewOptions, type EmployeeReviewMode } from "../../../packages/contracts/src/assistant-employees";
 import { useEffect, useMemo, useState } from "react";
 import {
   Button,
@@ -15,7 +16,6 @@ import {
   EnvironmentOutlined,
   HistoryOutlined,
   PictureOutlined,
-  SafetyCertificateOutlined,
   SkinOutlined,
   SlidersOutlined,
   SoundOutlined,
@@ -786,7 +786,7 @@ export function ComposerCreativeTriggers({
   disabled,
   pickingLocalFolder,
   reviewMode,
-  onToggleReviewMode,
+  onReviewModeChange,
   showCarryHistory,
   carryHistory,
   onToggleCarryHistory,
@@ -799,8 +799,8 @@ export function ComposerCreativeTriggers({
   selectedAssetCount: number;
   disabled?: boolean;
   pickingLocalFolder?: boolean;
-  reviewMode?: "fast" | "strict";
-  onToggleReviewMode?: () => void;
+  reviewMode?: EmployeeReviewMode;
+  onReviewModeChange?: (value: EmployeeReviewMode) => void;
   showCarryHistory?: boolean;
   carryHistory?: boolean;
   onToggleCarryHistory?: () => void;
@@ -858,26 +858,11 @@ export function ComposerCreativeTriggers({
           </Button>
         </Tooltip>
       )}
-      {onToggleReviewMode && (
-        <Tooltip
-          title={
-            reviewMode === "strict"
-              ? "已开启严格验收：额外拉入质检员独立复审（点击切回快速直出）"
-              : "快速直出通过代码检查后跳过模型复审，逐张精修的首图仍由模型验收。点击切换严格验收。"
-          }
-        >
-          <Button
-            size="small"
-            type="text"
-            className={`composer-creative-btn${reviewMode === "strict" ? " is-active" : ""}`}
-            icon={<SafetyCertificateOutlined />}
-            aria-label="切换验收模式"
-            aria-pressed={reviewMode === "strict"}
-            disabled={disabled}
-            onClick={onToggleReviewMode}
-          >
-            <span>{reviewMode === "strict" ? "严格验收" : "快速直出"}</span>
-          </Button>
+      {onReviewModeChange && (
+        <Tooltip title={employeeReviewOptions.find((item) => item.value === reviewMode)?.title}>
+          <Select size="small" aria-label="切换验收模式" value={reviewMode}
+            disabled={disabled} options={[...employeeReviewOptions]} onChange={onReviewModeChange}
+            popupMatchSelectWidth={132} />
         </Tooltip>
       )}
       {showCarryHistory && onToggleCarryHistory && (

@@ -1,7 +1,109 @@
 import type { EmployeeTask } from "../../../packages/contracts/src/assistant-employees.js";
+import type { TeamDispatchInfo } from "../../../packages/contracts/src/assistant-team.js";
 
 /** 任务看板四列泳道标识。 */
 export type EmployeeBoardColumnKey = "queued" | "running" | "needs_user" | "done";
+
+/** 看板顶部调度与费用汇总。 */
+export type EmployeeBoardDispatchSummary = {
+  activeSteps: number;
+  waitingSteps: number;
+  peakParallel: number;
+  slots?: number;
+  busy?: number;
+  reusedTotal: number;
+  codeChecksTotal: number;
+  modelChecksTotal: number;
+  recoveriesTotal: number;
+  tokensTotal: number;
+  costRmbTotal: number;
+  exactCostCalls: number;
+  trackedTasks: number;
+};
+
+const dispatchModeLabels: Record<TeamDispatchInfo["mode"], string> = {
+  adaptive: "智能验收",
+  fast: "快速直出",
+  final_only: "仅终审",
+  strict: "严格验收",
+};
+
+const planSourceLabels: Record<TeamDispatchInfo["plan"], string> = {
+  direct: "免规划直达",
+  reuse: "复用工作流",
+  model: "模型规划",
+};
+
+/** 格式化验收模式中文标签。 */
+export function formatDispatchModeLabel(
+  mode?: TeamDispatchInfo["mode"],
+): string {
+  return mode ? dispatchModeLabels[mode] || mode : "未记录";
+}
+
+/** 格式化规划来源中文标签。 */
+export function formatPlanSourceLabel(
+  plan?: TeamDispatchInfo["plan"],
+): string {
+  return plan ? planSourceLabels[plan] || plan : "未记录";
+}
+
+/** 汇总所有任务中的实时并行度、复用、核验、恢复与费用回执。 */
+export function summarizeBoardDispatch(
+  tasks: EmployeeTask[],
+): EmployeeBoardDispatchSummary {
+  const summary: EmployeeBoardDispatchSummary = {
+    activeSteps: 0,
+    waitingSteps: 0,
+    peakParallel: 0,
+    reusedTotal: 0,
+    codeChecksTotal: 0,
+    modelChecksTotal: 0,
+    recoveriesTotal: 0,
+    tokensTotal: 0,
+    costRmbTotal: 0,
+    exactCostCalls: 0,
+    trackedTasks: 0,
+  };
+  let latestSlotTime = -Infinity;
+  for (const task of tasks) {
+    const d = task.dispatchInfo;
+    if (d) {
+      summary.trackedTasks += 1;
+      const isLive =
+        task.status === "QUEUED" ||
+        task.status === "PLANNING" ||
+        task.status === "RUNNING" ||
+        task.status === "REVIEWING";
+      if (isLive) {
+        summary.activeSteps += Math.max(0, d.active || 0);
+        summary.waitingSteps += Math.max(0, d.waiting || 0);
+      }
+      summary.peakParallel = Math.max(summary.peakParallel, d.peak || 0);
+      summary.reusedTotal += Math.max(0, d.reused || 0);
+      summary.codeChecksTotal += Math.max(0, d.codeChecks || 0);
+      summary.modelChecksTotal += Math.max(0, d.modelChecks || 0);
+      summary.recoveriesTotal += Math.max(0, d.recoveries || 0);
+      if (typeof d.slots === "number") {
+        const ts = new Date(task.updatedAt).getTime();
+        const safeTs = Number.isFinite(ts) ? ts : 0;
+        if (safeTs >= latestSlotTime) {
+          latestSlotTime = safeTs;
+          summary.slots = d.slots;
+          summary.busy = Math.max(0, d.busy ?? 0);
+        }
+      }
+    }
+    const ledger = task.tokenLedger;
+    if (ledger) {
+      summary.tokensTotal += Math.max(0, ledger.totalTokens || 0);
+      summary.costRmbTotal += Math.max(0, ledger.costRmb || 0);
+      summary.exactCostCalls += Math.max(0, ledger.exactCostCalls || 0);
+    }
+  }
+  summary.costRmbTotal = Math.round(summary.costRmbTotal * 10000) / 10000;
+  return summary;
+}
 
 /** 任务看板过滤条件。 */
 export type EmployeeBoardFilters = {

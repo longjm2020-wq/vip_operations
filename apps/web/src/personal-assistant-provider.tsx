@@ -1,3 +1,4 @@
+import { useEmployeeReviewMode } from "./use-employee-review-mode";
 import {WorkspaceCli} from "./workspace-cli";
 import {
   useCallback,
@@ -134,7 +135,7 @@ import {
   type ComposerCreativeDraft,
 } from "./workspace-media-composer-bar";
 import {
-  employeeSampleRetouchGoal,
+  isRetouchPreset, employeeInspectionGoal,
   type EmployeeDirectory,
   type EmployeeCatalog,
 } from "../../../packages/contracts/src/assistant-employees";
@@ -477,30 +478,8 @@ export function PersonalAssistantProvider({
   const [employeeDrafts, setEmployeeDrafts] = useState<
     Record<string, EmployeeDraft>
   >({});
-  const readEmployeeReviewMode = (uid: string | number): "fast" | "strict" => {
-    try {
-      return localStorage.getItem(`xuti.employee.reviewMode.${uid}`) === "strict"
-        ? "strict"
-        : "fast";
-    } catch {
-      return "fast";
-    }
-  };
-  const [employeeReviewMode, setEmployeeReviewMode] = useState<"fast" | "strict">(
-    () => readEmployeeReviewMode(user.id),
-  );
+  const [employeeReviewMode, changeEmployeeReviewMode] = useEmployeeReviewMode(user.id);
   const [employeeCarryHistory, setEmployeeCarryHistory] = useState(false);
-  const toggleEmployeeReviewMode = () => {
-    setEmployeeReviewMode((prev) => {
-      const next = prev === "fast" ? "strict" : "fast";
-      try {
-        localStorage.setItem(`xuti.employee.reviewMode.${user.id}`, next);
-      } catch {
-        // 忽略存储不可用异常，仅保留本次会话状态
-      }
-      return next;
-    });
-  };
   const [activeThreadId, setActiveThreadId] = useState<string>(() =>
     crypto.randomUUID(),
   );
@@ -568,7 +547,6 @@ export function PersonalAssistantProvider({
     setKnowledgeTarget(undefined);
     setActiveKnowledgeItem("overview");
     setEmployeeDrafts({});
-    setEmployeeReviewMode(readEmployeeReviewMode(user.id));
     setEmployeeCarryHistory(false);
     setWorkspaceToolsOpen(false);
     setWorkspaceChatOpen(false);
@@ -2580,13 +2558,14 @@ export function PersonalAssistantProvider({
             composerCreativeAssets,
             { forceMediaSpec },
           );
-          const sampleRetouch = targetEmp?.kind === "image" && goalText === employeeSampleRetouchGoal;
+          const sampleRetouch = targetEmp?.kind === "image" && isRetouchPreset(goalText);
+          const inspection = targetEmp?.kind === "image" && goalText === employeeInspectionGoal;
           if (sampleRetouch && sampleRetouchHint) {
             setError(sampleRetouchHint);
             return;
           }
           // Keep the exact preset text while sending the selected image settings as structured fields.
-          const finalGoal = sampleRetouch ? goalText : (goalText + builtSpec.promptSuffix).slice(0, 8000);
+          const finalGoal = sampleRetouch || inspection ? goalText : (goalText + builtSpec.promptSuffix).slice(0, 8000);
           const res = await api(
             "/my-workspace/assistant/employees/tasks",
             "POST",
@@ -2603,7 +2582,7 @@ export function PersonalAssistantProvider({
               ...(effectiveEmployeeTarget.mode === "employee"
                 ? { carryHistory: employeeCarryHistory }
                 : {}),
-              ...(builtSpec.creativeSpec
+              ...(!inspection && builtSpec.creativeSpec
                 ? { creativeSpec: builtSpec.creativeSpec }
                 : {}),
             },
@@ -5269,7 +5248,7 @@ export function PersonalAssistantProvider({
                     disabled={busy || voice.listening}
                     pickingLocalFolder={composerPickingFolder}
                     reviewMode={employeeReviewMode}
-                    onToggleReviewMode={toggleEmployeeReviewMode}
+                    onReviewModeChange={changeEmployeeReviewMode}
                     showCarryHistory={draftOverride?.mode === "employee"}
                     carryHistory={employeeCarryHistory}
                     onToggleCarryHistory={() =>

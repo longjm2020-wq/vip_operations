@@ -10,7 +10,8 @@ import {
 import { canonical, fail, hash, parse, type Context } from "../../core.js";
 import {
   employeeMemberId,
-  employeeSampleRetouchGoal,
+  isRetouchPreset,
+  employeeInspectionGoal,
   supportsSampleRetouch,
   employeeProfileSchema,
   employeeSaveSchema,
@@ -698,6 +699,20 @@ export async function readEmployeeTask(
     attachments: files.map(agentFileView),
   };
 }
+export async function rateEmployeeDelivery(c: Context, id: string, raw: unknown) {
+  requireAssistant(c);
+  parse(uuid, id);
+  const { rating } = parse(z.object({rating: z.enum(["accept", "reject"])}).strict(), raw);
+  const changed = await one(db, `UPDATE public.personal_assistant_team_runs r
+    SET state=jsonb_set(jsonb_set(state,'{rating}',to_jsonb($3::text)),
+      '{dispatchInfo,rating}',to_jsonb($3::text))
+    WHERE id=$1::uuid AND user_id=$2::bigint AND status='DONE' AND state ? 'dispatchInfo'
+      AND EXISTS(SELECT 1 FROM public.personal_assistant_employee_tasks t WHERE t.user_id=r.user_id AND t.run_id=r.id)
+    RETURNING id`, id, c.actor.id, rating);
+  if (!changed) fail("NOT_FOUND", "未找到可反馈的本人已完成员工任务", 404);
+  return { id, rating };
+}
+
 export async function listEmployeeTasks(
   c: Context,
   employeeId?: string,
@@ -719,7 +734,7 @@ export async function listEmployeeTasks(
     SELECT r.id,r.status,r.stage,r.summary,r.error_note,r.created_at,r.updated_at,
       jsonb_build_object('engine',r.input->'engine','goal',r.input->'goal','attachmentIds',r.input->'attachmentIds',
         'settings',jsonb_build_object('members','[]'::jsonb)) AS input,
-      jsonb_build_object('phase',r.state->'phase','inputRequestId',r.state->'inputRequestId','tokenLedger',r.state->'tokenLedger') AS state,
+      jsonb_build_object('phase',r.state->'phase','inputRequestId',r.state->'inputRequestId','tokenLedger',r.state->'tokenLedger','dispatchInfo',(r.state->'dispatchInfo') - 'facts') AS state,
       r.state->>'groupName' AS group_name,
       r.state->'activeEmployeeIds' AS active_employee_ids,
       CASE WHEN jsonb_typeof(r.state->'groupMessages')='array' AND jsonb_array_length(r.state->'groupMessages')>0
@@ -933,7 +948,7 @@ export async function createEmployeeTask(
       const targetProfile = employeeProfileSchema.parse(targetRow.profile);
       await requireQueueSpace(tx, c.actor.id);
 
-      const sampleRetouch = body.goal === employeeSampleRetouchGoal && targetProfile.kind === "image";
+      const sampleRetouch = isRetouchPreset(body.goal) && targetProfile.kind === "image";
       if (sampleRetouch && (!supportsSampleRetouch(body.creativeSpec) || body.attachmentIds.length < 2 ||
           body.attachmentIds.length > targetProfile.maxSteps ||
           new Set(body.attachmentIds).size !== body.attachmentIds.length ||
@@ -1106,7 +1121,7 @@ export async function createEmployeeTask(
             dispatch.id,
             dispatch.round - 1,
           )
-        : effectiveOrigin === "direct" && body.employeeId && shouldCarryHistory && body.goal !== employeeSampleRetouchGoal
+        : effectiveOrigin === "direct" && body.employeeId && shouldCarryHistory && !isRetouchPreset(body.goal) && body.goal !== employeeInspectionGoal
           ? await rows(
               tx,
               `SELECT r.input->>'goal' AS goal,r.summary FROM public.personal_assistant_employee_tasks t

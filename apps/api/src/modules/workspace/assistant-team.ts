@@ -211,6 +211,7 @@ export function runView(run: Row, artifacts: TeamArtifact[]): TeamRun {
           acceptance: step.acceptance,
           status: step.status,
           attempts: step.attempts,
+          auditReason: safeText(step.auditReason, 120),
           model: step.model,
           modelId: step.modelId,
           routeReason: safeText(step.routeReason, 500),
@@ -233,6 +234,7 @@ export function runView(run: Row, artifacts: TeamArtifact[]): TeamRun {
     ...(groupName ? { groupName } : {}),
     ...(activeEmployeeIds?.length ? { activeEmployeeIds } : {}),
     ...(groupMessages?.length ? { groupMessages } : {}),
+    ...(run.state?.dispatchInfo ? { dispatchInfo: run.state.dispatchInfo } : {}),
     ...(run.state?.tokenLedger && typeof run.state.tokenLedger === "object"
       ? { tokenLedger: run.state.tokenLedger }
       : {}),

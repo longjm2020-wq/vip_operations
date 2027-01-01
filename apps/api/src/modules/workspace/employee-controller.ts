@@ -47,6 +47,7 @@ import {
   createEmployeeTask,
   readEmployeeTask,
   controlEmployeeTask,
+  rateEmployeeDelivery,
   supplementEmployeeTask,
   continueEmployeeTask,
   deleteEmployeeTask,
@@ -259,6 +260,10 @@ export class AssistantEmployeeController {
   @Header("Cache-Control", "private, no-store")
   task(@Req() request: AuthRequest, @Param("id") id: string) {
     return readEmployeeTask(context(request), id);
+  }
+  @Post("tasks/:id/rating")
+  rateDelivery(@Req() request: AuthRequest, @Param("id") id: string, @Body() body: unknown) {
+    return rateEmployeeDelivery(context(request),id,body);
   }
   @Post("tasks/:id/control")
   control(

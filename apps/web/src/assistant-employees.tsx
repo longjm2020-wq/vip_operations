@@ -1,3 +1,4 @@
+import { useEmployeeReviewMode } from "./use-employee-review-mode";
 import {
   useEffect,
   useMemo,
@@ -75,6 +76,10 @@ import {
 import { AgentFileBridgeButtons } from "./workspace-file-bridge";
 import { ArtifactCard, teamActive } from "./assistant-team-panel";
 import { defaultTaskGroupName } from "../../../packages/contracts/src/assistant-team";
+import {
+  formatDispatchModeLabel,
+  formatPlanSourceLabel,
+} from "./assistant-employee-board-model";
 import { AssistantEmployeeBoard } from "./assistant-employee-board";
 import { TaskGroupListView, TaskGroupRoomView } from "./assistant-task-group";
 import { EvolutionLabModal } from "./assistant-evolution-lab";
@@ -87,6 +92,7 @@ import {
 import {
   employeeKindLabels,
   employeeSampleRetouchGoal,
+  employeeReuseRetouchGoal, employeeInspectionGoal, isRetouchPreset, employeeBatchPrefix,
   employeeWritingTemplates,
   employeeKinds,
   employeeTemplate,
@@ -100,7 +106,7 @@ import {
   type EmployeeLocalSkill,
   type EmployeeModelPolicy,
   type EmployeeProfile,
-  type EmployeeReviewMode,
+  employeeReviewOptions,
   type EmployeeTask,
   type EmployeeSkillDocument,
   type EmployeeSkillsApplied,
@@ -117,23 +123,31 @@ export function EmployeeDirectPresets({
   onFill: (text: string) => void;
   imageHint?: string;
 }) {
-  if (employee.kind === "writing" && !goal && !files.length)
+  if (["writing","research","custom"].includes(employee.kind) && !goal && !files.length)
     return <div className="employee-direct-presets">
-      {employeeWritingTemplates.map((template) => (
+      {employee.maxSteps >= 2 && <Button size="small" onClick={() => onFill(employeeBatchPrefix + "\n")}>逐项执行</Button>}
+      {employee.kind === "writing" && employeeWritingTemplates.map((template) => (
         <Button size="small" key={template.title} onClick={() => onFill(template.prefix + "\n")}>
           {template.title}
         </Button>
       ))}
     </div>;
-  if (employee.kind !== "image" || employee.maxSteps < 2 || (goal && goal.trim() !== employeeSampleRetouchGoal)) return null;
+  if (goal.startsWith(employeeBatchPrefix)) return <small>第一行写共同要求，随后每行一个独立对象，支持 2–{employee.maxSteps} 项纯文字或研究任务。</small>;
+  if (employee.kind !== "image" || (goal && !isRetouchPreset(goal.trim()) && goal.trim() !== employeeInspectionGoal)) return null;
   const limit = Math.min(6, employee.maxSteps);
-  const hint = imageHint || (files.length < 2 || files.length > limit || files.some((file) => !file.mime.startsWith("image/"))
-    ? "请上传 2 至 " + limit + " 张独立原图" : "");
+  const imagesOnly = files.length && files.every((file) => file.mime.startsWith("image/"));
+  const hint = imageHint || (!imagesOnly || files.length < 2 || files.length > limit
+    ? "精修需 2 至 " + limit + " 张独立原图" : "");
   return <div className="employee-direct-presets">
-    {!goal && <Button size="small" disabled={Boolean(hint)} onClick={() => onFill(employeeSampleRetouchGoal)}>
-      逐张精修 · 先验首图
-    </Button>}
-    <span>{hint || (goal ? "修改模板文字后按普通任务规划。首图模型验收可能收费。" : "每张原图独立出图，首图模型验收可能收费。")}</span>
+    {!goal && <>
+      <Button size="small" disabled={!imagesOnly} onClick={() => onFill(employeeInspectionGoal)}>素材体检</Button>
+      {limit >= 2 && <>
+        <Button size="small" disabled={Boolean(hint)} onClick={() => onFill(employeeSampleRetouchGoal)}>逐张精修 · 先验首图</Button>
+        <Button size="small" disabled={Boolean(hint)} onClick={() => onFill(employeeReuseRetouchGoal)}>优先复用成品</Button>
+      </>}
+    </>}
+    <span>{goal.trim() === employeeInspectionGoal ? "服务器直接检查文件，严格或仅终审模式另有模型验收。" :
+      hint || (goal ? "保持模板原文。智能验收按组试修，模型验收可能收费。" : "每张原图独立出图，模型验收可能收费。")}</span>
   </div>;
 }
 
@@ -1413,6 +1427,8 @@ function TaskCard({
   onOpenGroup?: () => void;
 }) {
   const user = useUser(),
+    queryClient = useQueryClient(),
+    { message } = App.useApp(),
     [expanded, setExpanded] = useState(false);
   const detail = useQuery({
     queryKey: [...tasksKey(user.id), "detail", summary.id],
@@ -1432,6 +1448,24 @@ function TaskCard({
       }
     : summary;
   const [busy, setBusy] = useState(false);
+  const [ratingBusy, setRatingBusy] = useState(false);
+  const rate = async (rating: "accept" | "reject") => {
+    setRatingBusy(true);
+    try {
+      await api(`${root}/tasks/${encodeURIComponent(task.id)}/rating`, "POST", {
+        rating,
+      });
+      await Promise.all([
+        expanded && summary.summaryOnly ? detail.refetch() : Promise.resolve(),
+        queryClient.invalidateQueries({ queryKey: tasksKey(user.id) }),
+      ]);
+      message.success(rating === "accept" ? "已采纳本次交付" : "已退回并停用后续复用");
+    } catch (e) {
+      message.error((e as Error).message);
+    } finally {
+      setRatingBusy(false);
+    }
+  };
   const run = async (action: "pause" | "resume" | "stop") => {
     setBusy(true);
     try {
@@ -1549,6 +1583,7 @@ function TaskCard({
                           {task.members.find((m) => m.id === s.memberId)?.name}
                         </span>
                         {s.model && <small>实际工作模型：{s.model}</small>}
+                        {s.auditReason && <small>验收原因：{s.auditReason}</small>}
                         {s.routeReason && <small>{s.routeReason}</small>}
                         {s.error && <p>{s.error}</p>}
                         {s.review && <p>验收：{s.review}</p>}
@@ -1569,6 +1604,37 @@ function TaskCard({
                         .map((e) => `${e.profile.name} v${e.version}`)
                         .join("、")}
                     </p>
+                    {task.dispatchInfo && (
+                      <p className="employee-note">
+                        调度：{formatDispatchModeLabel(task.dispatchInfo.mode)} ·{" "}
+                        {formatPlanSourceLabel(task.dispatchInfo.plan)} · 并行峰值{" "}
+                        {task.dispatchInfo.peak}/{task.dispatchInfo.capacity} · 核验（代码{" "}
+                        {task.dispatchInfo.codeChecks} / 模型{" "}
+                        {task.dispatchInfo.modelChecks}）
+                        {task.dispatchInfo.reused > 0
+                          ? ` · 复用 ${task.dispatchInfo.reused}`
+                          : ""}
+                        {task.dispatchInfo.recoveries > 0
+                          ? ` · 恢复 ${task.dispatchInfo.recoveries}`
+                          : ""}
+                        {task.dispatchInfo.rating
+                          ? ` · ${task.dispatchInfo.rating === "accept" ? "已采纳" : "已停用复用"}`
+                          : ""}
+                      </p>
+                    )}
+                    {task.tokenLedger &&
+                      (task.tokenLedger.totalTokens > 0 ||
+                        task.tokenLedger.costRmb > 0) && (
+                        <p className="employee-note">
+                          费用回执：
+                          {task.tokenLedger.exactCostCalls === 0 ? "估 " : ""}¥
+                          {task.tokenLedger.costRmb.toFixed(3)} ·{" "}
+                          {task.tokenLedger.totalTokens.toLocaleString()} Tokens
+                          {task.tokenLedger.cacheHitRate > 0
+                            ? ` · 缓存 ${task.tokenLedger.cacheHitRate}%`
+                            : ""}
+                        </p>
+                      )}
                   </>
                 ),
               },
@@ -1630,6 +1696,27 @@ function TaskCard({
             <Button type="text" size="small" onClick={() => reuse(files)}>
               将产物用于下一次任务
             </Button>
+          )}
+          {task.status === "DONE" && task.dispatchInfo && (
+            <>
+              <Button
+                size="small"
+                type={task.dispatchInfo.rating === "accept" ? "primary" : "default"}
+                loading={ratingBusy}
+                onClick={() => void rate("accept")}
+              >
+                {task.dispatchInfo.rating === "accept" ? "已采纳" : "采纳"}
+              </Button>
+              <Button
+                size="small"
+                danger
+                type={task.dispatchInfo.rating === "reject" ? "primary" : "default"}
+                loading={ratingBusy}
+                onClick={() => void rate("reject")}
+              >
+                {task.dispatchInfo.rating === "reject" ? "已停用复用" : "停用复用"}
+              </Button>
+            </>
           )}
         </div>
       </div>
@@ -1856,29 +1943,7 @@ export function AssistantEmployeesPanel({
     [sending, setSending] = useState(false),
     [deletingGroupId, setDeletingGroupId] = useState<string | null>(null),
     [error, setError] = useState("");
-  const readStoredReviewMode = (uid: string | number): EmployeeReviewMode => {
-    try {
-      return localStorage.getItem(`xuti.employee.reviewMode.${uid}`) === "strict"
-        ? "strict"
-        : "fast";
-    } catch {
-      return "fast";
-    }
-  };
-  const [reviewMode, setReviewMode] = useState<EmployeeReviewMode>(() =>
-    readStoredReviewMode(user.id),
-  );
-  useEffect(() => {
-    setReviewMode(readStoredReviewMode(user.id));
-  }, [user.id]);
-  const changeReviewMode = (next: EmployeeReviewMode) => {
-    setReviewMode(next);
-    try {
-      localStorage.setItem(`xuti.employee.reviewMode.${user.id}`, next);
-    } catch {
-      // 忽略存储不可用异常
-    }
-  };
+  const [reviewMode, changeReviewMode] = useEmployeeReviewMode(user.id);
   const [applyingSkills, setApplyingSkills] = useState(false),
     [switchingSmartRoute, setSwitchingSmartRoute] = useState(false),
     [skillResult, setSkillResult] = useState<EmployeeSkillsApplied>();
@@ -3031,10 +3096,7 @@ export function AssistantEmployeesPanel({
                           aria-label="交办验收方式"
                           value={reviewMode}
                           onChange={changeReviewMode}
-                          options={[
-                            { value: "fast", label: "快速直出" },
-                            { value: "strict", label: "严格验收" },
-                          ]}
+                          options={[...employeeReviewOptions]}
                       />
                       <EmployeeDirectPresets employee={employee} goal={draft.goal} files={draft.attachments.attachments}
                         onFill={(goal) => {
