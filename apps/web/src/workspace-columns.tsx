@@ -399,31 +399,41 @@ export function WorkspaceColumns({ children }: { children: ReactNode }) {
         >
           <svg
             className="workspace-browser-edge-icon"
-            viewBox="0 0 20 20"
+            viewBox="0 0 18 18"
             fill="none"
             aria-hidden="true"
           >
             <rect
-              x="2.25"
-              y="3.25"
-              width="15.5"
-              height="13.5"
-              rx="2.6"
+              x="1.75"
+              y="2.75"
+              width="14.5"
+              height="12.5"
+              rx="2.75"
               stroke="currentColor"
               strokeWidth="1.35"
             />
+            <rect
+              x="11.2"
+              y="3.35"
+              width="4.4"
+              height="11.3"
+              rx="1.6"
+              fill="currentColor"
+              fillOpacity="0.16"
+            />
             <line
-              x1="12.2"
-              y1="3.6"
-              x2="12.2"
-              y2="16.4"
+              x1="11.2"
+              y1="3.1"
+              x2="11.2"
+              y2="14.9"
               stroke="currentColor"
               strokeWidth="1.25"
             />
             <path
-              d="M9.4 8.2L7.6 10l1.8 1.8"
+              className="workspace-browser-edge-chevron"
+              d="M7.9 6.65L5.45 9l2.45 2.35"
               stroke="currentColor"
-              strokeWidth="1.35"
+              strokeWidth="1.4"
               strokeLinecap="round"
               strokeLinejoin="round"
             />

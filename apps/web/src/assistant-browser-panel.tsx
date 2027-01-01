@@ -24,8 +24,6 @@ import {
   ExpandOutlined,
   ExportOutlined,
   CompressOutlined,
-  FullscreenOutlined,
-  FullscreenExitOutlined,
   GlobalOutlined,
   PauseOutlined,
   PlayCircleOutlined,
@@ -1537,6 +1535,44 @@ function DesktopEmbeddedBrowser({ actions }: { actions: ReactNode }) {
 }
 
 
+/** 纯直角外括号全屏图标（无对角斜线，避免与关闭 × 混淆）。 */
+function BrowserFullscreenIcon() {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      width="14"
+      height="14"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M5.5 2.5H3.2A.7.7 0 0 0 2.5 3.2v2.3M10.5 2.5h2.3a.7.7 0 0 1 .7.7v2.3M13.5 10.5v2.3a.7.7 0 0 1-.7.7h-2.3M5.5 13.5H3.2a.7.7 0 0 1-.7-.7v-2.3" />
+    </svg>
+  );
+}
+
+/** 纯直角内折退出全屏图标（与关闭 × 明显区分）。 */
+function BrowserFullscreenExitIcon() {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      width="14"
+      height="14"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M2.5 5.5h2.3a.7.7 0 0 0 .7-.7V2.5M13.5 5.5h-2.3a.7.7 0 0 1-.7-.7V2.5M10.5 13.5v-2.3a.7.7 0 0 1 .7-.7h2.3M5.5 13.5v-2.3a.7.7 0 0 0-.7-.7H2.5" />
+    </svg>
+  );
+}
+
 export function AssistantBrowserPanel({
   open,
   owner,
@@ -1671,7 +1707,7 @@ export function AssistantBrowserPanel({
       <Button
         type="text"
         size="small"
-        icon={full ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
+        icon={full ? <BrowserFullscreenExitIcon /> : <BrowserFullscreenIcon />}
         aria-label={full ? "退出全屏" : "全屏查看"}
         title={full ? "退出全屏（Esc）" : "全屏查看本地浏览器"}
         onClick={() => void toggleFullscreen()}

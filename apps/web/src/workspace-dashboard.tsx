@@ -2,14 +2,8 @@ import { useContext, useMemo, useState } from "react";
 import { App, Button, Popover, Progress, Tag } from "antd";
 import {
   ArrowRightOutlined,
-  BarChartOutlined,
-  CameraOutlined,
-  DashboardOutlined,
   PauseCircleOutlined,
   PlayCircleOutlined,
-  SearchOutlined,
-  SwapOutlined,
-  UnorderedListOutlined,
 } from "@ant-design/icons";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "./api";
@@ -23,12 +17,6 @@ import {
 } from "./workspace-dashboard-model";
 import { formatDispatchModeLabel } from "./assistant-employee-board-model";
 import { canUsePersonalAssistant } from "../../../packages/contracts/src/personal-assistant";
-import {
-  employeeBatchPrefix,
-  employeeInspectionGoal,
-  employeeReuseRetouchGoal,
-  employeeSampleRetouchGoal,
-} from "../../../packages/contracts/src/assistant-employees";
 import type {
   WorkspaceDashboardLiveTask,
   WorkspaceDashboardPayload,
@@ -77,7 +65,7 @@ function taskPercent(task: WorkspaceDashboardLiveTask): number {
   return 8;
 }
 
-/** 统一首页：漂浮 AI 能力星场 + 左上按需运行/近期待办胶囊 + 底部高频产线快启栏。 */
+/** 统一星环首页：纯净漂浮 AI 能力星场，仅在存在运行中或近期待处理事项时按需浮出左上角提醒胶囊。 */
 export function WorkspaceDashboard({ hidden = false }: { hidden?: boolean }) {
   const user = useUser();
   const hub = useContext(AssistantHubContext);
@@ -167,14 +155,6 @@ export function WorkspaceDashboard({ hidden = false }: { hidden?: boolean }) {
     } finally {
       setBusyTaskId(undefined);
     }
-  };
-
-  const stagePrompt = (text: string) => {
-    hub?.workbench?.stageEmployeeInput?.({
-      mode: "auto",
-      text,
-      focus: true,
-    });
   };
 
   // 未开通 AI 助理权限时沿用原有能力引导星场
@@ -298,13 +278,12 @@ export function WorkspaceDashboard({ hidden = false }: { hidden?: boolean }) {
 
   return (
     <>
-      <WorkspaceWelcomeCards hidden={hidden} bottomSafe={146} />
-      <div
-        className="workspace-dashboard-stage"
-        aria-label="智能工作台快捷入口"
-      >
-        {/* 仅在存在真实运行中任务或近期待处理事项时在左上角按需出现 */}
-        {hasTopPulse && (
+      <WorkspaceWelcomeCards hidden={hidden} />
+      {hasTopPulse && (
+        <div
+          className="workspace-dashboard-stage"
+          aria-label="实时任务提醒"
+        >
           <header className="wd-top-bar">
             <div className="wd-top-left" data-world-ui>
               {runningTasks.length > 0 && (
@@ -338,58 +317,8 @@ export function WorkspaceDashboard({ hidden = false }: { hidden?: boolean }) {
               )}
             </div>
           </header>
-        )}
-
-        {/* 底部高频产线快启栏 */}
-        <div className="wd-quick-bar" data-world-ui aria-label="高频产线快启">
-          <button
-            type="button"
-            className="wd-quick-pill"
-            onClick={() => stagePrompt(employeeSampleRetouchGoal)}
-          >
-            <CameraOutlined /> 逐张精修 · 先验首图
-          </button>
-          <button
-            type="button"
-            className="wd-quick-pill"
-            onClick={() => stagePrompt(employeeInspectionGoal)}
-          >
-            <SearchOutlined /> 素材体检
-          </button>
-          <button
-            type="button"
-            className="wd-quick-pill"
-            onClick={() => stagePrompt(employeeReuseRetouchGoal)}
-          >
-            <SwapOutlined /> 优先复用成品
-          </button>
-          <button
-            type="button"
-            className="wd-quick-pill"
-            onClick={() => stagePrompt(`${employeeBatchPrefix}\n`)}
-          >
-            <UnorderedListOutlined /> 逐项并行执行
-          </button>
-          <button
-            type="button"
-            className="wd-quick-pill"
-            onClick={() =>
-              stagePrompt(
-                "请汇总最近7天经营罗盘销售、净额与退货变化，识别波动原因并给出下周可执行行动建议。",
-              )
-            }
-          >
-            <BarChartOutlined /> 经营复盘
-          </button>
-          <button
-            type="button"
-            className="wd-quick-pill"
-            onClick={() => hub?.workbench?.openEmployee("board")}
-          >
-            <DashboardOutlined /> 任务看板
-          </button>
         </div>
-      </div>
+      )}
     </>
   );
 }
