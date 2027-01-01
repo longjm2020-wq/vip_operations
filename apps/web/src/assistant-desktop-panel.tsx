@@ -1,35 +1,50 @@
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Alert, App, Button, Space, Tag, Typography } from "antd";
+import { Alert, App, Button, Input, Space, Tag, Typography } from "antd";
 import {
-  DownloadOutlined,
   DesktopOutlined,
+  DownloadOutlined,
+  PauseOutlined,
+  PlayCircleOutlined,
   ReloadOutlined,
+  SendOutlined,
+  StopOutlined,
 } from "@ant-design/icons";
 import { api } from "./api";
 import {
-  canUseDesktopCopilot,
   canUseSkydiveHud,
-  clearDesktopGuideOverlay,
   desktopClientRequest,
   hideSkydiveHud,
   isDesktopClient,
-  previewDesktopGuideOverlay,
   showSkydiveHud,
   type DesktopClientState,
 } from "./desktop-client";
 import { desktopReceiverProblem, macCopyExample } from "./desktop-setup";
 import {
-  desktopExecutionModeHints,
   desktopExecutionModeLabels,
   desktopExecutionModes,
+  desktopStatusLabels,
   type DesktopDevice,
   type DesktopExecutionMode,
   type DesktopState,
 } from "../../../packages/contracts/src/assistant-desktop";
-import { AssistantDesktopTaskCard } from "./assistant-desktop-task-card";
-import { AssistantDesktopLiveStream } from "./assistant-desktop-live-stream";
-import { SkydiveCompanionCard } from "./skydive-companion-card";
+import {
+  AssistantDesktopTaskCard,
+  isActiveDesktopTask,
+} from "./assistant-desktop-task-card";
+
+const PLAIN_MODE_HINTS: Record<DesktopExecutionMode, string> = {
+  drive: "自动在目标窗口移动点击与输入；连续按两次 Esc 随时急停拿回鼠标。",
+  background: "优先后台静默操作窗口控件，不抢占物理鼠标指针。",
+  guide: "只在屏幕上画框标出下一步位置，由你亲自点击。",
+  dry_run: "只分析界面并高亮计划位置，不执行任何点击或输入。",
+};
+
+const QUICK_EXAMPLES = [
+  "在我的电脑上打开记事本",
+  "在我的电脑桌面新建文件夹，命名为今日样品",
+  "静音",
+] as const;
 
 /**
  * 组装单台设备的 Python 环境简短提示与完整悬停详情。
@@ -124,11 +139,17 @@ export function AssistantDesktopPanel({
     );
     if (scroller) scroller.scrollTop = 0;
   }, [open]);
+
   const [pair, setPair] = useState<{ code: string; expiresAt: string } | null>(
     null,
   );
   const [busy, setBusy] = useState("");
+  const [directText, setDirectText] = useState("");
+  const [steerText, setSteerText] = useState("");
+  const [lastSubmittedTaskId, setLastSubmittedTaskId] = useState("");
+
   const native = isDesktopClient();
+  const hudAvailable = canUseSkydiveHud();
   const installedVersion = native ? window.xutiDesktop?.version : undefined;
   const { data: latestVersion } = useQuery({
     queryKey: ["desktop-release-latest"],
@@ -146,6 +167,7 @@ export function AssistantDesktopPanel({
     staleTime: 10 * 60 * 1000,
     retry: false,
   });
+
   const localId = client?.connected ? client.deviceId : undefined;
   const local = data?.devices.find((d) => d.id === localId);
   const selected = data?.devices.find((d) => d.id === selectedId);
@@ -198,8 +220,10 @@ export function AssistantDesktopPanel({
           const priorityDiff =
             Number(b.id === selectedId) - Number(a.id === selectedId) ||
             Number(b.id === preferredId) - Number(a.id === preferredId) ||
-            Number(!!b.crossWindowAuthorized) - Number(!!a.crossWindowAuthorized) ||
-            Number(!!b.localPythonEnv?.ready) - Number(!!a.localPythonEnv?.ready);
+            Number(!!b.crossWindowAuthorized) -
+              Number(!!a.crossWindowAuthorized) ||
+            Number(!!b.localPythonEnv?.ready) -
+              Number(!!a.localPythonEnv?.ready);
           if (priorityDiff !== 0) return priorityDiff;
           const seenA = a.lastSeenAt ? new Date(a.lastSeenAt).getTime() : 0;
           const seenB = b.lastSeenAt ? new Date(b.lastSeenAt).getTime() : 0;
@@ -225,12 +249,119 @@ export function AssistantDesktopPanel({
     (!native && !sortedDevices.length) ||
     (native && (!!problem || !localAuthorized || !composingOnLocal));
 
+  // 自动匹配一台当前可直接执行任务的在线设备（优先当前选中 -> 已授权本机 -> 任一在线可用设备）
+  const readyTargetDevice = useMemo(() => {
+    if (
+      selected &&
+      selected.online &&
+      !desktopReceiverProblem(selected, client)
+    ) {
+      return selected;
+    }
+    if (
+      local &&
+      local.online &&
+      localAuthorized &&
+      !problem &&
+      !desktopReceiverProblem(local, client)
+    ) {
+      return local;
+    }
+    return sortedDevices.find(
+      (d) =>
+        d.online &&
+        d.crossWindowAuthorized &&
+        !desktopReceiverProblem(d, client),
+    );
+  }, [client, local, localAuthorized, problem, selected, sortedDevices]);
+
+  // 置顶展示的焦点任务：优先当前活跃任务，其次刚在本面板提交的任务
+  const activeTask = useMemo(
+    () => data?.tasks.find((t) => isActiveDesktopTask(t)),
+    [data?.tasks],
+  );
+  const spotlightTask = useMemo(() => {
+    if (activeTask) return activeTask;
+    if (!lastSubmittedTaskId) return undefined;
+    return data?.tasks.find((t) => t.id === lastSubmittedTaskId);
+  }, [activeTask, data?.tasks, lastSubmittedTaskId]);
+
   async function run(key: string, fn: () => Promise<unknown>) {
     if (busy) return;
     setBusy(key);
     try {
       await fn();
       await refresh();
+    } catch (e) {
+      message.error((e as Error).message);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function submitDirectTask() {
+    const clean = directText.trim();
+    if (!clean || busy || disabled) return;
+    if (!readyTargetDevice) {
+      if (native) {
+        message.warning("请先点击「使用我的电脑」完成本机连接与授权");
+      } else {
+        message.warning("未找到在线且已授权的电脑，请先启动小序桌面端并完成授权");
+      }
+      return;
+    }
+    setBusy("direct-submit");
+    try {
+      if (selectedId !== readyTargetDevice.id) {
+        choose(readyTargetDevice.id);
+      }
+      const res = await api("/my-workspace/assistant/desktop/tasks", "POST", {
+        deviceId: readyTargetDevice.id,
+        requestId: crypto.randomUUID(),
+        instruction: clean,
+        ...(readyTargetDevice.platform === "macos"
+          ? {}
+          : { executionMode }),
+      });
+      const createdId =
+        typeof (res as { data?: { id?: unknown } })?.data?.id === "string"
+          ? ((res as { data: { id: string } }).data.id)
+          : "";
+      if (createdId) setLastSubmittedTaskId(createdId);
+      setDirectText("");
+      await refresh();
+      message.success(`已发送到「${readyTargetDevice.name}」执行`);
+    } catch (e) {
+      message.error((e as Error).message);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function controlSpotlightTask(action: "pause" | "resume" | "stop") {
+    if (!spotlightTask || busy) return;
+    await run(`spot-${action}`, () =>
+      api(
+        `/my-workspace/assistant/desktop/tasks/${spotlightTask.id}/control`,
+        "POST",
+        { action },
+      ),
+    );
+  }
+
+  async function steerSpotlightTask() {
+    const note = steerText.trim();
+    if (!spotlightTask || !note || busy) return;
+    setBusy("spot-steer");
+    try {
+      await api(
+        `/my-workspace/assistant/desktop/tasks/${spotlightTask.id}/control`,
+        "POST",
+        { action: "steer", note, source: "web" },
+      );
+      setSteerText("");
+      await refresh();
+      message.success("已发送实时纠偏指令");
     } catch (e) {
       message.error((e as Error).message);
     } finally {
@@ -257,8 +388,8 @@ export function AssistantDesktopPanel({
           {showComposer && (
             <Button
               size="small"
-              type="primary"
               disabled={!!busy || disabled}
+              title="跳转到对话面板（支持附带图片/文档分发）"
               onClick={compose}
             >
               下达指令
@@ -300,7 +431,7 @@ export function AssistantDesktopPanel({
         </Space>
       </div>
 
-      {/* 仅在 Mac 文件复制场景保留简短用法提示，避免常规状态下文字冗余 */}
+      {/* 仅在 Mac 文件复制场景保留简短用法提示 */}
       {selected?.platform === "macos" && (
         <p className="assistant-desktop-subtitle">
           在输入框写明源文件和目标目录，例如“{macCopyExample}”。
@@ -360,7 +491,7 @@ export function AssistantDesktopPanel({
         />
       )}
 
-      {/* 状态变更/异常提示条：单行紧凑展示并直接提供重连操作 */}
+      {/* 状态变更/异常提示条 */}
       {setupNote && (
         <div className="assistant-desktop-notice" role="status">
           <span className="assistant-desktop-dot is-warn" aria-hidden />
@@ -388,124 +519,282 @@ export function AssistantDesktopPanel({
         />
       )}
 
-      {/* 桌面副驾四级操控模式（Freefall / Dive Makeup / UFO2 融合） */}
-      {onChangeExecutionMode && (
-        <section
-          className="assistant-desktop-section"
+      {/* 核心电脑直控台：一个真指令框 + 清晰模式切换 + 当前任务实时进度 */}
+      <section
+        className="assistant-desktop-section"
+        style={{
+          padding: "12px 14px",
+          borderRadius: 12,
+          border: "1px solid var(--app-glass-border-strong)",
+          background: "var(--app-glass-surface)",
+          display: "flex",
+          flexDirection: "column",
+          gap: 10,
+        }}
+      >
+        <div
           style={{
-            padding: "10px 12px",
-            borderRadius: 10,
-            border: "1px solid rgba(56, 189, 248, 0.22)",
-            background: "rgba(15, 23, 42, 0.35)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 8,
+            flexWrap: "wrap",
           }}
         >
-          <div className="assistant-desktop-section-head" style={{ marginBottom: 8 }}>
-            <h4 style={{ margin: 0 }}>Computer Use · 电脑操作</h4>
-            <Space size={4} wrap>
-              <Tag color="green" style={{ marginInlineEnd: 0 }}>
-                动态窗口追踪
+          <Space size={6} wrap>
+            <strong style={{ fontSize: 13.5 }}>直接控制电脑</strong>
+            {readyTargetDevice ? (
+              <Tag color="blue" style={{ margin: 0 }}>
+                执行设备：{readyTargetDevice.name}
               </Tag>
-              <Tag color="blue" style={{ marginInlineEnd: 0 }}>
-                本机实时 OCR+UIA
-              </Tag>
-              <Tag color="cyan" style={{ marginInlineEnd: 0 }}>
-                Esc 急停
-              </Tag>
-              <Tag color="geekblue" style={{ marginInlineEnd: 0 }}>
-                Ctrl+Shift+Space 语音看屏
-              </Tag>
-            </Space>
-          </div>
-          <Space size={6} wrap style={{ marginBottom: 6 }}>
-            {desktopExecutionModes.map((mode) => (
-              <Button
-                key={mode}
-                size="small"
-                type={executionMode === mode ? "primary" : "default"}
-                onClick={() => onChangeExecutionMode(mode)}
-              >
-                {desktopExecutionModeLabels[mode]}
-              </Button>
-            ))}
+            ) : (
+              <Tag style={{ margin: 0 }}>未连接可用电脑</Tag>
+            )}
           </Space>
-          <p
-            style={{
-              margin: 0,
-              fontSize: 12,
-              lineHeight: 1.5,
-              opacity: 0.82,
-            }}
-          >
-            {desktopExecutionModeHints[executionMode]}
-          </p>
-          {canUseDesktopCopilot() && (
-            <Space size={6} wrap style={{ marginTop: 8 }}>
-              {canUseSkydiveHud() && (
-                <>
-                  <Button
-                    size="small"
-                    type="primary"
-                    onClick={() => {
-                      try {
-                        void showSkydiveHud().catch((e: Error) => message.error(e.message));
-                      } catch (e) {
-                        message.error((e as Error).message);
-                      }
-                    }}
-                  >
-                    唤出实况悬浮条
-                  </Button>
-                  <Button
-                    size="small"
-                    onClick={() => void hideSkydiveHud()}
-                  >
-                    隐藏悬浮条
-                  </Button>
-                </>
-              )}
+          {hudAvailable && (
+            <Space size={6}>
               <Button
                 size="small"
-                onClick={() =>
-                  void previewDesktopGuideOverlay().then(
-                    () => message.success("已在屏幕中央弹出透明穿透引导框（3.5 秒）"),
-                    (e: Error) => message.error(e.message),
-                  )
-                }
+                onClick={() => {
+                  try {
+                    void showSkydiveHud().catch((e: Error) =>
+                      message.error(e.message),
+                    );
+                  } catch (e) {
+                    message.error((e as Error).message);
+                  }
+                }}
               >
-                测试引导框
+                打开桌面悬浮条
               </Button>
-              <Button
-                size="small"
-                onClick={() => void clearDesktopGuideOverlay()}
-              >
-                清除引导
-              </Button>
-              <Button
-                size="small"
-                type="text"
-                onClick={() =>
-                  void navigator.clipboard
-                    ?.writeText("XutiDesktop.exe --mcp-stdio")
-                    .then(
-                      () => message.success("已复制本机受控 MCP stdio 启动参数"),
-                      () => message.error("复制失败，请手动输入：XutiDesktop.exe --mcp-stdio"),
-                    )
-                }
-              >
-                复制 MCP 桥接命令
+              <Button size="small" type="text" onClick={() => void hideSkydiveHud()}>
+                隐藏
               </Button>
             </Space>
           )}
-          <AssistantDesktopLiveStream
-            deviceId={localId}
-            activeTask={data?.tasks.find((t) =>
-              ["WAITING", "RUNNING", "PAUSED", "NEEDS_USER"].includes(t.status),
-            )}
-            onTaskChanged={() => refresh()}
+        </div>
+
+        {/* 真指令输入框：回车直达本机 C# 引擎 */}
+        <div style={{ display: "flex", gap: 8 }}>
+          <Input
+            aria-label="直接下发电脑操作指令"
+            placeholder={
+              readyTargetDevice
+                ? "直接输入要让电脑做的事，例如：打开记事本、新建桌面文件夹“样品”…（回车执行）"
+                : "请先连接并授权电脑后再下发指令"
+            }
+            value={directText}
+            maxLength={2000}
+            disabled={!!busy || disabled || !readyTargetDevice}
+            onChange={(e) => setDirectText(e.target.value)}
+            onPressEnter={() => void submitDirectTask()}
           />
-          <SkydiveCompanionCard />
-        </section>
-      )}
+          <Button
+            type="primary"
+            icon={<SendOutlined />}
+            loading={busy === "direct-submit"}
+            disabled={
+              !!busy || disabled || !readyTargetDevice || !directText.trim()
+            }
+            onClick={() => void submitDirectTask()}
+          >
+            立即执行
+          </Button>
+        </div>
+
+        {/* 零门槛快捷示例 */}
+        {readyTargetDevice && readyTargetDevice.platform !== "macos" && (
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: 6,
+            }}
+          >
+            <span style={{ fontSize: 12, color: "var(--app-secondary)" }}>
+              试试：
+            </span>
+            {QUICK_EXAMPLES.map((example) => (
+              <Button
+                key={example}
+                size="small"
+                type="dashed"
+                disabled={!!busy || disabled}
+                onClick={() => setDirectText(example)}
+              >
+                {example}
+              </Button>
+            ))}
+          </div>
+        )}
+
+        {/* 简洁执行模式选择 */}
+        {onChangeExecutionMode && readyTargetDevice?.platform !== "macos" && (
+          <div
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              gap: 6,
+              paddingTop: 4,
+              borderTop: "1px solid var(--app-glass-border)",
+            }}
+          >
+            <Space size={6} wrap>
+              <span style={{ fontSize: 12, color: "var(--app-secondary)" }}>
+                操作方式：
+              </span>
+              {desktopExecutionModes.map((mode) => (
+                <Button
+                  key={mode}
+                  size="small"
+                  type={executionMode === mode ? "primary" : "default"}
+                  onClick={() => onChangeExecutionMode(mode)}
+                >
+                  {desktopExecutionModeLabels[mode]}
+                </Button>
+              ))}
+            </Space>
+            <p
+              style={{
+                margin: 0,
+                fontSize: 12,
+                lineHeight: 1.5,
+                color: "var(--app-secondary)",
+              }}
+            >
+              {PLAIN_MODE_HINTS[executionMode]}
+            </p>
+          </div>
+        )}
+
+        {/* 当前任务实时状态直显（发完立刻可见，无需翻到底部展开折叠栏） */}
+        {spotlightTask && (
+          <div
+            className="assistant-desktop-live-task"
+            style={{
+              marginTop: 2,
+              padding: "10px 12px",
+              borderRadius: 10,
+              border: isActiveDesktopTask(spotlightTask)
+                ? "1px solid rgba(56, 189, 248, 0.35)"
+                : "1px solid var(--app-glass-border)",
+              background: "rgba(15, 23, 42, 0.48)",
+              display: "flex",
+              flexDirection: "column",
+              gap: 8,
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+                flexWrap: "wrap",
+              }}
+            >
+              <Space size={6} wrap>
+                <Tag
+                  color={
+                    spotlightTask.status === "RUNNING" ||
+                    spotlightTask.status === "WAITING"
+                      ? "processing"
+                      : spotlightTask.status === "PAUSED" ||
+                          spotlightTask.status === "NEEDS_USER"
+                        ? "warning"
+                        : spotlightTask.status === "DONE"
+                          ? "success"
+                          : "error"
+                  }
+                  style={{ margin: 0 }}
+                >
+                  {desktopStatusLabels[spotlightTask.status]}
+                </Tag>
+                <strong style={{ fontSize: 13 }}>
+                  {spotlightTask.instruction}
+                </strong>
+              </Space>
+              {isActiveDesktopTask(spotlightTask) && (
+                <Space size={6} wrap>
+                  {(spotlightTask.status === "PAUSED" ||
+                    spotlightTask.status === "NEEDS_USER") && (
+                    <Button
+                      size="small"
+                      type="primary"
+                      icon={<PlayCircleOutlined />}
+                      loading={busy === "spot-resume"}
+                      disabled={!!busy}
+                      onClick={() => void controlSpotlightTask("resume")}
+                    >
+                      继续
+                    </Button>
+                  )}
+                  {(spotlightTask.status === "RUNNING" ||
+                    spotlightTask.status === "WAITING") && (
+                    <Button
+                      size="small"
+                      icon={<PauseOutlined />}
+                      loading={busy === "spot-pause"}
+                      disabled={!!busy}
+                      onClick={() => void controlSpotlightTask("pause")}
+                    >
+                      暂停
+                    </Button>
+                  )}
+                  <Button
+                    size="small"
+                    danger
+                    icon={<StopOutlined />}
+                    loading={busy === "spot-stop"}
+                    disabled={!!busy}
+                    onClick={() => void controlSpotlightTask("stop")}
+                  >
+                    停止
+                  </Button>
+                </Space>
+              )}
+            </div>
+
+            <div style={{ fontSize: 12.5, lineHeight: 1.5 }}>
+              {spotlightTask.stage}
+            </div>
+
+            <div
+              style={{
+                fontSize: 11.5,
+                color: "var(--app-secondary)",
+              }}
+            >
+              {spotlightTask.deviceName || "执行电脑"}
+              {spotlightTask.step > 0 ? ` · 已执行 ${spotlightTask.step} 步` : ""}
+              {spotlightTask.window ? ` · 当前窗口：${spotlightTask.window}` : ""}
+            </div>
+
+            {isActiveDesktopTask(spotlightTask) &&
+              !spotlightTask.nativeAction && (
+                <Space.Compact size="small" style={{ width: "100%" }}>
+                  <Input
+                    aria-label="实时插话纠偏"
+                    placeholder="执行方向不对？输入补充说明回车立即纠正…"
+                    value={steerText}
+                    disabled={!!busy}
+                    onChange={(e) => setSteerText(e.target.value)}
+                    onPressEnter={() => void steerSpotlightTask()}
+                  />
+                  <Button
+                    type="primary"
+                    loading={busy === "spot-steer"}
+                    disabled={!!busy || !steerText.trim()}
+                    onClick={() => void steerSpotlightTask()}
+                  >
+                    纠偏
+                  </Button>
+                </Space.Compact>
+              )}
+          </div>
+        )}
+      </section>
 
       {/* 主体：精简设备列表 */}
       {!!sortedDevices.length && (
@@ -557,16 +846,6 @@ export function AssistantDesktopPanel({
                         <span className="assistant-desktop-chip">
                           macOS · Finder
                         </span>
-                      )}
-                      {d.somCapable && (
-                        <Tag color="blue" style={{ marginInlineEnd: 0 }}>
-                          SoM 精准定位
-                        </Tag>
-                      )}
-                      {d.guideOverlayCapable && (
-                        <Tag color="green" style={{ marginInlineEnd: 0 }}>
-                          透明引导层
-                        </Tag>
                       )}
                       {isSelected && (
                         <span className="assistant-desktop-chip is-primary">
@@ -698,7 +977,7 @@ export function AssistantDesktopPanel({
         </section>
       )}
 
-      {/* 底部统一收拢低频折叠区：任务记录、连接与更新、Python 作业 */}
+      {/* 底部统一收拢低频折叠区：历史任务记录、连接与更新、Python 作业 */}
       <div className="assistant-desktop-footer">
         {data && (data.devices.length > 0 || data.tasks.length > 0) && (
           <details className="assistant-desktop-task-list assistant-desktop-collapse">
