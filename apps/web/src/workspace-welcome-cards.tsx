@@ -186,7 +186,13 @@ type ExpandedCardState = {
 };
 
 /** 待命欢迎页：随机漂浮 AI 能力星场、鼠标磁吸吸附与原位 FLIP 展开/收回详情面板。 */
-export function WorkspaceWelcomeCards({ hidden = false }: { hidden?: boolean }) {
+export function WorkspaceWelcomeCards({
+  hidden = false,
+  bottomSafe = 94,
+}: {
+  hidden?: boolean;
+  bottomSafe?: number;
+}) {
   const navigate = useNavigate();
   const user = useUser();
   const hub = useContext(AssistantHubContext);
@@ -304,7 +310,7 @@ export function WorkspaceWelcomeCards({ hidden = false }: { hidden?: boolean }) 
         width: rect.width,
         height: rect.height,
         topSafe: 146,
-        bottomSafe: 94,
+        bottomSafe,
         cardWidth: 236,
         cardHeight: 58,
       };
@@ -343,7 +349,7 @@ export function WorkspaceWelcomeCards({ hidden = false }: { hidden?: boolean }) 
       }
       stageEl.dataset.layout = "swarm";
     },
-    [batchSeq, hidden],
+    [batchSeq, bottomSafe, hidden],
   );
 
   // 每批新卡片就绪或舞台尺寸变化时同步初始化落位。
@@ -391,7 +397,7 @@ export function WorkspaceWelcomeCards({ hidden = false }: { hidden?: boolean }) 
                 width: rect.width,
                 height: rect.height,
                 topSafe: 146,
-                bottomSafe: 94,
+                bottomSafe,
                 cardWidth: 236,
                 cardHeight: 58,
               },
@@ -426,7 +432,7 @@ export function WorkspaceWelcomeCards({ hidden = false }: { hidden?: boolean }) 
 
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
-  }, [hidden, expanded, batchSeq, syncStageLayout]);
+  }, [hidden, expanded, batchSeq, bottomSafe, syncStageLayout]);
 
   useEffect(() => {
     if (hidden) {
@@ -560,6 +566,7 @@ export function WorkspaceWelcomeCards({ hidden = false }: { hidden?: boolean }) 
     <div
       ref={stageRef}
       className={`welcome-cards-stage${expanded ? " has-expanded" : ""}`}
+      style={{ "--welcome-bottom-safe": `${bottomSafe}px` } as CSSProperties}
       aria-label="站点 AI 代表性功能引导"
     >
       <div className="welcome-hero-banner" aria-live="polite">

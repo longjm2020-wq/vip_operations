@@ -1,8 +1,8 @@
-/* 极简星环首页：仅保留顶部轻量状态/运行胶囊、居中问候语与底部高频快启按钮，星环 100% 满亮度呼吸 */
+/* 统一星环首页叠加层：左上按需动态胶囊 + 底部高频快启栏（高于浮卡层 6、低于浮卡详情弹窗 40） */
 .workspace-dashboard-stage {
   position: absolute;
   inset: 0;
-  z-index: 6;
+  z-index: 8;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
@@ -12,37 +12,23 @@
   color: var(--app-text);
 }
 
-.wd-showcase-toggle {
-  position: absolute;
-  top: 14px;
-  right: 24px;
-  z-index: 10;
-  pointer-events: auto;
-}
-
-/* 顶部左右两端轻量悬浮胶囊栏（中间留空给实时语音字幕槽） */
+/* 左上角按需出现的运行中/近期待办胶囊栏 */
 .wd-top-bar {
   display: flex;
   align-items: flex-start;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 12px;
   flex-shrink: 0;
   pointer-events: none;
 }
 
-.wd-top-left,
-.wd-top-right {
+.wd-top-left {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
   min-width: 0;
   pointer-events: auto;
-}
-
-.wd-top-right {
-  margin-left: auto;
-  justify-content: flex-end;
 }
 
 .wd-pill {
@@ -64,22 +50,12 @@
   cursor: pointer;
   transition:
     border-color 150ms ease,
-    background-color 150ms ease,
-    transform 150ms ease;
+    background-color 150ms ease;
 }
 
 .wd-pill:hover {
   border-color: var(--app-accent-border);
   background: var(--app-glass-surface-hover);
-}
-
-.wd-pill .anticon {
-  font-size: 12px;
-  color: var(--app-secondary);
-}
-
-.wd-pill:hover .anticon {
-  color: var(--app-accent);
 }
 
 .wd-pill-live {
@@ -94,46 +70,12 @@
   color: #f3d7a4;
 }
 
-.wd-pill-muted {
-  color: var(--app-secondary);
-}
-
-/* 右侧紧凑融合的本机通道与订阅状态微胶囊 */
-.wd-status-cluster {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-  padding: 4px 12px;
-  border: 1px solid var(--app-glass-border);
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--app-glass-surface) 64%, transparent);
-  backdrop-filter: var(--app-glass-blur);
-  -webkit-backdrop-filter: var(--app-glass-blur);
-  font-size: 11px;
-  line-height: 1.4;
-  color: var(--app-secondary);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.wd-status-seg {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-
 .wd-dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background: #6f7b92;
   flex-shrink: 0;
-}
-
-.wd-dot.is-online {
-  background: #52c49e;
-  box-shadow: 0 0 6px rgba(82, 196, 158, 0.55);
 }
 
 .wd-dot.is-busy {
@@ -162,30 +104,7 @@
   }
 }
 
-/* 中上方纯净居中问候语（不拦阻底层星环 3D 拖拽） */
-.wd-center-hero {
-  flex: 1 1 auto;
-  display: flex;
-  justify-content: center;
-  align-items: flex-start;
-  padding-top: clamp(32px, 8.5vh, 88px);
-  pointer-events: none;
-  user-select: none;
-}
-
-.wd-hero-title {
-  margin: 0;
-  padding: 0 16px;
-  text-align: center;
-  font-size: clamp(18px, 2vw, 24px);
-  font-weight: 500;
-  line-height: 1.45;
-  letter-spacing: 0.01em;
-  color: var(--app-text);
-  text-shadow: 0 2px 18px rgba(4, 10, 26, 0.55);
-}
-
-/* 底部高频产线快启栏 */
+/* 底部高频产线快启栏（顶部无胶囊时通过 margin-top: auto 稳固贴底） */
 .wd-quick-bar {
   display: flex;
   align-items: center;
@@ -193,6 +112,7 @@
   flex-wrap: wrap;
   gap: 8px;
   flex-shrink: 0;
+  margin-top: auto;
   pointer-events: auto;
 }
 
@@ -228,7 +148,7 @@
   font-size: 13px;
 }
 
-/* 顶部胶囊点击展开的轻量 Popover 列表 */
+/* 左上动态胶囊点击展开的轻量 Popover 列表 */
 .wd-pop-list {
   display: flex;
   flex-direction: column;
@@ -339,30 +259,6 @@
 @media (max-width: 820px) {
   .workspace-dashboard-stage {
     padding: 10px 12px 104px;
-  }
-
-  .wd-showcase-toggle {
-    top: 10px;
-    right: 12px;
-  }
-
-  .wd-top-bar {
-    flex-wrap: wrap;
-    gap: 8px;
-  }
-
-  .wd-top-right {
-    margin-left: 0;
-    justify-content: flex-start;
-  }
-
-  .wd-status-cluster {
-    gap: 8px;
-    padding: 3px 10px;
-  }
-
-  .wd-center-hero {
-    padding-top: clamp(18px, 6vh, 48px);
   }
 
   .wd-quick-bar {

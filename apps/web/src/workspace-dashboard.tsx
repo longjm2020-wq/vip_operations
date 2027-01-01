@@ -4,11 +4,9 @@ import {
   ArrowRightOutlined,
   BarChartOutlined,
   CameraOutlined,
-  CompassOutlined,
   DashboardOutlined,
   PauseCircleOutlined,
   PlayCircleOutlined,
-  RollbackOutlined,
   SearchOutlined,
   SwapOutlined,
   UnorderedListOutlined,
@@ -19,7 +17,6 @@ import { useUser } from "./shared";
 import { AssistantHubContext } from "./assistant-hub-context";
 import { WorkspaceWelcomeCards } from "./workspace-welcome-cards";
 import {
-  buildWorkspaceHeroHeadline,
   formatRelativeTimeShort,
   selectFreshPendingActions,
   stripTaskSpecSuffix,
@@ -64,11 +61,6 @@ const pendingKindMeta: Record<
   goal_blocked: { label: "已阻塞", color: "error", cta: "查看" },
 };
 
-const engineNames: Record<string, string> = {
-  antigravity: "Antigravity",
-  codex: "Codex",
-};
-
 const liveStatuses = new Set(["QUEUED", "PLANNING", "RUNNING", "REVIEWING"]);
 
 function taskPercent(task: WorkspaceDashboardLiveTask): number {
@@ -85,7 +77,7 @@ function taskPercent(task: WorkspaceDashboardLiveTask): number {
   return 8;
 }
 
-/** 极简星环首页：顶部轻量通道/运行/近期待办胶囊 + 居中问候语 + 底部高频快启按钮。 */
+/** 统一首页：漂浮 AI 能力星场 + 左上按需运行/近期待办胶囊 + 底部高频产线快启栏。 */
 export function WorkspaceDashboard({ hidden = false }: { hidden?: boolean }) {
   const user = useUser();
   const hub = useContext(AssistantHubContext);
@@ -95,13 +87,11 @@ export function WorkspaceDashboard({ hidden = false }: { hidden?: boolean }) {
     permissions: user.permissions,
   });
 
-  // 默认直接呈现纯净极简态，不读取历史 zen 偏好；可一键切换探索能力浮卡。
-  const [showShowcase, setShowShowcase] = useState(false);
   const [busyTaskId, setBusyTaskId] = useState<string>();
 
   const dashboardQuery = useQuery({
     queryKey: ["workspace-dashboard", user.id],
-    enabled: canUseAssistant && !hidden && !showShowcase,
+    enabled: canUseAssistant && !hidden,
     queryFn: async () =>
       (await api("/my-workspace/dashboard")).data as WorkspaceDashboardPayload,
     staleTime: 10000,
@@ -119,7 +109,6 @@ export function WorkspaceDashboard({ hidden = false }: { hidden?: boolean }) {
     () => selectFreshPendingActions(data?.pendingActions ?? []),
     [data?.pendingActions],
   );
-  const todayDoneRuns = data?.kpi.todayDoneRuns ?? 0;
 
   const openTaskTarget = (
     task: Pick<WorkspaceDashboardLiveTask, "id" | "origin" | "employeeId">,
@@ -193,42 +182,10 @@ export function WorkspaceDashboard({ hidden = false }: { hidden?: boolean }) {
     return <WorkspaceWelcomeCards hidden={hidden} />;
   }
 
-  // 用户手动开启「功能探索」时展示原 6 张漂浮能力引导卡
-  if (showShowcase) {
-    return (
-      <>
-        <WorkspaceWelcomeCards hidden={hidden} />
-        {!hidden && (
-          <div className="wd-showcase-toggle" data-world-ui>
-            <button
-              type="button"
-              className="wd-pill"
-              aria-label="返回工作台"
-              onClick={() => setShowShowcase(false)}
-            >
-              <RollbackOutlined />
-              <span>返回工作台</span>
-            </button>
-          </div>
-        )}
-      </>
-    );
-  }
-
   if (hidden) return null;
 
-  const localActivity = hub?.workbench?.agentActivity;
-  const localEngines = hub?.workbench?.agentEngines ?? [];
-  const sessions = localActivity?.sessions ?? [];
-  const engineChips = Array.from(
-    new Set([
-      ...localEngines,
-      ...sessions.flatMap((s) => (s.engine ? [s.engine] : [])),
-    ]),
-  );
-
-  const displayName = user.displayName || user.username || "主人";
   const parallelSteps = data?.kpi.parallelSteps ?? 0;
+  const hasTopPulse = runningTasks.length > 0 || freshPending.length > 0;
 
   const runningPopoverContent = (
     <div className="wd-pop-list">
@@ -340,150 +297,99 @@ export function WorkspaceDashboard({ hidden = false }: { hidden?: boolean }) {
   );
 
   return (
-    <div
-      className="workspace-dashboard-stage"
-      aria-label="智能工作台极简概览"
-    >
-      {/* 顶部左右两端轻量悬浮胶囊栏（中间留白给实时语音字幕） */}
-      <header className="wd-top-bar">
-        <div className="wd-top-left" data-world-ui>
-          {runningTasks.length > 0 && (
-            <Popover
-              trigger="click"
-              placement="bottomLeft"
-              title="正在后台推进的任务"
-              content={runningPopoverContent}
-            >
-              <button type="button" className="wd-pill wd-pill-live">
-                <i className="wd-dot is-busy is-pulse" />
-                <span>
-                  {runningTasks.length} 项运行中
-                  {parallelSteps > 0 ? ` · ${parallelSteps} 路并行` : ""}
-                </span>
-              </button>
-            </Popover>
-          )}
-          {freshPending.length > 0 && (
-            <Popover
-              trigger="click"
-              placement="bottomLeft"
-              title="近期待你处理"
-              content={pendingPopoverContent}
-            >
-              <button type="button" className="wd-pill wd-pill-pending">
-                <i className="wd-dot is-pending" />
-                <span>{freshPending.length} 项待处理</span>
-              </button>
-            </Popover>
-          )}
-          {todayDoneRuns > 0 && (
-            <button
-              type="button"
-              className="wd-pill wd-pill-muted"
-              onClick={() => hub?.workbench?.openEmployee("board")}
-            >
-              <span>今日完成 {todayDoneRuns}</span>
-            </button>
-          )}
-        </div>
+    <>
+      <WorkspaceWelcomeCards hidden={hidden} bottomSafe={146} />
+      <div
+        className="workspace-dashboard-stage"
+        aria-label="智能工作台快捷入口"
+      >
+        {/* 仅在存在真实运行中任务或近期待处理事项时在左上角按需出现 */}
+        {hasTopPulse && (
+          <header className="wd-top-bar">
+            <div className="wd-top-left" data-world-ui>
+              {runningTasks.length > 0 && (
+                <Popover
+                  trigger="click"
+                  placement="bottomLeft"
+                  title="正在后台推进的任务"
+                  content={runningPopoverContent}
+                >
+                  <button type="button" className="wd-pill wd-pill-live">
+                    <i className="wd-dot is-busy is-pulse" />
+                    <span>
+                      {runningTasks.length} 项运行中
+                      {parallelSteps > 0 ? ` · ${parallelSteps} 路并行` : ""}
+                    </span>
+                  </button>
+                </Popover>
+              )}
+              {freshPending.length > 0 && (
+                <Popover
+                  trigger="click"
+                  placement="bottomLeft"
+                  title="近期待你处理"
+                  content={pendingPopoverContent}
+                >
+                  <button type="button" className="wd-pill wd-pill-pending">
+                    <i className="wd-dot is-pending" />
+                    <span>{freshPending.length} 项待处理</span>
+                  </button>
+                </Popover>
+              )}
+            </div>
+          </header>
+        )}
 
-        <div className="wd-top-right" data-world-ui>
-          <div className="wd-status-cluster" aria-label="本机通道与订阅状态">
-            <span className="wd-status-seg">
-              <i
-                className={`wd-dot${hub?.workbench?.desktopOnline ? " is-online" : ""}`}
-              />
-              桌面助手 {hub?.workbench?.desktopOnline ? "在线" : "离线"}
-            </span>
-            {localActivity && engineChips.length > 0 ? (
-              engineChips.map((engine) => {
-                const used = sessions.filter((s) => s.engine === engine).length;
-                const cap = localActivity.parallel ? 2 : 1;
-                return (
-                  <span key={engine} className="wd-status-seg">
-                    <i
-                      className={`wd-dot${used > 0 ? " is-busy" : " is-online"}`}
-                    />
-                    {engineNames[engine] || engine} {used}/{cap}
-                  </span>
-                );
-              })
-            ) : data?.slots ? (
-              <span className="wd-status-seg">
-                <i className="wd-dot is-online" />
-                订阅槽位 {data.slots.busy}/{data.slots.total}
-              </span>
-            ) : null}
-          </div>
-
+        {/* 底部高频产线快启栏 */}
+        <div className="wd-quick-bar" data-world-ui aria-label="高频产线快启">
           <button
             type="button"
-            className="wd-pill"
-            aria-label="展开站点 AI 功能浮卡"
-            onClick={() => setShowShowcase(true)}
+            className="wd-quick-pill"
+            onClick={() => stagePrompt(employeeSampleRetouchGoal)}
           >
-            <CompassOutlined />
-            <span>功能探索</span>
+            <CameraOutlined /> 逐张精修 · 先验首图
+          </button>
+          <button
+            type="button"
+            className="wd-quick-pill"
+            onClick={() => stagePrompt(employeeInspectionGoal)}
+          >
+            <SearchOutlined /> 素材体检
+          </button>
+          <button
+            type="button"
+            className="wd-quick-pill"
+            onClick={() => stagePrompt(employeeReuseRetouchGoal)}
+          >
+            <SwapOutlined /> 优先复用成品
+          </button>
+          <button
+            type="button"
+            className="wd-quick-pill"
+            onClick={() => stagePrompt(`${employeeBatchPrefix}\n`)}
+          >
+            <UnorderedListOutlined /> 逐项并行执行
+          </button>
+          <button
+            type="button"
+            className="wd-quick-pill"
+            onClick={() =>
+              stagePrompt(
+                "请汇总最近7天经营罗盘销售、净额与退货变化，识别波动原因并给出下周可执行行动建议。",
+              )
+            }
+          >
+            <BarChartOutlined /> 经营复盘
+          </button>
+          <button
+            type="button"
+            className="wd-quick-pill"
+            onClick={() => hub?.workbench?.openEmployee("board")}
+          >
+            <DashboardOutlined /> 任务看板
           </button>
         </div>
-      </header>
-
-      {/* 中上方纯净居中问候语，大面积留白让星环 100% 通透呼吸 */}
-      <div className="wd-center-hero">
-        <h2 className="wd-hero-title">
-          {buildWorkspaceHeroHeadline(displayName, runningTasks.length)}
-        </h2>
       </div>
-
-      {/* 底部高频产线快启栏 */}
-      <div className="wd-quick-bar" data-world-ui aria-label="高频产线快启">
-        <button
-          type="button"
-          className="wd-quick-pill"
-          onClick={() => stagePrompt(employeeSampleRetouchGoal)}
-        >
-          <CameraOutlined /> 逐张精修 · 先验首图
-        </button>
-        <button
-          type="button"
-          className="wd-quick-pill"
-          onClick={() => stagePrompt(employeeInspectionGoal)}
-        >
-          <SearchOutlined /> 素材体检
-        </button>
-        <button
-          type="button"
-          className="wd-quick-pill"
-          onClick={() => stagePrompt(employeeReuseRetouchGoal)}
-        >
-          <SwapOutlined /> 优先复用成品
-        </button>
-        <button
-          type="button"
-          className="wd-quick-pill"
-          onClick={() => stagePrompt(`${employeeBatchPrefix}\n`)}
-        >
-          <UnorderedListOutlined /> 逐项并行执行
-        </button>
-        <button
-          type="button"
-          className="wd-quick-pill"
-          onClick={() =>
-            stagePrompt(
-              "请汇总最近7天经营罗盘销售、净额与退货变化，识别波动原因并给出下周可执行行动建议。",
-            )
-          }
-        >
-          <BarChartOutlined /> 经营复盘
-        </button>
-        <button
-          type="button"
-          className="wd-quick-pill"
-          onClick={() => hub?.workbench?.openEmployee("board")}
-        >
-          <DashboardOutlined /> 任务看板
-        </button>
-      </div>
-    </div>
+    </>
   );
 }

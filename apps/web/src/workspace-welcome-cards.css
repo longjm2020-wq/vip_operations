@@ -386,7 +386,7 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   align-content: center;
   gap: 10px;
-  padding: 132px 20px 104px;
+  padding: 132px 20px calc(var(--welcome-bottom-safe, 94px) + 10px);
 }
 .welcome-cards-stage[data-layout="grid"] .welcome-hero-banner {
   top: 64px;
