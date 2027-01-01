@@ -627,10 +627,56 @@ export function AssistantDesktopPanel({
           >
             {skydiveLive.active
               ? skydiveLive.watchingWindow
-                ? `正在观看：${skydiveLive.watchingWindow}${skydiveLive.micAvailable ? "" : "（未检测到麦克风，可用下方文字插话）"}`
-                : `已接通实时语音与画面流，切到任意软件即可直接开口问${skydiveLive.micAvailable ? "" : "（未检测到麦克风，可用下方文字插话）"}`
-              : "边听你说话、边实时看当前软件画面，直接在屏幕上画框指路或代你点击；双按 Esc 或动鼠标随时接管。"}
+                ? `正在观看：${skydiveLive.watchingWindow}${skydiveLive.micAvailable ? " · 可直接说“帮我打开记事本”“点一下右上角按钮”" : "（未检测到麦克风，可用下方文字插话）"}`
+                : `已接通实时语音与画面流，可直接开口问或下指令（如“帮我打开记事本”“下一步点哪”）${skydiveLive.micAvailable ? "" : "（未检测到麦克风，可用下方文字插话）"}`
+              : "边听你说话、边实时看当前软件画面，直接在屏幕上画框指路或代你点击（如说“帮我打开记事本”）；双按 Esc 或动鼠标随时接管。"}
           </p>
+
+          {skydiveLive.active && (
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                fontSize: 11.5,
+                color: "var(--app-secondary)",
+              }}
+            >
+              {skydiveLive.muted ? (
+                <span>麦克风：已静音</span>
+              ) : !skydiveLive.micAvailable ? (
+                <span>麦克风：仅文字插话</span>
+              ) : (
+                <>
+                  <span>收音</span>
+                  <div
+                    aria-label="麦克风收音电平"
+                    style={{
+                      width: 84,
+                      height: 6,
+                      borderRadius: 999,
+                      background: "rgba(148, 163, 184, 0.24)",
+                      overflow: "hidden",
+                    }}
+                  >
+                    <div
+                      style={{
+                        width: `${Math.round(Math.max(0, Math.min(1, skydiveLive.micLevel)) * 100)}%`,
+                        height: "100%",
+                        borderRadius: 999,
+                        background:
+                          skydiveLive.micLevel > 0.08 ? "#34d399" : "#38bdf8",
+                        transition: "width 80ms linear",
+                      }}
+                    />
+                  </div>
+                  <span style={{ opacity: 0.85 }}>
+                    {skydiveLive.micLevel > 0.08 ? "已收到声音" : "等待说话"}
+                  </span>
+                </>
+              )}
+            </div>
+          )}
 
           {!skydiveLive.active && (
             <Space size={8} wrap>

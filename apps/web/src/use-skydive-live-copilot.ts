@@ -35,6 +35,7 @@ const INITIAL_SNAPSHOT: SkydiveLiveSnapshot = {
   active: false,
   muted: false,
   micAvailable: true,
+  micLevel: 0,
   watchingWindow: "",
   captions: [],
   error: "",

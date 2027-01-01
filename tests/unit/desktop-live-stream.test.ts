@@ -6,9 +6,15 @@ import {
   getDesktopLiveStreamStatus,
   revokeDesktopLiveStreamToken,
 } from "../../apps/api/src/modules/workspace/desktop-live-stream.js";
+import { desktopLiveAskSchema } from "../../packages/contracts/src/assistant-desktop.js";
 import {
+  buildBidiSetupMessage,
   claimDesktopLiveRelayTicket,
+  createBidiTranslatorState,
+  decodeWsPayloadToUtf8,
   registerDesktopLiveRelayTicket,
+  translateBidiServerMessage,
+  translateClientEventToBidi,
   validateLiveRelayClientEvent,
 } from "../../apps/api/src/modules/workspace/desktop-live-stream-relay.js";
 import {
@@ -105,6 +111,11 @@ describe("Gemini Live v1beta desktop live stream", () => {
     const body = JSON.parse(String(calls[0].init?.body));
     expect(body.store).toBe(false);
     expect(body.model).toBe("gemini-live-1");
+    expect(body.audio_config).toEqual({
+      input_stream: "audio/pcm;rate=16000",
+      vad_mode: "auto",
+    });
+    expect(String(body.system_instruction)).toContain("propose_desktop_action");
     expect(body.generation_config.thinking_level).toBe("low");
     expect(Array.isArray(body.generation_config.speech_config)).toBe(true);
     expect(body.generation_config.speech_config[0]).toEqual({
@@ -462,5 +473,270 @@ describe("Gemini Live v1beta desktop live stream", () => {
         delta: { type: "text", text: "ignored" },
       }),
     ).toBeNull();
+  });
+
+  it("buildBidiSetupMessage 构造符合官方 v1beta schema 的首包且 thinkingLevel 为全大写 MINIMAL", () => {
+    const msg = buildBidiSetupMessage({
+      model: "gemini-live-1",
+      voice: "Fola",
+      systemInstruction: "测试指令",
+    }) as {
+      setup: {
+        model: string;
+        generationConfig: {
+          responseModalities: string[];
+          speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: string } } };
+          thinkingConfig: { thinkingLevel: string };
+        };
+        systemInstruction: { parts: Array<{ text: string }> };
+        inputAudioTranscription: Record<string, unknown>;
+        outputAudioTranscription: Record<string, unknown>;
+        contextWindowCompression: { slidingWindow: Record<string, unknown> };
+        tools: Array<{
+          functionDeclarations: Array<{
+            name: string;
+            parameters: { type: string; properties: Record<string, { type: string }> };
+          }>;
+        }>;
+      };
+    };
+
+    expect(msg.setup.model).toBe("models/gemini-live-1");
+    expect(msg.setup.generationConfig.responseModalities).toEqual(["AUDIO"]);
+    expect(
+      msg.setup.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName,
+    ).toBe("Fola");
+    expect(msg.setup.generationConfig.thinkingConfig.thinkingLevel).toBe("MINIMAL");
+    expect(msg.setup.systemInstruction.parts[0]?.text).toBe("测试指令");
+    expect(msg.setup.inputAudioTranscription).toEqual({});
+    expect(msg.setup.outputAudioTranscription).toEqual({});
+    expect(msg.setup.contextWindowCompression).toEqual({ slidingWindow: {} });
+    const decls = msg.setup.tools[0]?.functionDeclarations ?? [];
+    expect(decls.map((d) => d.name)).toEqual([
+      "highlight_screen_area",
+      "propose_desktop_action",
+    ]);
+    expect(decls[0]?.parameters.type).toBe("OBJECT");
+    expect(decls[0]?.parameters.properties.x?.type).toBe("INTEGER");
+    expect(decls[1]?.parameters.properties.instruction?.type).toBe("STRING");
+  });
+
+  it("decodeWsPayloadToUtf8 正确解码 Buffer、Buffer[]、ArrayBuffer 与 string", () => {
+    const json = JSON.stringify({ setupComplete: {} });
+    expect(decodeWsPayloadToUtf8(json)).toBe(json);
+    expect(decodeWsPayloadToUtf8(Buffer.from(json, "utf8"))).toBe(json);
+    const full = Buffer.from(json, "utf8");
+    const mid = Math.floor(full.length / 2);
+    expect(decodeWsPayloadToUtf8([full.subarray(0, mid), full.subarray(mid)])).toBe(json);
+    const ab = full.buffer.slice(full.byteOffset, full.byteOffset + full.byteLength);
+    expect(decodeWsPayloadToUtf8(ab)).toBe(json);
+  });
+
+  it("translateClientEventToBidi 正确翻译音频、视频、文字与工具回执", () => {
+    expect(
+      translateClientEventToBidi({
+        event_type: "input.audio.append",
+        data: "PCM_B64",
+      }),
+    ).toEqual({
+      realtimeInput: {
+        audio: { data: "PCM_B64", mimeType: "audio/pcm;rate=16000" },
+      },
+    });
+    expect(
+      translateClientEventToBidi({
+        event_type: "input.video.append",
+        data: "JPG_B64",
+        mime_type: "image/jpeg",
+      }),
+    ).toEqual({
+      realtimeInput: {
+        video: { data: "JPG_B64", mimeType: "image/jpeg" },
+      },
+    });
+    expect(
+      translateClientEventToBidi({
+        event_type: "input",
+        content: [{ type: "text", text: "帮我打开记事本" }],
+        mode: "immediate",
+      }),
+    ).toEqual({
+      realtimeInput: { text: "帮我打开记事本" },
+    });
+    expect(
+      translateClientEventToBidi({
+        event_type: "function_result",
+        call_id: "fc_1",
+        name: "propose_desktop_action",
+        is_error: false,
+        result: { ok: true },
+      }),
+    ).toEqual({
+      toolResponse: {
+        functionResponses: [
+          {
+            id: "fc_1",
+            name: "propose_desktop_action",
+            response: { ok: true },
+          },
+        ],
+      },
+    });
+    expect(
+      translateClientEventToBidi({
+        event_type: "function_result",
+        call_id: "fc_2",
+        name: "propose_desktop_action",
+        is_error: true,
+        result: { error: "未授权" },
+      }),
+    ).toEqual({
+      toolResponse: {
+        functionResponses: [
+          {
+            id: "fc_2",
+            name: "propose_desktop_action",
+            response: { error: "未授权" },
+          },
+        ],
+      },
+    });
+    expect(
+      translateClientEventToBidi({ event_type: "interaction.complete" }),
+    ).toBeNull();
+  });
+
+  it("translateBidiServerMessage 正确翻译握手、音频、字幕、打断、工具调用、goAway 与脱敏错误", () => {
+    const state = createBidiTranslatorState();
+
+    const setup = translateBidiServerMessage(JSON.stringify({ setupComplete: {} }), state);
+    expect(setup.setupComplete).toBe(true);
+    expect(setup.events).toEqual([{ event_type: "interaction.connected" }]);
+
+    const interim = translateBidiServerMessage(
+      JSON.stringify({
+        serverContent: { interimInputTranscription: { text: "帮我" } },
+      }),
+      state,
+    );
+    expect(interim.events).toEqual([
+      {
+        event_type: "output.transcript.delta",
+        transcript_id: "u-1",
+        source: "user",
+        text: "帮我",
+        replace: true,
+      },
+    ]);
+
+    const finalIn = translateBidiServerMessage(
+      JSON.stringify({
+        serverContent: { inputTranscription: { text: "帮我打开记事本" } },
+      }),
+      state,
+    );
+    expect(finalIn.events).toEqual([
+      {
+        event_type: "output.transcript.delta",
+        transcript_id: "u-1",
+        source: "user",
+        text: "帮我打开记事本",
+      },
+    ]);
+
+    const modelOut = translateBidiServerMessage(
+      JSON.stringify({
+        serverContent: {
+          modelTurn: {
+            parts: [
+              { inlineData: { mimeType: "audio/pcm;rate=24000", data: "AUDIO24K" } },
+              { inlineData: { mimeType: "image/png", data: "SKIP_IMAGE" } },
+            ],
+          },
+          outputTranscription: { text: "好的" },
+          turnComplete: true,
+        },
+      }),
+      state,
+    );
+    expect(modelOut.events).toEqual([
+      { event_type: "output.audio.append", data: "AUDIO24K" },
+      {
+        event_type: "output.transcript.delta",
+        transcript_id: "m-1",
+        source: "model",
+        text: "好的",
+      },
+      { event_type: "interaction.status_update", status: "idle" },
+    ]);
+
+    const interrupted = translateBidiServerMessage(
+      JSON.stringify({ serverContent: { interrupted: true } }),
+      state,
+    );
+    expect(interrupted.events).toEqual([{ event_type: "output.interrupted" }]);
+
+    const tool = translateBidiServerMessage(
+      JSON.stringify({
+        toolCall: {
+          functionCalls: [
+            {
+              id: "call_99",
+              name: "propose_desktop_action",
+              args: { instruction: "打开记事本" },
+            },
+          ],
+        },
+      }),
+      state,
+    );
+    expect(tool.events).toEqual([
+      {
+        event_type: "function_call",
+        call_id: "call_99",
+        name: "propose_desktop_action",
+        arguments: { instruction: "打开记事本" },
+      },
+    ]);
+
+    const goAway = translateBidiServerMessage(
+      JSON.stringify({ goAway: { timeLeft: "50s" } }),
+      state,
+    );
+    expect(goAway.events).toEqual([
+      { event_type: "interaction.requires_reconnection" },
+    ]);
+
+    const err = translateBidiServerMessage(
+      JSON.stringify({
+        error: {
+          status: "INVALID_ARGUMENT",
+          message: "bad key AIzaSy-secret-token-12345",
+        },
+      }),
+      state,
+    );
+    expect(err.events).toEqual([
+      {
+        event_type: "error",
+        error: {
+          code: "INVALID_ARGUMENT",
+          message: "bad key [REDACTED_KEY]",
+        },
+      },
+    ]);
+  });
+
+  it("desktopLiveAskSchema 允许复杂窗口最长 12000 字符的 controls", () => {
+    const parsed = desktopLiveAskSchema.parse({
+      question: "右上角按钮在哪",
+      image: "AAAA",
+      width: 640,
+      height: 360,
+      window: "工作台",
+      application: "chrome",
+      controls: "c".repeat(11500),
+    });
+    expect(parsed.controls?.length).toBe(11500);
   });
 });

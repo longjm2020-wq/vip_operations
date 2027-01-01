@@ -607,7 +607,7 @@ export const desktopLiveAskSchema = z
     height: z.number().int().min(100).max(1600),
     window: z.string().max(200),
     application: z.string().max(80),
-    controls: z.string().max(10000).optional(),
+    controls: z.string().max(12000).optional(),
     somElements: z.array(desktopSomElementSchema).max(120).optional(),
   })
   .strict();

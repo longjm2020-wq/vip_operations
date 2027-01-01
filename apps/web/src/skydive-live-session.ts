@@ -50,6 +50,7 @@ export type SkydiveLiveSnapshot = {
   active: boolean;
   muted: boolean;
   micAvailable: boolean;
+  micLevel: number;
   watchingWindow: string;
   captions: SkydiveLiveCaption[];
   error: string;
@@ -69,6 +70,22 @@ export interface SkydiveLiveStartOptions {
 const MAX_CAPTIONS = 3;
 const PCM_MERGE_FRAMES = 5; // 5 * 20ms = 100ms
 const HUD_SYNC_THROTTLE_MS = 250;
+const MIC_LEVEL_THROTTLE_MS = 120;
+const RELAY_READY_TIMEOUT_MS = 18_000;
+
+/** 计算 16-bit LE 单声道 PCM 帧的归一化音量电平（0..1）。 */
+function computePcm16Level(buffer: ArrayBuffer): number {
+  const view = new DataView(buffer);
+  const sampleCount = Math.floor(view.byteLength / 2);
+  if (sampleCount <= 0) return 0;
+  let sumSq = 0;
+  for (let i = 0; i < sampleCount; i++) {
+    const sample = view.getInt16(i * 2, true) / 32768;
+    sumSq += sample * sample;
+  }
+  const rms = Math.sqrt(sumSq / sampleCount);
+  return Math.min(1, rms * 4.5);
+}
 
 export class SkydiveLiveSession {
   private callbacks: SkydiveLiveSessionCallbacks;
@@ -76,6 +93,8 @@ export class SkydiveLiveSession {
   private model: DesktopLiveStreamModel = "gemini-live-1";
   private muted = false;
   private micAvailable = true;
+  private micLevel = 0;
+  private lastMicLevelAt = 0;
   private watchingWindow = "";
   private captions: SkydiveLiveCaption[] = [];
   private error = "";
@@ -98,6 +117,7 @@ export class SkydiveLiveSession {
 
   private frameTimer: number | null = null;
   private keepaliveTimer: number | null = null;
+  private readyTimer: number | null = null;
   private hudSyncTimer: number | null = null;
   private lastHudSyncAt = 0;
   private lastFrameFingerprint = "";
@@ -114,6 +134,7 @@ export class SkydiveLiveSession {
       active: this.phase !== "idle" && this.phase !== "error",
       muted: this.muted,
       micAvailable: this.micAvailable,
+      micLevel: this.micLevel,
       watchingWindow: this.watchingWindow,
       captions: this.captions,
       error: this.error,
@@ -195,35 +216,43 @@ export class SkydiveLiveSession {
   private playPcmChunk(base64: string) {
     const ctx = this.audioCtx;
     if (!ctx || this.closed) return;
-    try {
-      if (ctx.state === "suspended") {
-        void ctx.resume().catch(() => {});
-      }
-      const bytes = pcmBytes(base64);
-      if (!bytes.length || bytes.length % 2 !== 0) return;
-      const buffer = pcmBuffer(ctx, bytes);
-      const startAt = Math.max(ctx.currentTime + 0.02, this.outputUntil);
-      const source = ctx.createBufferSource();
-      source.buffer = buffer;
-      source.connect(ctx.destination);
-      this.playingSources.add(source);
-      this.outputUntil = startAt + buffer.duration;
-      if (this.phase !== "speaking") {
-        this.phase = "speaking";
-        this.emit(true);
-      }
-      source.onended = () => {
-        this.playingSources.delete(source);
-        source.disconnect();
-        if (!this.closed && this.playingSources.size === 0 && this.ready) {
-          this.phase = "listening";
+    const schedulePlay = () => {
+      if (this.closed || this.audioCtx !== ctx) return;
+      try {
+        const bytes = pcmBytes(base64);
+        if (!bytes.length || bytes.length % 2 !== 0) return;
+        const buffer = pcmBuffer(ctx, bytes);
+        const startAt = Math.max(ctx.currentTime + 0.02, this.outputUntil);
+        const source = ctx.createBufferSource();
+        source.buffer = buffer;
+        source.connect(ctx.destination);
+        this.playingSources.add(source);
+        this.outputUntil = startAt + buffer.duration;
+        if (this.phase !== "speaking") {
+          this.phase = "speaking";
           this.emit(true);
         }
-      };
-      source.start(startAt);
-    } catch {
-      /* 忽略单包音频解码异常 */
+        source.onended = () => {
+          this.playingSources.delete(source);
+          source.disconnect();
+          if (!this.closed && this.playingSources.size === 0 && this.ready) {
+            this.phase = "listening";
+            this.emit(true);
+          }
+        };
+        source.start(startAt);
+      } catch {
+        /* 忽略单包音频解码异常 */
+      }
+    };
+    if (ctx.state === "suspended") {
+      void ctx
+        .resume()
+        .then(schedulePlay)
+        .catch(() => {});
+      return;
     }
+    schedulePlay();
   }
 
   private flushPcmFrames() {
@@ -330,6 +359,13 @@ export class SkydiveLiveSession {
       }
       try {
         await this.callbacks.onProposeAction(instruction);
+        this.appendCaption(
+          `action-${callId}`,
+          "model",
+          `已派发电脑指令：${instruction}`,
+          true,
+        );
+        this.pushHudNow(this.getSnapshot(), false);
         this.sendJson({
           event_type: "function_result",
           call_id: callId,
@@ -338,6 +374,13 @@ export class SkydiveLiveSession {
           result: { ok: true, submitted: instruction },
         });
       } catch (err) {
+        this.appendCaption(
+          `action-err-${callId}`,
+          "model",
+          `暂无法执行「${instruction}」：${(err as Error).message}`,
+          true,
+        );
+        this.pushHudNow(this.getSnapshot(), false);
         this.sendJson({
           event_type: "function_result",
           call_id: callId,
@@ -370,7 +413,9 @@ export class SkydiveLiveSession {
         const tid = String(msg.transcript_id ?? "default");
         const source = msg.source === "user" ? "user" : "model";
         const text = typeof msg.text === "string" ? msg.text : "";
-        this.appendCaption(tid, source, text, evType === "output.transcript.stop");
+        const replace =
+          evType === "output.transcript.stop" || msg.replace === true;
+        this.appendCaption(tid, source, text, replace);
         if (source === "user" && evType === "output.transcript.stop" && text.trim()) {
           this.phase = "thinking";
           this.emit(true);
@@ -410,6 +455,10 @@ export class SkydiveLiveSession {
 
   private markConnected() {
     if (this.closed || this.connectedOnce) return;
+    if (this.readyTimer !== null) {
+      window.clearTimeout(this.readyTimer);
+      this.readyTimer = null;
+    }
     this.connectedOnce = true;
     this.ready = true;
     this.phase = "listening";
@@ -492,6 +541,8 @@ export class SkydiveLiveSession {
     this.closed = false;
     this.ready = false;
     this.connectedOnce = false;
+    this.micLevel = 0;
+    this.lastMicLevelAt = 0;
     this.error = "";
     this.captions = [];
     this.watchingWindow = "";
@@ -535,6 +586,12 @@ export class SkydiveLiveSession {
             if (this.closed || !this.ready || this.muted) return;
             if (!(ev.data instanceof ArrayBuffer) || ev.data.byteLength !== 640) {
               return;
+            }
+            const now = Date.now();
+            if (now - this.lastMicLevelAt >= MIC_LEVEL_THROTTLE_MS) {
+              this.lastMicLevelAt = now;
+              this.micLevel = computePcm16Level(ev.data);
+              this.callbacks.onChange(this.getSnapshot());
             }
             this.pcmChunks.push(new Uint8Array(ev.data));
             if (this.pcmChunks.length >= PCM_MERGE_FRAMES) {
@@ -580,6 +637,15 @@ export class SkydiveLiveSession {
       const relayUrl = buildLiveRelayWsUrl(session.relayWsPath, window.location.href);
       const socket = new WebSocket(relayUrl);
       this.socket = socket;
+      if (this.readyTimer !== null) {
+        window.clearTimeout(this.readyTimer);
+      }
+      this.readyTimer = window.setTimeout(() => {
+        this.readyTimer = null;
+        if (!this.closed && !this.connectedOnce) {
+          this.fail("实况副驾连接超时，请稍后重试");
+        }
+      }, RELAY_READY_TIMEOUT_MS);
 
       socket.onopen = () => {
         if (this.closed) return;
@@ -593,6 +659,15 @@ export class SkydiveLiveSession {
       socket.onmessage = (ev) => {
         if (typeof ev.data === "string") {
           this.handleServerMessage(ev.data);
+          return;
+        }
+        if (ev.data instanceof Blob) {
+          void ev.data
+            .text()
+            .then((text) => {
+              if (!this.closed) this.handleServerMessage(text);
+            })
+            .catch(() => {});
         }
       };
       socket.onerror = () => {
@@ -622,6 +697,7 @@ export class SkydiveLiveSession {
     this.captureNode?.port.postMessage({ active: this.ready && !this.muted });
     if (this.muted) {
       this.pcmChunks = [];
+      this.micLevel = 0;
     }
     this.mediaStream?.getAudioTracks().forEach((tr) => {
       tr.enabled = !this.muted;
@@ -658,6 +734,8 @@ export class SkydiveLiveSession {
 
   stop() {
     if (this.closed) return;
+    this.micLevel = 0;
+    this.lastMicLevelAt = 0;
     this.error = "";
     this.cleanupResources();
     this.phase = "idle";
@@ -667,6 +745,11 @@ export class SkydiveLiveSession {
   private cleanupResources() {
     this.closed = true;
     this.ready = false;
+    this.micLevel = 0;
+    if (this.readyTimer !== null) {
+      window.clearTimeout(this.readyTimer);
+      this.readyTimer = null;
+    }
     if (this.frameTimer !== null) {
       window.clearInterval(this.frameTimer);
       this.frameTimer = null;
