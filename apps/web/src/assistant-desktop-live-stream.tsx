@@ -23,6 +23,7 @@ import {
   type LiveStreamOcrToken,
 } from "./desktop-client";
 import {
+  buildLiveRelayWsUrl,
   buildSilentPcm16kBase64,
   buildWsConnectEvent,
   extractServerLiveEvents,
@@ -410,15 +411,33 @@ export function AssistantDesktopLiveStream({
         { model: selectedModel },
       );
       const session = unwrapLiveStreamEnvelope<DesktopLiveStreamSession>(rawSession);
-      if (!session?.wsUrl || !session.interactionId || !session.authToken) {
+      if (
+        !session?.interactionId ||
+        !session.authToken ||
+        (!session.relayWsPath && !session.wsUrl)
+      ) {
         throw new Error("服务端未返回有效的 Gemini Live 会话信息，请稍后重试。");
       }
       sessionRef.current = session;
-      const ws = new WebSocket(session.wsUrl);
+      const useRelay = Boolean(session.relayWsPath && session.relayTicket);
+      const wsEndpoint = useRelay
+        ? buildLiveRelayWsUrl(session.relayWsPath, window.location.href)
+        : session.wsUrl;
+      const ws = new WebSocket(wsEndpoint);
       wsRef.current = ws;
       ws.onopen = () => {
-        // 按官方 Live Interactions 协议先发送 interaction.connect 握手帧
-        ws.send(JSON.stringify(buildWsConnectEvent(session.interactionId)));
+        if (useRelay) {
+          // 同源免代理服务端中继：先发送一次性票据完成鉴权，由海外后端完成上游握手
+          ws.send(
+            JSON.stringify({
+              type: "authenticate",
+              ticket: session.relayTicket,
+            }),
+          );
+        } else {
+          // 旧版响应兜底：直接发送官方 interaction.connect 握手帧
+          ws.send(JSON.stringify(buildWsConnectEvent(session.interactionId)));
+        }
         setStreamState("connected");
         // 按 1 FPS 推送 <= 44KB 的自适应 JPEG 帧（不抢焦点、无需选屏弹窗）
         const pushFrame = async () => {

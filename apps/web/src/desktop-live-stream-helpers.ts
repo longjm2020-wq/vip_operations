@@ -80,3 +80,120 @@ export function buildSilentPcm16kBase64(durationMs = 200): string {
   }
   return Buffer.from(zeroBytes).toString("base64");
 }
+
+/**
+ * 将同源相对中继路径转换为 WebSocket URL（https -> wss，http -> ws）。
+ */
+export function buildLiveRelayWsUrl(
+  relayWsPath: string,
+  locationHref: string,
+): string {
+  const url = new URL(relayWsPath, locationHref);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  return url.toString();
+}
+
+/**
+ * 计算窗口抓帧的轻量指纹（用于智能帧差去重，避免画面静止时重复推送视频帧）。
+ */
+export function computeLiveFrameFingerprint(frame: {
+  app?: string;
+  title?: string;
+  width?: number;
+  height?: number;
+  jpegBase64?: string;
+}): string {
+  const b64 = frame.jpegBase64 || "";
+  const len = b64.length;
+  const sampleCount = 8;
+  const slices: string[] = [];
+  if (len > 0) {
+    for (let i = 0; i < sampleCount; i++) {
+      const start = Math.floor((len * i) / sampleCount);
+      slices.push(b64.slice(start, start + 16));
+    }
+  }
+  return [
+    frame.app || "",
+    frame.title || "",
+    frame.width ?? 0,
+    frame.height ?? 0,
+    len,
+    slices.join("."),
+  ].join("|");
+}
+
+/**
+ * 判断当前帧是否应该推送给 Gemini Live：
+ * - 画面指纹变化且距上次推帧 >= minIntervalMs（默认 900ms）时立即推送；
+ * - 画面静止时每隔 heartbeatMs（默认 4000ms）推送一帧心跳关键帧，节省静止算力。
+ */
+export function shouldPushLiveVideoFrame(params: {
+  fingerprint: string;
+  lastFingerprint: string;
+  nowMs: number;
+  lastPushedAtMs: number;
+  minIntervalMs?: number;
+  heartbeatMs?: number;
+}): boolean {
+  const minInterval = params.minIntervalMs ?? 900;
+  const heartbeat = params.heartbeatMs ?? 4000;
+  if (!params.fingerprint) return false;
+  if (params.lastPushedAtMs <= 0) return true;
+  const elapsed = params.nowMs - params.lastPushedAtMs;
+  if (params.fingerprint !== params.lastFingerprint) {
+    return elapsed >= minInterval;
+  }
+  return elapsed >= heartbeat;
+}
+
+function decodeBase64Bytes(value: string): Uint8Array | null {
+  try {
+    if (typeof globalThis.atob === "function") {
+      const bin = globalThis.atob(value);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) {
+        out[i] = bin.charCodeAt(i);
+      }
+      return out;
+    }
+    return Uint8Array.from(Buffer.from(value, "base64"));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 从 Gemini Live 下行事件中提取 24kHz PCM 音频 Base64：
+ * 兼容 `output.audio.append`（data/audio）与 `step.delta`（delta.type === "audio"），
+ * 并自动过滤空包或 `<= 4` 字节的全零前导静音碎片。
+ */
+export function extractLiveAudioBase64(
+  msg: Record<string, unknown>,
+): string | null {
+  const eventType = typeof msg.event_type === "string" ? msg.event_type : "";
+  let raw: string | null = null;
+  if (eventType === "output.audio.append") {
+    if (typeof msg.data === "string" && msg.data.length > 0) {
+      raw = msg.data;
+    } else if (typeof msg.audio === "string" && msg.audio.length > 0) {
+      raw = msg.audio;
+    }
+  } else if (eventType === "step.delta" && isPlainRecord(msg.delta)) {
+    const delta = msg.delta;
+    if (
+      delta.type === "audio" &&
+      typeof delta.data === "string" &&
+      delta.data.length > 0
+    ) {
+      raw = delta.data;
+    }
+  }
+  if (!raw) return null;
+  const bytes = decodeBase64Bytes(raw);
+  if (!bytes || bytes.length === 0) return null;
+  if (bytes.length <= 4 && bytes.every((byte) => byte === 0)) {
+    return null;
+  }
+  return raw;
+}

@@ -462,7 +462,7 @@ sealed class AssistantForm : Form {
             return;
         }
         try {
-            WindowChoice target = Native.ForegroundCandidate(Handle);
+            WindowChoice target = Native.LiveTargetWindow(Handle);
             if (target == null) target = selected;
             if (target == null) {
                 SkydiveHud.ShowAnswer("未找到可查看的目标应用窗口，请先点一下要看的应用。");
@@ -2659,6 +2659,15 @@ static partial class Native {
         IntPtr fg = GetForegroundWindow();
         if (fg == IntPtr.Zero || fg == own) return null;
         return Windows(own).FirstOrDefault(w => w.Handle == fg && !IsDesktopWindow(w));
+    }
+    /// <summary>为实况副驾锁定当前顶层目标外部窗口：优先真实前台窗口，否则按 Z 序回退最顶层非 HUD 外部应用窗口。</summary>
+    public static WindowChoice LiveTargetWindow(IntPtr own) {
+        WindowChoice fg = ForegroundCandidate(own);
+        if (fg != null && !SkydiveHud.IsHudWindow(fg.Handle)) return fg;
+        var list = Windows(own);
+        WindowChoice topApp = list.FirstOrDefault(w => !SkydiveHud.IsHudWindow(w.Handle) && !IsDesktopWindow(w));
+        if (topApp != null) return topApp;
+        return list.FirstOrDefault(w => !SkydiveHud.IsHudWindow(w.Handle));
     }
     public static void DesktopHostSelfTest() {
         var desktop = new WindowChoice { Handle = new IntPtr(1001), Title = "Program Manager", App = "explorer", Pid = 42 };

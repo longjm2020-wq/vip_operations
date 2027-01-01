@@ -2,14 +2,18 @@ import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "reac
 import { useQuery } from "@tanstack/react-query";
 import { Alert, App, Button, Input, Space, Tag, Typography } from "antd";
 import {
+  AudioMutedOutlined,
+  AudioOutlined,
   DesktopOutlined,
   DownloadOutlined,
+  EyeOutlined,
   PauseOutlined,
   PlayCircleOutlined,
   ReloadOutlined,
   SendOutlined,
   StopOutlined,
 } from "@ant-design/icons";
+import type { SkydiveLiveCopilotController } from "./use-skydive-live-copilot";
 import { api } from "./api";
 import {
   canUseSkydiveHud,
@@ -110,6 +114,7 @@ export function AssistantDesktopPanel({
   automatic = false,
   executionMode = "drive",
   onChangeExecutionMode,
+  skydiveLive,
 }: {
   collapseTools?: ReactNode;
   open: boolean;
@@ -129,6 +134,7 @@ export function AssistantDesktopPanel({
   automatic?: boolean;
   executionMode?: DesktopExecutionMode;
   onChangeExecutionMode?: (mode: DesktopExecutionMode) => void;
+  skydiveLive?: SkydiveLiveCopilotController;
 }) {
   const { message } = App.useApp();
   const panelRef = useRef<HTMLDivElement>(null);
@@ -146,6 +152,7 @@ export function AssistantDesktopPanel({
   const [busy, setBusy] = useState("");
   const [directText, setDirectText] = useState("");
   const [steerText, setSteerText] = useState("");
+  const [liveInputText, setLiveInputText] = useState("");
   const [lastSubmittedTaskId, setLastSubmittedTaskId] = useState("");
 
   const native = isDesktopClient();
@@ -517,6 +524,211 @@ export function AssistantDesktopPanel({
           showIcon
           title={error}
         />
+      )}
+
+      {/* 实况副驾（Skydive）：一键开启实时语音看屏 + 屏幕透明画框指路 + 隐身悬浮胶囊 */}
+      {skydiveLive && (native || skydiveLive.configured) && (
+        <section
+          className="assistant-desktop-section"
+          style={{
+            padding: "12px 14px",
+            borderRadius: 12,
+            border: skydiveLive.active
+              ? "1px solid rgba(16, 185, 129, 0.48)"
+              : "1px solid rgba(56, 189, 248, 0.28)",
+            background: skydiveLive.active
+              ? "rgba(6, 44, 38, 0.42)"
+              : "rgba(12, 24, 48, 0.52)",
+            display: "flex",
+            flexDirection: "column",
+            gap: 8,
+          }}
+        >
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+              flexWrap: "wrap",
+            }}
+          >
+            <Space size={6} wrap>
+              <EyeOutlined
+                style={{
+                  color: skydiveLive.active ? "#34d399" : "#38bdf8",
+                }}
+              />
+              <strong style={{ fontSize: 13.5 }}>
+                实况副驾 · 实时语音看屏
+              </strong>
+              {skydiveLive.active ? (
+                <Tag
+                  color={
+                    skydiveLive.phase === "speaking"
+                      ? "blue"
+                      : skydiveLive.phase === "connecting"
+                        ? "gold"
+                        : "green"
+                  }
+                  style={{ margin: 0 }}
+                >
+                  {skydiveLive.phase === "connecting"
+                    ? "正在连接…"
+                    : skydiveLive.phase === "speaking"
+                      ? "小序正在回答"
+                      : skydiveLive.phase === "thinking"
+                        ? "正在思考…"
+                        : "正在听你说话"}
+                </Tag>
+              ) : (
+                <Tag
+                  color={skydiveLive.configured ? "cyan" : "default"}
+                  style={{ margin: 0 }}
+                >
+                  {skydiveLive.configured ? "免代理中继就绪" : "待配置密钥"}
+                </Tag>
+              )}
+            </Space>
+            {skydiveLive.active && (
+              <Space size={6} wrap>
+                <Button
+                  size="small"
+                  icon={
+                    skydiveLive.muted ? (
+                      <AudioMutedOutlined />
+                    ) : (
+                      <AudioOutlined />
+                    )
+                  }
+                  onClick={skydiveLive.toggleMute}
+                >
+                  {skydiveLive.muted ? "取消静音" : "静音"}
+                </Button>
+                <Button
+                  size="small"
+                  danger
+                  icon={<StopOutlined />}
+                  onClick={skydiveLive.stop}
+                >
+                  结束实况副驾
+                </Button>
+              </Space>
+            )}
+          </div>
+
+          <p
+            style={{
+              margin: 0,
+              fontSize: 12,
+              lineHeight: 1.5,
+              color: "var(--app-secondary)",
+            }}
+          >
+            {skydiveLive.active
+              ? skydiveLive.watchingWindow
+                ? `正在观看：${skydiveLive.watchingWindow}${skydiveLive.micAvailable ? "" : "（未检测到麦克风，可用下方文字插话）"}`
+                : `已接通实时语音与画面流，切到任意软件即可直接开口问${skydiveLive.micAvailable ? "" : "（未检测到麦克风，可用下方文字插话）"}`
+              : "边听你说话、边实时看当前软件画面，直接在屏幕上画框指路或代你点击；双按 Esc 或动鼠标随时接管。"}
+          </p>
+
+          {!skydiveLive.active && (
+            <Space size={8} wrap>
+              <Button
+                type="primary"
+                icon={<EyeOutlined />}
+                disabled={!skydiveLive.canStart || !!busy}
+                onClick={() => void skydiveLive.start({ minimizeHost: true })}
+              >
+                开启实况副驾
+              </Button>
+              <Button
+                disabled={!skydiveLive.canStart || !!busy}
+                onClick={() => void skydiveLive.start({ minimizeHost: false })}
+              >
+                开启并留在本页
+              </Button>
+            </Space>
+          )}
+
+          {!skydiveLive.hasBridge && native && (
+            <span style={{ fontSize: 11.5, color: "var(--app-secondary)" }}>
+              请重启并更新至小序 Windows 桌面端 v1.24.0+ 以启用本机实时看屏桥接。
+            </span>
+          )}
+          {!skydiveLive.configured && skydiveLive.statusHint && (
+            <span style={{ fontSize: 11.5, color: "var(--app-secondary)" }}>
+              {skydiveLive.statusHint}
+            </span>
+          )}
+          {skydiveLive.error && (
+            <Alert type="error" showIcon title={skydiveLive.error} />
+          )}
+
+          {skydiveLive.active && (
+            <>
+              {skydiveLive.captions.length > 0 && (
+                <div
+                  style={{
+                    padding: "8px 10px",
+                    borderRadius: 8,
+                    background: "rgba(2, 6, 23, 0.55)",
+                    border: "1px solid rgba(56, 189, 248, 0.18)",
+                    fontSize: 12,
+                    lineHeight: 1.55,
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 2,
+                  }}
+                >
+                  {skydiveLive.captions.map((cap) => (
+                    <div key={cap.key}>
+                      <span
+                        style={{
+                          color:
+                            cap.source === "user" ? "#93c5fd" : "#6ee7b7",
+                          marginRight: 6,
+                          fontWeight: 500,
+                        }}
+                      >
+                        {cap.source === "user" ? "你：" : "小序："}
+                      </span>
+                      <span>{cap.text}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <Space.Compact size="small" style={{ width: "100%" }}>
+                <Input
+                  aria-label="实况文字插话"
+                  placeholder="文字插话（回车立即打断并发送，如：下一步点哪里？）"
+                  value={liveInputText}
+                  disabled={skydiveLive.model === "gemini-live-duplex-1"}
+                  onChange={(e) => setLiveInputText(e.target.value)}
+                  onPressEnter={() => {
+                    if (skydiveLive.sendText(liveInputText)) {
+                      setLiveInputText("");
+                    }
+                  }}
+                />
+                <Button
+                  type="primary"
+                  disabled={
+                    !liveInputText.trim() ||
+                    skydiveLive.model === "gemini-live-duplex-1"
+                  }
+                  onClick={() => {
+                    if (skydiveLive.sendText(liveInputText)) {
+                      setLiveInputText("");
+                    }
+                  }}
+                >
+                  发送
+                </Button>
+              </Space.Compact>
+            </>
+          )}
+        </section>
       )}
 
       {/* 核心电脑直控台：一个真指令框 + 清晰模式切换 + 当前任务实时进度 */}

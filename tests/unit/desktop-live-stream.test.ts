@@ -7,9 +7,18 @@ import {
   revokeDesktopLiveStreamToken,
 } from "../../apps/api/src/modules/workspace/desktop-live-stream.js";
 import {
+  claimDesktopLiveRelayTicket,
+  registerDesktopLiveRelayTicket,
+  validateLiveRelayClientEvent,
+} from "../../apps/api/src/modules/workspace/desktop-live-stream-relay.js";
+import {
+  buildLiveRelayWsUrl,
   buildSilentPcm16kBase64,
   buildWsConnectEvent,
+  computeLiveFrameFingerprint,
+  extractLiveAudioBase64,
   extractServerLiveEvents,
+  shouldPushLiveVideoFrame,
   unwrapLiveStreamEnvelope,
 } from "../../apps/web/src/desktop-live-stream-helpers.js";
 
@@ -85,6 +94,10 @@ describe("Gemini Live v1beta desktop live stream", () => {
     expect(session.interactionId).toBe("inter_live_001");
     expect(session.authToken).toBe("auth_tokens/ephemeral_abc_123");
     expect(session.wsUrl).toContain("wss://generativelanguage.googleapis.com/v1beta/interactions/live");
+    expect(session.relayWsPath).toBe(
+      "/api/v1/my-workspace/assistant/desktop/live-stream/sessions/inter_live_001/socket",
+    );
+    expect(session.relayTicket).toMatch(/^[\w-]{43}$/);
     expect(JSON.stringify(session)).not.toContain("AIzaSy-secret-master-key-do-not-leak");
 
     expect(calls).toHaveLength(2);
@@ -265,5 +278,189 @@ describe("Gemini Live v1beta desktop live stream", () => {
     expect(logLine).not.toContain("AIzaSy-invalid-secret-key-999");
     expect(logLine).toContain("PERMISSION_DENIED");
     expect(logLine).toContain("[REDACTED_KEY]");
+  });
+
+  it("免代理中继票据严格单次有效且校验用户与 interactionId 归属", () => {
+    const ticket = registerDesktopLiveRelayTicket({
+      interactionId: "inter_relay_01",
+      userId: "42",
+      authToken: "auth_tokens/ephemeral_xyz",
+      model: "gemini-live-1",
+    });
+    expect(ticket).toMatch(/^[\w-]{43}$/);
+    expect(claimDesktopLiveRelayTicket("inter_relay_01", "99", ticket)).toBeNull();
+    expect(claimDesktopLiveRelayTicket("inter_other", "42", ticket)).toBeNull();
+    expect(claimDesktopLiveRelayTicket("inter_relay_01", "42", "bad")).toBeNull();
+    const claimed = claimDesktopLiveRelayTicket("inter_relay_01", "42", ticket);
+    expect(claimed).toMatchObject({
+      interactionId: "inter_relay_01",
+      userId: "42",
+      authToken: "auth_tokens/ephemeral_xyz",
+      model: "gemini-live-1",
+    });
+    // 第二次认领必须失败（单次票据）
+    expect(claimDesktopLiveRelayTicket("inter_relay_01", "42", ticket)).toBeNull();
+  });
+
+  it("validateLiveRelayClientEvent 严格执行上行事件白名单校验", () => {
+    expect(
+      validateLiveRelayClientEvent({
+        event_type: "input.audio.append",
+        data: Buffer.alloc(640).toString("base64"),
+      }),
+    ).toEqual({
+      event_type: "input.audio.append",
+      data: Buffer.alloc(640).toString("base64"),
+    });
+    expect(
+      validateLiveRelayClientEvent({
+        event_type: "input.video.append",
+        data: "abc123",
+        mime_type: "image/jpeg",
+      }),
+    ).toEqual({
+      event_type: "input.video.append",
+      data: "abc123",
+      mime_type: "image/jpeg",
+    });
+    expect(
+      validateLiveRelayClientEvent({
+        event_type: "input",
+        content: [{ type: "text", text: "你好" }],
+        mode: "immediate",
+      }),
+    ).toEqual({
+      event_type: "input",
+      content: [{ type: "text", text: "你好" }],
+      mode: "immediate",
+    });
+    expect(
+      validateLiveRelayClientEvent({
+        event_type: "function_result",
+        call_id: "call_1",
+        name: "highlight_screen_area",
+        is_error: false,
+        result: { ok: true },
+      }),
+    ).toMatchObject({ event_type: "function_result", call_id: "call_1" });
+    expect(
+      validateLiveRelayClientEvent({ event_type: "interaction.complete" }),
+    ).toEqual({ event_type: "interaction.complete" });
+
+    // 非法负载必须拒绝
+    expect(
+      validateLiveRelayClientEvent({
+        event_type: "input.audio.append",
+        data: "x".repeat(70000),
+      }),
+    ).toBeNull();
+    expect(
+      validateLiveRelayClientEvent({
+        event_type: "input.video.append",
+        data: "abc",
+        mime_type: "image/png",
+      }),
+    ).toBeNull();
+    expect(
+      validateLiveRelayClientEvent({
+        event_type: "input",
+        content: [{ type: "text", text: "hi" }],
+        mode: "invalid",
+      }),
+    ).toBeNull();
+    expect(
+      validateLiveRelayClientEvent({ event_type: "interaction.update" }),
+    ).toBeNull();
+  });
+
+  it("前端中继 URL、智能帧差与 24kHz 音频提取辅助函数正确工作", () => {
+    expect(
+      buildLiveRelayWsUrl(
+        "/api/v1/my-workspace/assistant/desktop/live-stream/sessions/inter_1/socket",
+        "https://vip-web-production.up.railway.app/my-workspace",
+      ),
+    ).toBe(
+      "wss://vip-web-production.up.railway.app/api/v1/my-workspace/assistant/desktop/live-stream/sessions/inter_1/socket",
+    );
+    expect(
+      buildLiveRelayWsUrl(
+        "/api/v1/test/socket",
+        "http://localhost:5173/my-workspace",
+      ),
+    ).toBe("ws://localhost:5173/api/v1/test/socket");
+
+    const fpA = computeLiveFrameFingerprint({
+      app: "excel",
+      title: "新品表",
+      width: 960,
+      height: 540,
+      jpegBase64: "AAAA".repeat(100),
+    });
+    const fpB = computeLiveFrameFingerprint({
+      app: "excel",
+      title: "新品表",
+      width: 960,
+      height: 540,
+      jpegBase64: "BBBB".repeat(100),
+    });
+    expect(fpA).not.toBe(fpB);
+    // 首帧必推
+    expect(
+      shouldPushLiveVideoFrame({
+        fingerprint: fpA,
+        lastFingerprint: "",
+        nowMs: 1000,
+        lastPushedAtMs: 0,
+      }),
+    ).toBe(true);
+    // 静止画面在 4000ms 内跳过
+    expect(
+      shouldPushLiveVideoFrame({
+        fingerprint: fpA,
+        lastFingerprint: fpA,
+        nowMs: 2500,
+        lastPushedAtMs: 1000,
+      }),
+    ).toBe(false);
+    // 静止画面到达心跳间隔推送
+    expect(
+      shouldPushLiveVideoFrame({
+        fingerprint: fpA,
+        lastFingerprint: fpA,
+        nowMs: 5000,
+        lastPushedAtMs: 1000,
+      }),
+    ).toBe(true);
+    // 画面变化且超过 900ms 立即推送
+    expect(
+      shouldPushLiveVideoFrame({
+        fingerprint: fpB,
+        lastFingerprint: fpA,
+        nowMs: 1950,
+        lastPushedAtMs: 1000,
+      }),
+    ).toBe(true);
+
+    // 音频提取：过滤 <=4 字节全零前导静音碎片
+    const zeroTiny = Buffer.from([0, 0, 0, 0]).toString("base64");
+    const validPcm = Buffer.from([1, 2, 3, 4, 5, 6]).toString("base64");
+    expect(
+      extractLiveAudioBase64({ event_type: "output.audio.append", data: zeroTiny }),
+    ).toBeNull();
+    expect(
+      extractLiveAudioBase64({ event_type: "output.audio.append", data: validPcm }),
+    ).toBe(validPcm);
+    expect(
+      extractLiveAudioBase64({
+        event_type: "step.delta",
+        delta: { type: "audio", data: validPcm },
+      }),
+    ).toBe(validPcm);
+    expect(
+      extractLiveAudioBase64({
+        event_type: "step.delta",
+        delta: { type: "text", text: "ignored" },
+      }),
+    ).toBeNull();
   });
 });

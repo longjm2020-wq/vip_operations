@@ -93,7 +93,7 @@ static partial class ShellPolicy {
         bool localMedia=new[]{"media-index-open","media-index-page","media-index-preview","media-index-file","media-index-excerpt"}.Contains(action);
         bool embedded=new[]{"embedded-browser-sync","embedded-browser-navigate","embedded-browser-hide"}.Contains(action);
         bool competitorCollect=action.StartsWith("competitor-collect-",StringComparison.Ordinal);
-        if(channel!="xuti-desktop"||(!localSession&&!localMedia&&!embedded&&!competitorCollect&&!new[]{"status","pair","authorize","show-tasks","open-local-browser","pick-local-folder","theme","copilot-guide-preview","copilot-guide-clear","copilot-capture-context","copilot-hud-show","copilot-hud-hide","live-perception-status","live-stream-frame","live-guide-highlight"}.Contains(action))) throw new Exception("不支持的客户端请求");
+        if(channel!="xuti-desktop"||(!localSession&&!localMedia&&!embedded&&!competitorCollect&&!new[]{"status","pair","authorize","show-tasks","open-local-browser","pick-local-folder","theme","copilot-guide-preview","copilot-guide-clear","copilot-capture-context","copilot-hud-show","copilot-hud-hide","copilot-hud-live-state","live-perception-status","live-stream-frame","live-guide-highlight"}.Contains(action))) throw new Exception("不支持的客户端请求");
         if(localSession) {
             LocalSessionPolicy.ValidateMessage(d,action,source,current);
             return d;
@@ -155,6 +155,14 @@ static partial class ShellPolicy {
             if(d.ContainsKey("h") && (!IsFiniteNumber(d["h"]) || Convert.ToDouble(d["h"])<10 || Convert.ToDouble(d["h"])>1000)) throw new Exception("引导高度无效");
             if(!d.ContainsKey("label") || !(d["label"] is string) || ((string)d["label"]).Trim().Length<1 || ((string)d["label"]).Length>160) throw new Exception("引导标题无效");
             if(d.ContainsKey("stepHint") && (!(d["stepHint"] is string) || ((string)d["stepHint"]).Length>240)) throw new Exception("引导提示无效");
+        } else if(action=="copilot-hud-live-state") {
+            Guid id;
+            if(!Guid.TryParse(AssistantForm.S(d,"id"),out id)||d.Keys.Any(k=>!new[]{"channel","action","id","active","phase","windowTitle","caption","minimizeHost"}.Contains(k))) throw new Exception("请求无效");
+            if(!d.ContainsKey("active") || !(d["active"] is bool)) throw new Exception("实况状态无效");
+            if(d.ContainsKey("minimizeHost") && !(d["minimizeHost"] is bool)) throw new Exception("最小化参数无效");
+            if(d.ContainsKey("phase") && (!(d["phase"] is string) || ((string)d["phase"]).Length>32)) throw new Exception("实况阶段无效");
+            if(d.ContainsKey("windowTitle") && (!(d["windowTitle"] is string) || ((string)d["windowTitle"]).Length>200)) throw new Exception("窗口标题无效");
+            if(d.ContainsKey("caption") && (!(d["caption"] is string) || ((string)d["caption"]).Length>500)) throw new Exception("字幕内容无效");
         } else {
             Guid id;
             if(!Guid.TryParse(AssistantForm.S(d,"id"),out id)||d.Keys.Any(k=>!new[]{"channel","action","id","code","deviceId","url"}.Contains(k))) throw new Exception("请求无效");
@@ -190,6 +198,10 @@ static partial class ShellPolicy {
             Message(Origin,Origin,j.Serialize(new{channel="xuti-desktop",action="copilot-capture-context",id=Guid.NewGuid().ToString()}));
             Message(Origin,Origin,j.Serialize(new{channel="xuti-desktop",action="copilot-hud-show",id=Guid.NewGuid().ToString()}));
             Message(Origin,Origin,j.Serialize(new{channel="xuti-desktop",action="copilot-hud-hide",id=Guid.NewGuid().ToString()}));
+            Message(Origin,Origin,j.Serialize(new{channel="xuti-desktop",action="copilot-hud-live-state",id=Guid.NewGuid().ToString(),active=true,phase="listening",windowTitle="Excel",caption="正在看当前窗口",minimizeHost=true}));
+            foreach(string bad in new[]{j.Serialize(new{channel="xuti-desktop",action="copilot-hud-live-state",id=Guid.NewGuid().ToString()}),j.Serialize(new{channel="xuti-desktop",action="copilot-hud-live-state",id=Guid.NewGuid().ToString(),active="yes"}),j.Serialize(new{channel="xuti-desktop",action="copilot-hud-live-state",id=Guid.NewGuid().ToString(),active=true,extra="bad"})}) {
+                bool rejected=false;try{Message(Origin,Origin,bad);}catch{rejected=true;}if(!rejected)throw new Exception("Invalid copilot-hud-live-state request accepted");
+            }
             Message(Origin,Origin,j.Serialize(new{channel="xuti-desktop",action="live-perception-status",id=Guid.NewGuid().ToString()}));
             Message(Origin,Origin,j.Serialize(new{channel="xuti-desktop",action="live-stream-frame",id=Guid.NewGuid().ToString(),maxWidth=960,maxBytes=44000}));
             Message(Origin,Origin,j.Serialize(new{channel="xuti-desktop",action="live-guide-highlight",id=Guid.NewGuid().ToString(),x=200,y=300,w=120,h=48,label="搜索框",stepHint="点击这里输入歌名"}));
@@ -2021,7 +2033,7 @@ sealed class DesktopShell : Form {
             // No native object, token, filesystem or execution API is injected into any page.
             await core.AddScriptToExecuteOnDocumentCreatedAsync(@"(() => {
                 if (window !== window.top || location.origin !== 'https://vip-web-production.up.railway.app') return;
-                Object.defineProperty(window, 'xutiDesktop', {value: Object.freeze({version:'" + ShellPolicy.Version + @"',localBrowser:true,embeddedBrowser:true,embeddedBrowserChromeless:true,nativeUpdates:true,smoothUpdates:true,independentWork:true,smartApps:true,autoChild:" + (IsolatedWindows.Child||IsolatedWindows.Guest?"false":"true") + @",subscriptionEngines:true,subscriptionStreaming:true,subscriptionOptions:true,subscriptionQuota:true,subscriptionModels:true,subscriptionGlobal:true,antigravityVision:true,antigravitySearch:true,localDesktopVision:true,mediaControls:true,skillCache:true,liveOcr:true,liveStreamBridge:true,dynamicWindowTracking:true,employeeAgents:true,localSessionHub:true,localMediaIndex:true,localDetailStudio:true,localFaceLock:true,localFolderPicker:true,competitorCollector:true,desktopCopilot:true,skydiveHud:true,guideOverlay:true,voiceHotkey:true,mcpBridge:true,chromeDevTools:true,titleBarUpdate:true,fileSystemPermission:true,trayResident:true,portableSkills:true}), writable:false});
+                Object.defineProperty(window, 'xutiDesktop', {value: Object.freeze({version:'" + ShellPolicy.Version + @"',localBrowser:true,embeddedBrowser:true,embeddedBrowserChromeless:true,nativeUpdates:true,smoothUpdates:true,independentWork:true,smartApps:true,autoChild:" + (IsolatedWindows.Child||IsolatedWindows.Guest?"false":"true") + @",subscriptionEngines:true,subscriptionStreaming:true,subscriptionOptions:true,subscriptionQuota:true,subscriptionModels:true,subscriptionGlobal:true,antigravityVision:true,antigravitySearch:true,localDesktopVision:true,mediaControls:true,skillCache:true,liveOcr:true,liveStreamBridge:true,dynamicWindowTracking:true,employeeAgents:true,localSessionHub:true,localMediaIndex:true,localDetailStudio:true,localFaceLock:true,localFolderPicker:true,competitorCollector:true,desktopCopilot:true,skydiveHud:true,skydiveLiveHud:true,guideOverlay:true,voiceHotkey:true,mcpBridge:true,chromeDevTools:true,titleBarUpdate:true,fileSystemPermission:true,trayResident:true,portableSkills:true}), writable:false});
                 let lastTheme;
                 const theme = () => {
                     const value=document.documentElement.dataset.theme;
@@ -2143,7 +2155,7 @@ sealed class DesktopShell : Form {
                 return;
             }
             if(action=="copilot-capture-context") {
-                var ctx=await CaptureCopilotContextAsync(Native.ForegroundCandidate(Handle));
+                var ctx=await CaptureCopilotContextAsync(Native.LiveTargetWindow(Handle));
                 Reply(version,new{channel="xuti-desktop",id,ok=true,data=ctx});
                 return;
             }
@@ -2155,6 +2167,22 @@ sealed class DesktopShell : Form {
             if(action=="copilot-hud-hide") {
                 SkydiveHud.Hide();
                 Reply(version,new{channel="xuti-desktop",id,ok=true,data=new{hidden=true}});
+                return;
+            }
+            if(action=="copilot-hud-live-state") {
+                bool liveActive=(bool)data["active"];
+                string livePhase=data.ContainsKey("phase")?AssistantForm.S(data,"phase"):"";
+                string liveWinTitle=data.ContainsKey("windowTitle")?AssistantForm.S(data,"windowTitle"):"";
+                string liveCaption=data.ContainsKey("caption")?(string)data["caption"]:null;
+                bool minimizeHost=data.ContainsKey("minimizeHost")&&(bool)data["minimizeHost"];
+                SkydiveHud.SetLiveState(liveActive,livePhase,liveWinTitle,liveCaption);
+                if(liveActive) {
+                    SkydiveHud.Show(false);
+                    if(minimizeHost && !IsolatedWindows.Child && !IsolatedWindows.Guest && WindowState!=FormWindowState.Minimized) {
+                        WindowState=FormWindowState.Minimized;
+                    }
+                }
+                Reply(version,new{channel="xuti-desktop",id,ok=true,data=new{shown=liveActive,liveActive=liveActive}});
                 return;
             }
             if(action=="live-perception-status") {
@@ -2171,7 +2199,7 @@ sealed class DesktopShell : Form {
                 }
                 int maxW = data.ContainsKey("maxWidth") ? Convert.ToInt32(Math.Round(Convert.ToDouble(data["maxWidth"]))) : 960;
                 int maxB = data.ContainsKey("maxBytes") ? Convert.ToInt32(Math.Round(Convert.ToDouble(data["maxBytes"]))) : 44000;
-                WindowChoice targetWin = Native.ForegroundCandidate(Handle);
+                WindowChoice targetWin = Native.LiveTargetWindow(Handle);
                 liveStreamFrameBusy = true;
                 try {
                     var frameData = await Task.Run(()=> {
@@ -2202,7 +2230,7 @@ sealed class DesktopShell : Form {
                 return;
             }
             if(action=="live-guide-highlight") {
-                WindowChoice targetWin = Native.ForegroundCandidate(Handle);
+                WindowChoice targetWin = Native.LiveTargetWindow(Handle);
                 Rectangle baseBounds = Screen.PrimaryScreen != null ? Screen.PrimaryScreen.WorkingArea : new Rectangle(0, 0, 1280, 720);
                 if(targetWin!=null) {
                     Native.RECT liveR;
@@ -2286,14 +2314,14 @@ sealed class DesktopShell : Form {
                 if (exiting || IsDisposed || voiceCopilotPending) return;
                 voiceCopilotPending=true;
                 try {
-                    var win = Native.ForegroundCandidate(Handle);
+                    var win = Native.LiveTargetWindow(Handle);
                     string title = win != null ? (win.App + " · " + win.Title) : "当前桌面";
                     DesktopGuideOverlay.ShowVoiceBanner(title, 2600);
                     var ctx=await CaptureCopilotContextAsync(win);
                     if (exiting || IsDisposed) return;
-                    bool activeInHud = assistant.HasActiveDesktopTask();
+                    bool activeInHud = assistant.HasActiveDesktopTask() || SkydiveHud.IsLiveActive() || SkydiveHud.IsVisible();
                     if (activeInHud) {
-                        SkydiveHud.Show(true);
+                        SkydiveHud.Show(false);
                     } else {
                         ShowWorkspace(null);
                         if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;

@@ -673,6 +673,10 @@ export type DesktopLiveStreamSession = {
   model: DesktopLiveStreamModel;
   apiVersion: "v1beta";
   wsUrl: string;
+  /** 同源服务端免代理 WebSocket 中继路径 */
+  relayWsPath: string;
+  /** 一次性短期中继鉴权票据（43 位 base64url） */
+  relayTicket: string;
 };
 
 export type DesktopState = {

@@ -283,9 +283,10 @@ export function attachRealtimeRelay(server: Server) {
     perMessageDeflate: false,
   });
   const upgrade = (request: IncomingMessage, socket: Duplex, head: Buffer) => {
-    socket.on("error", () => {});
     const matched = route.exec(request.url || "");
-    if (!matched || request.headers.origin !== process.env.APP_ORIGIN)
+    if (!matched) return;
+    socket.on("error", () => {});
+    if (request.headers.origin !== process.env.APP_ORIGIN)
       return rejectUpgrade(socket);
     void (async () => {
       const hash = sessionHash(request);

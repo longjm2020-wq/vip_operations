@@ -76,6 +76,10 @@ sealed class SkydiveHudForm : Form {
     string lastSpokenStage = "";
     string lastSpokenStatus = "";
     string answerBanner = "";
+    bool liveActive = false;
+    string livePhase = "idle";
+    string liveWindowTitle = "";
+    string liveCaption = "";
 
     Action<string> onSteer;
     Action<string> onPeekAsk;
@@ -192,7 +196,7 @@ sealed class SkydiveHudForm : Form {
         sendButton = MakePillButton(434, 53, 64, 28, "纠偏", Color.FromArgb(37, 99, 235), Color.White);
         sendButton.Click += delegate { SubmitSteer(); };
 
-        voiceButton = MakePillButton(504, 53, 66, 28, "语音", Color.FromArgb(15, 118, 110), Color.White);
+        voiceButton = MakePillButton(504, 53, 66, 28, "实况语音", Color.FromArgb(15, 118, 110), Color.White);
         voiceButton.Click += delegate {
             if (onVoice != null) onVoice();
         };
@@ -226,6 +230,7 @@ sealed class SkydiveHudForm : Form {
         alertClearBtn.Visible = false;
         alertClearBtn.Click += delegate {
             answerBanner = "";
+            liveCaption = "";
             DesktopGuideOverlay.Clear();
             RefreshAlertBar();
         };
@@ -358,11 +363,39 @@ sealed class SkydiveHudForm : Form {
         }
     }
 
+    public void ApplyLiveState(bool active, string phase, string windowTitle, string caption) {
+        liveActive = active;
+        livePhase = String.IsNullOrEmpty(phase) ? (active ? "listening" : "idle") : phase;
+        liveWindowTitle = windowTitle ?? "";
+        if (caption != null) {
+            liveCaption = SkydiveHud.NormalizeSteerText(caption);
+        } else if (!active) {
+            liveCaption = "";
+        }
+
+        if (liveActive) {
+            bool connecting = String.Equals(livePhase, "connecting", StringComparison.OrdinalIgnoreCase);
+            voiceButton.Text = connecting ? "连接中" : "结束实况";
+            voiceButton.BackColor = connecting ? Color.FromArgb(180, 83, 9) : Color.FromArgb(185, 28, 28);
+            voiceButton.ForeColor = Color.White;
+            if (!Visible) Show();
+            if (!pulseTimer.Enabled) pulseTimer.Start();
+        } else {
+            voiceButton.Text = "实况语音";
+            voiceButton.BackColor = Color.FromArgb(15, 118, 110);
+            voiceButton.ForeColor = Color.White;
+        }
+
+        ApplyState(currentState, false);
+        Invalidate(new Rectangle(10, 12, 24, 24));
+    }
+
     void RefreshAlertBar() {
         string st = currentState.Status ?? "";
         bool hasTask = currentState.TaskId != null && currentState.TaskId.Length > 0;
         bool needsAlert = hasTask && st == "NEEDS_USER";
-        bool hasAnswer = answerBanner.Length > 0;
+        string displayText = answerBanner.Length > 0 ? answerBanner : (liveActive ? liveCaption : "");
+        bool hasAnswer = displayText.Length > 0;
 
         if (needsAlert) {
             alertBar.Visible = true;
@@ -379,7 +412,7 @@ sealed class SkydiveHudForm : Form {
             alertBar.BackColor = Color.FromArgb(14, 34, 62);
             alertLabel.ForeColor = Color.FromArgb(186, 230, 253);
             alertLabel.Width = HudWidth - 24 - 102;
-            alertLabel.Text = answerBanner;
+            alertLabel.Text = displayText;
             alertResumeBtn.Visible = false;
             alertGuideBtn.Visible = false;
             alertStopBtn.Visible = false;
@@ -402,7 +435,9 @@ sealed class SkydiveHudForm : Form {
         bool active = hasTask && (st == "WAITING" || st == "RUNNING" || st == "PAUSED" || st == "NEEDS_USER");
 
         string stageText = currentState.Stage ?? "";
-        if (stageText.Length == 0) {
+        if (!active && liveActive) {
+            stageText = SkydiveHud.LiveStageLabel(true, livePhase);
+        } else if (stageText.Length == 0) {
             if (!hasTask) stageText = "小序实况副驾就绪";
             else if (st == "DONE") stageText = "任务已完成";
             else if (st == "CANCELED") stageText = "任务已停止";
@@ -411,11 +446,16 @@ sealed class SkydiveHudForm : Form {
         }
         stageLabel.Text = stageText;
 
-        string winLabel = currentState.WindowTitle ?? "";
+        string winLabel = (!active && liveActive && liveWindowTitle.Length > 0) ? liveWindowTitle : (currentState.WindowTitle ?? "");
         if (winLabel.Length > 18) winLabel = winLabel.Substring(0, 18) + "…";
-        string meta = hasTask
-            ? (String.Format("第 {0} 步", currentState.Step) + (winLabel.Length > 0 ? " · " + winLabel : "") + (currentState.SteerCount > 0 ? String.Format(" · 已纠偏 {0}", currentState.SteerCount) : ""))
-            : "看屏问、插话纠偏或按 Ctrl+Shift+Space 说话";
+        string meta;
+        if (!active && liveActive) {
+            meta = (winLabel.Length > 0 ? "正在看：" + winLabel : "正在监听麦克风与当前窗口") + " · 随时插话或点结束";
+        } else if (hasTask) {
+            meta = String.Format("第 {0} 步", currentState.Step) + (winLabel.Length > 0 ? " · " + winLabel : "") + (currentState.SteerCount > 0 ? String.Format(" · 已纠偏 {0}", currentState.SteerCount) : "");
+        } else {
+            meta = "看屏问、插话纠偏或按 Ctrl+Shift+Space 说话";
+        }
         metaLabel.Text = meta;
 
         modeButton.Text = SkydiveHud.ModeLabel(currentState.ExecutionMode);
@@ -433,7 +473,7 @@ sealed class SkydiveHudForm : Form {
         }
         if (Visible && !pulseTimer.Enabled) pulseTimer.Start();
 
-        if (speakEnabled && onSpeak != null) {
+        if (speakEnabled && onSpeak != null && !liveActive) {
             string toSpeak = SkydiveHud.BuildSpeakText(st, stageText, ref lastSpokenStatus, ref lastSpokenStage);
             if (toSpeak.Length > 0) onSpeak(toSpeak);
         }
@@ -448,9 +488,16 @@ sealed class SkydiveHudForm : Form {
         }
         Color dotColor;
         string st = currentState.Status ?? "";
-        if (st == "RUNNING") dotColor = Color.FromArgb(pulseAlpha, 56, 189, 248);
-        else if (st == "WAITING") dotColor = Color.FromArgb(pulseAlpha, 96, 165, 250);
-        else if (st == "NEEDS_USER" || st == "PAUSED") dotColor = Color.FromArgb(245, 158, 11);
+        bool hasTask = currentState.TaskId != null && currentState.TaskId.Length > 0;
+        bool activeTask = hasTask && (st == "WAITING" || st == "RUNNING" || st == "PAUSED" || st == "NEEDS_USER");
+        if (activeTask && st == "RUNNING") dotColor = Color.FromArgb(pulseAlpha, 56, 189, 248);
+        else if (activeTask && st == "WAITING") dotColor = Color.FromArgb(pulseAlpha, 96, 165, 250);
+        else if (activeTask && (st == "NEEDS_USER" || st == "PAUSED")) dotColor = Color.FromArgb(245, 158, 11);
+        else if (liveActive) {
+            if (String.Equals(livePhase, "speaking", StringComparison.OrdinalIgnoreCase)) dotColor = Color.FromArgb(pulseAlpha, 56, 189, 248);
+            else if (String.Equals(livePhase, "connecting", StringComparison.OrdinalIgnoreCase)) dotColor = Color.FromArgb(pulseAlpha, 245, 158, 11);
+            else dotColor = Color.FromArgb(pulseAlpha, 16, 185, 129);
+        }
         else if (st == "DONE") dotColor = Color.FromArgb(34, 197, 94);
         else if (st == "FAILED" || st == "CANCELED") dotColor = Color.FromArgb(239, 68, 68);
         else dotColor = Color.FromArgb(148, 163, 184);
@@ -483,6 +530,7 @@ static class SkydiveHud {
     static readonly ManualResetEvent ready = new ManualResetEvent(false);
     static volatile IntPtr cachedHandle = IntPtr.Zero;
     static volatile bool cachedVisible = false;
+    static volatile bool cachedLiveActive = false;
     static Rectangle cachedBounds = Rectangle.Empty;
 
     static Action<string> savedSteer;
@@ -607,6 +655,33 @@ static class SkydiveHud {
         return cachedVisible;
     }
 
+    public static bool IsLiveActive() {
+        return cachedLiveActive;
+    }
+
+    public static void SetLiveState(bool active, string phase, string windowTitle, string caption) {
+        cachedLiveActive = active;
+        try {
+            if (active) EnsureStarted();
+            if (hudForm != null && hudForm.IsHandleCreated && !hudForm.IsDisposed) {
+                hudForm.BeginInvoke(new Action(delegate() {
+                    hudForm.ApplyLiveState(active, phase, windowTitle, caption);
+                    RefreshBoundsCache();
+                }));
+            }
+        } catch { }
+    }
+
+    public static string LiveStageLabel(bool active, string phase) {
+        if (!active) return "小序实况副驾就绪";
+        string p = (phase ?? "").Trim().ToLowerInvariant();
+        if (p == "connecting") return "实况副驾 · 正在连接…";
+        if (p == "speaking") return "实况副驾 · 小序正在回答";
+        if (p == "thinking") return "实况副驾 · 正在思考…";
+        if (p == "error") return "实况副驾 · 连接异常";
+        return "实况副驾 · 正在听你说话";
+    }
+
     public static bool IsHudWindow(IntPtr hwnd) {
         return hwnd != IntPtr.Zero && cachedHandle != IntPtr.Zero && hwnd == cachedHandle;
     }
@@ -630,6 +705,7 @@ static class SkydiveHud {
             }
         } catch { }
         cachedVisible = false;
+        cachedLiveActive = false;
         cachedBounds = Rectangle.Empty;
         cachedHandle = IntPtr.Zero;
     }
@@ -703,7 +779,14 @@ static class SkydiveHud {
                 !takeoverChildText.Contains("人工接管") || !takeoverChildText.Contains("Esc")) {
                 throw new Exception("AiAutomationBanner takeover text mismatch");
             }
-            Console.WriteLine("Xuti live copilot HUD self-test: passed (mode cycle, steer normalize, speak dedupe, top banner)");
+            if (LiveStageLabel(false, "listening") != "小序实况副驾就绪" ||
+                LiveStageLabel(true, "connecting") != "实况副驾 · 正在连接…" ||
+                LiveStageLabel(true, "speaking") != "实况副驾 · 小序正在回答" ||
+                LiveStageLabel(true, "thinking") != "实况副驾 · 正在思考…" ||
+                LiveStageLabel(true, "listening") != "实况副驾 · 正在听你说话") {
+                throw new Exception("SkydiveHud.LiveStageLabel mismatch");
+            }
+            Console.WriteLine("Xuti live copilot HUD self-test: passed (mode cycle, steer normalize, speak dedupe, live state, top banner)");
             return 0;
         } catch (Exception ex) {
             Console.WriteLine(ex.Message);

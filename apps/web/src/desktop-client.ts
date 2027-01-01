@@ -64,6 +64,7 @@ declare global {
       competitorCollector?: true;
       desktopCopilot?: true;
       skydiveHud?: true;
+      skydiveLiveHud?: true;
       guideOverlay?: true;
       voiceHotkey?: true;
       mcpBridge?: true;
@@ -1338,6 +1339,51 @@ export function canUseDesktopCopilot() {
 
 export function canUseSkydiveHud() {
   return isDesktopClient() && window.xutiDesktop?.skydiveHud === true;
+}
+
+export function canUseSkydiveLiveHud() {
+  return isDesktopClient() && window.xutiDesktop?.skydiveLiveHud === true;
+}
+
+/** 同步实况副驾实时语音/看屏状态至桌面端悬浮胶囊（旧客户端平滑回退至唤出悬浮条）。 */
+export function syncSkydiveHudLiveState(payload: {
+  active: boolean;
+  phase?: string;
+  windowTitle?: string;
+  caption?: string;
+  minimizeHost?: boolean;
+}) {
+  const bridge = window.chrome?.webview;
+  if (!canUseSkydiveLiveHud() || !bridge) {
+    if (payload.active && canUseSkydiveHud()) {
+      return showSkydiveHud();
+    }
+    return Promise.resolve({ shown: false });
+  }
+  return requestDesktopBridge<{ shown?: boolean; liveActive?: boolean }>(
+    bridge,
+    {
+      action: "copilot-hud-live-state",
+      active: payload.active,
+      ...(payload.phase ? { phase: payload.phase.slice(0, 32) } : {}),
+      ...(payload.windowTitle !== undefined
+        ? { windowTitle: payload.windowTitle.slice(0, 200) }
+        : {}),
+      ...(payload.caption !== undefined
+        ? { caption: payload.caption.slice(0, 500) }
+        : {}),
+      ...(payload.minimizeHost !== undefined
+        ? { minimizeHost: payload.minimizeHost }
+        : {}),
+    },
+    {
+      timeout: 5000,
+      timeoutMessage: "同步实况悬浮胶囊状态超时",
+      failureMessage: "同步实况悬浮胶囊状态失败",
+      valid: (v): v is { shown?: boolean; liveActive?: boolean } =>
+        typeof v === "object" && v !== null,
+    },
+  );
 }
 
 /** 唤出并聚焦小序自研实况副驾置顶悬浮胶囊。 */

@@ -192,6 +192,7 @@ import type { RealtimeStatus } from "../../../packages/contracts/src/assistant-r
 import { useGptSpeech } from "./use-gpt-speech";
 import type { AssistantVoiceStatus } from "../../../packages/contracts/src/assistant-voice";
 import { AssistantDesktopPanel } from "./assistant-desktop-panel";
+import { useSkydiveLiveCopilot } from "./use-skydive-live-copilot";
 import {
   AssistantBrowserPanel,
   AssistantBrowserTaskCard,
@@ -1802,6 +1803,13 @@ export function PersonalAssistantProvider({
     window.addEventListener("xuti-desktop-setup", requestSetup);
     return () => window.removeEventListener("xuti-desktop-setup", requestSetup);
   }, [allowed, nativeDesktop]);
+  const skydiveLive = useSkydiveLiveCopilot({
+    enabled: allowed && nativeDesktop,
+    targetDeviceId: localDesktopId || desktopTargetId,
+    activeTask: activeDesktopTask,
+    executionMode: desktopExecutionMode,
+    onTaskChanged: () => desktop.refetch(),
+  });
   const voiceCopilotRef = useRef({
     text,
     voice,
@@ -1812,6 +1820,7 @@ export function PersonalAssistantProvider({
     activeDesktopTask,
     localDesktopId,
     desktopExecutionMode,
+    skydiveLive,
     refetchDesktop: () => desktop.refetch(),
   });
   desktopRefetchRef.current = () => desktop.refetch();
@@ -1825,6 +1834,7 @@ export function PersonalAssistantProvider({
     activeDesktopTask,
     localDesktopId,
     desktopExecutionMode,
+    skydiveLive,
     refetchDesktop: () => desktop.refetch(),
   };
   useEffect(() => {
@@ -1858,6 +1868,15 @@ export function PersonalAssistantProvider({
       }
       if (ev.kind === "voice") {
         latest.speech.stop();
+        if (latest.skydiveLive.active) {
+          latest.skydiveLive.stop();
+          message.info("已结束实况副驾");
+          return;
+        }
+        if (latest.skydiveLive.canStart) {
+          void latest.skydiveLive.start({ minimizeHost: false });
+          return;
+        }
         const activeTask = latest.activeDesktopTask;
         if (activeTask) {
           if (latest.voice.listening) {
@@ -1903,6 +1922,16 @@ export function PersonalAssistantProvider({
     return subscribeDesktopCopilotVoiceTrigger((payload) => {
       const latest = voiceCopilotRef.current;
       latest.speech.stop();
+      if (latest.skydiveLive.active) {
+        latest.skydiveLive.stop();
+        message.info("已结束实况副驾");
+        return;
+      }
+      if (payload.inHud && latest.skydiveLive.canStart && !latest.activeDesktopTask) {
+        void latest.skydiveLive.start({ minimizeHost: false });
+        message.info("已开启实况副驾（再按 Ctrl+Shift+Space 结束）");
+        return;
+      }
       const wasListening = latest.voice.listening;
       // 有活跃任务且从 HUD 热键唤起时，不抢切主窗口，静默收音直达实时纠偏
       if (payload.inHud && latest.activeDesktopTask) {
@@ -5709,6 +5738,7 @@ export function PersonalAssistantProvider({
                   automatic={docked}
                   executionMode={desktopExecutionMode}
                   onChangeExecutionMode={changeDesktopExecutionMode}
+                  skydiveLive={skydiveLive}
                 />
               ),
             },

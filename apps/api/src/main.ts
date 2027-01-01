@@ -33,6 +33,7 @@ import { CompassSharesModule } from "./modules/analytics/share-controller.js";
 import { selectionImportBodyParser } from "./selection-import-body.js";
 import { createAigcService } from "./modules/aigc/service.js";
 import { attachRealtimeRelay } from "./modules/workspace/realtime-relay.js";
+import { attachDesktopLiveStreamRelay } from "./modules/workspace/desktop-live-stream-relay.js";
 import { recoverInterruptedAssistantConversations } from "./modules/workspace/assistant.js";
 import { AiModelManagementController } from "./ai-model-management-controller.js";
 import { AgentAiAudioController } from "./modules/workspace/agentai-audio-controller.js";
@@ -152,9 +153,11 @@ export async function start() {
     process.env.HOST || "127.0.0.1",
   );
   const stopRealtime = attachRealtimeRelay(app.getHttpServer());
+  const stopDesktopLiveRelay = attachDesktopLiveStreamRelay(app.getHttpServer());
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
     process.once(signal, () => {
       stopRealtime();
+      stopDesktopLiveRelay();
       void recoverInterruptedAssistantConversations();
     });
   }
