@@ -717,7 +717,9 @@ export function evaluatePluginHooks(
 
 export type AssistantPluginCenterState = {
   settings: AssistantPluginSettings;
-  skills: Record<"computer_use" | "browser", PluginSkillDocument>;
+  skills: Partial<
+    Record<"computer_use" | "computerUse" | "browser", PluginSkillDocument>
+  >;
   computerUseRuntime: {
     onlineDeviceCount: number;
     authorizedDeviceCount: number;
@@ -731,3 +733,25 @@ export type AssistantPluginCenterState = {
     }>;
   };
 };
+
+/**
+ * 兼容后端全局 Envelope `camel()` 将 `skills.computer_use` 转为 `skills.computerUse` 的情况，
+ * 并在缺省时安全回退至契约内置技能文档。
+ */
+export function resolvePluginSkill(
+  skills:
+    | Partial<
+        Record<"computer_use" | "computerUse" | "browser", PluginSkillDocument>
+      >
+    | undefined,
+  plugin: "computer_use" | "browser",
+): PluginSkillDocument {
+  if (plugin === "computer_use") {
+    return (
+      skills?.computer_use ??
+      skills?.computerUse ??
+      PLUGIN_SKILL_DOCUMENTS.computer_use
+    );
+  }
+  return skills?.browser ?? PLUGIN_SKILL_DOCUMENTS.browser;
+}

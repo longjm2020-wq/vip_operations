@@ -17,12 +17,13 @@ const DEFAULT_TIMEOUT = 10000;
 const EMBED_PREF_KEY_PREFIX = "xuti:browser-embed-enabled:";
 export const BROWSER_EMBED_PREF_EVENT = "xuti-browser-embed-pref-changed";
 
-function embedPrefStorageKey(userId?: string) {
-  return `${EMBED_PREF_KEY_PREFIX}${userId?.trim() || "default"}`;
+function embedPrefStorageKey(userId?: string | number) {
+  const normalized = userId === undefined || userId === null ? "" : String(userId).trim();
+  return `${EMBED_PREF_KEY_PREFIX}${normalized || "default"}`;
 }
 
 /** 读取当前账号是否允许在工作台右栏启用浏览器扩展框架内嵌（默认开启）。 */
-export function getBrowserEmbedPreference(userId?: string): boolean {
+export function getBrowserEmbedPreference(userId?: string | number): boolean {
   if (typeof window === "undefined") return true;
   try {
     const raw = window.localStorage?.getItem(embedPrefStorageKey(userId));
@@ -36,10 +37,11 @@ export function getBrowserEmbedPreference(userId?: string): boolean {
 /** 保存当前账号的框架内嵌偏好并通知同页所有组件立即生效。 */
 export function setBrowserEmbedPreference(
   enabled: boolean,
-  userId?: string,
+  userId?: string | number,
 ): void {
   if (typeof window === "undefined") return;
   const key = embedPrefStorageKey(userId);
+  const normalized = userId === undefined || userId === null ? "" : String(userId).trim();
   try {
     window.localStorage?.setItem(key, enabled ? "1" : "0");
   } catch {
@@ -47,14 +49,14 @@ export function setBrowserEmbedPreference(
   }
   window.dispatchEvent(
     new CustomEvent(BROWSER_EMBED_PREF_EVENT, {
-      detail: { userId: userId?.trim() || "default", enabled },
+      detail: { userId: normalized || "default", enabled },
     }),
   );
 }
 
 /** React Hook：实时订阅工作台「浏览器内嵌」偏好开关变化。 */
 export function useBrowserEmbedPreference(
-  userId?: string,
+  userId?: string | number,
 ): [boolean, (enabled: boolean) => void] {
   const [enabled, setEnabled] = useState<boolean>(() =>
     getBrowserEmbedPreference(userId),

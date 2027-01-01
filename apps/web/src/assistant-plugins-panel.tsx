@@ -23,7 +23,9 @@ import {
   ThunderboltOutlined,
 } from "@ant-design/icons";
 import {
+  defaultPluginSettings,
   PRESET_COMPUTER_USE_APPS,
+  resolvePluginSkill,
   type AssistantPluginCenterState,
   type AssistantPluginSettings,
   type PluginHookEvent,
@@ -107,7 +109,7 @@ export function AssistantPluginsPanel({
 }) {
   const { message } = App.useApp();
   const [activePlugin, setActivePlugin] = useState<"computer_use" | "browser">(
-    "computer_use",
+    "browser",
   );
   const [newAppInput, setNewAppInput] = useState("");
   const [skillModalPlugin, setSkillModalPlugin] = useState<
@@ -213,9 +215,18 @@ export function AssistantPluginsPanel({
 
   if (!data) return null;
 
-  const { settings, skills, computerUseRuntime } = data;
-  const activeSkill = skills[activePlugin];
-  const pluginHooks = settings.hooks.filter(
+  const settings = data.settings ?? defaultPluginSettings();
+  const allowedApps = Array.isArray(settings.allowedApps)
+    ? settings.allowedApps
+    : [];
+  const allHooks = Array.isArray(settings.hooks) ? settings.hooks : [];
+  const computerUseRuntime = data.computerUseRuntime ?? {
+    onlineDeviceCount: 0,
+    authorizedDeviceCount: 0,
+    devices: [],
+  };
+  const activeSkill = resolvePluginSkill(data.skills, activePlugin);
+  const pluginHooks = allHooks.filter(
     (hook) => hook.plugin === activePlugin,
   );
 
@@ -223,6 +234,8 @@ export function AssistantPluginsPanel({
     try {
       await onSave({
         ...settings,
+        allowedApps,
+        hooks: allHooks,
         ...patch,
       });
     } catch (cause) {
@@ -236,36 +249,38 @@ export function AssistantPluginsPanel({
     const trimmed = appName.trim();
     if (!trimmed) return;
     if (
-      settings.allowedApps.some(
+      allowedApps.some(
         (existing) => existing.toLowerCase() === trimmed.toLowerCase(),
       )
     ) {
       setNewAppInput("");
       return;
     }
-    if (settings.allowedApps.length >= 40) {
+    if (allowedApps.length >= 40) {
       message.warning("最多配置 40 个允许访问的应用");
       return;
     }
     setNewAppInput("");
-    void persist({ allowedApps: [...settings.allowedApps, trimmed] });
+    void persist({ allowedApps: [...allowedApps, trimmed] });
   };
 
   const removeAllowedApp = (appName: string) => {
     void persist({
-      allowedApps: settings.allowedApps.filter((item) => item !== appName),
+      allowedApps: allowedApps.filter((item) => item !== appName),
     });
   };
 
   const toggleHook = (hookId: string, enabled: boolean) => {
     void persist({
-      hooks: settings.hooks.map((hook) =>
+      hooks: allHooks.map((hook) =>
         hook.id === hookId ? { ...hook, enabled } : hook,
       ),
     });
   };
 
-  const modalSkill = skillModalPlugin ? skills[skillModalPlugin] : null;
+  const modalSkill = skillModalPlugin
+    ? resolvePluginSkill(data.skills, skillModalPlugin)
+    : null;
 
   return (
     <div className="assistant-plugins">
@@ -422,9 +437,9 @@ export function AssistantPluginsPanel({
             </Button>
           </Space.Compact>
 
-          {settings.allowedApps.length > 0 ? (
+          {allowedApps.length > 0 ? (
             <div className="assistant-plugin-apps-tags">
-              {settings.allowedApps.map((appName) => (
+              {allowedApps.map((appName) => (
                 <Tag
                   key={appName}
                   closable={!saving}
@@ -447,7 +462,7 @@ export function AssistantPluginsPanel({
           <div className="assistant-plugin-apps-presets">
             {PRESET_COMPUTER_USE_APPS.filter(
               (preset) =>
-                !settings.allowedApps.some(
+                !allowedApps.some(
                   (a) =>
                     a.toLowerCase() === preset.label.toLowerCase() ||
                     a.toLowerCase() === preset.processHint.toLowerCase(),

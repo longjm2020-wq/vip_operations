@@ -8,11 +8,14 @@ import {
   normalizePluginHooks,
   PLUGIN_SKILL_DOCUMENTS,
   resolveBrowserSurface,
+  resolvePluginSkill,
 } from "../../packages/contracts/src/assistant-plugins.js";
 import {
   detectBrowserFamily,
+  getBrowserEmbedPreference,
   getBrowserExtensionChannels,
   resolveBrowserInputUrl,
+  setBrowserEmbedPreference,
 } from "../../apps/web/src/browser-extension-client.js";
 import { parseAssistantSiteSearch } from "../../packages/contracts/src/assistant-web-command.js";
 import { independentRoute } from "../../apps/web/src/independent-work.js";
@@ -281,5 +284,26 @@ describe("Computer Use 与 Browser 插件策略、表面路由与生命周期钩
       mode: "desktop",
       url: "https://www.douyin.com/search/%E7%88%B1%E4%BD%A0",
     });
+  });
+
+  it("兼容后端 Envelope camel() 转换后的 skills.computerUse 键名与数值型 userId", () => {
+    const camelizedSkills = {
+      computerUse: {
+        ...PLUGIN_SKILL_DOCUMENTS.computer_use,
+        title: "Computer Use (Camelized)",
+      },
+      browser: PLUGIN_SKILL_DOCUMENTS.browser,
+    };
+    expect(resolvePluginSkill(camelizedSkills, "computer_use").title).toBe(
+      "Computer Use (Camelized)",
+    );
+    expect(resolvePluginSkill(camelizedSkills, "browser").id).toBe("browser");
+    expect(resolvePluginSkill(undefined, "computer_use").id).toBe(
+      "computer_use",
+    );
+
+    // 数值型 userId 不应因调用 .trim() 抛出 TypeError
+    expect(() => setBrowserEmbedPreference(true, 1001)).not.toThrow();
+    expect(getBrowserEmbedPreference(1001)).toBe(true);
   });
 });
