@@ -258,7 +258,7 @@ describe("team model routing", () => {
           orchestrator: true,
         })
       ).id,
-    ).toBe("engine/strong");
+    ).toBe("engine/fast");
     expect(
       await resolveTeamModel({
         policy: candidatesPolicy,
@@ -270,7 +270,11 @@ describe("team model routing", () => {
       selectionReason: expect.stringContaining("限定候选"),
     });
   });
-  it("rejects an empty compatible catalog rather than sending unsupported media", async () => {
+  it("honors explicit planning difficulty on the subscription route", async () => {
+    for (const [difficulty, tier] of [["simple", "fast"], ["standard", "standard"], ["complex", "strong"], [undefined, "strong"]] as const)
+      expect(await resolveTeamModel({ orchestrator: true, difficulty })).toMatchObject({ id: "subscription/auto", tier });
+  });
+  it("uses capable subscription fallback for incompatible vision candidates and rejects unsupported PDF", async () => {
     f.catalog.mockResolvedValue({
       models: [models[1]],
       imageModels: [],
@@ -281,7 +285,8 @@ describe("team model routing", () => {
         policy: { mode: "candidates", modelIds: [models[1].id] },
         vision: true,
       }),
-    ).rejects.toMatchObject({
+    ).resolves.toMatchObject({ id: "subscription/auto", vision: true });
+    await expect(resolveTeamModel({ policy: {mode:"candidates", modelIds:[models[1].id]}, pdf:true })).rejects.toMatchObject({
       response: { error: { code: "TEAM_MODEL_UNAVAILABLE" } },
     });
   });
@@ -333,7 +338,7 @@ describe("team model routing", () => {
         orchestrator: true,
         difficulty: "simple",
       }),
-    ).toMatchObject({ id: models[0].id });
+    ).toMatchObject({ id: quick.id });
     expect(normal).not.toHaveProperty("reasoningEffort");
   });
   it("keeps the original automatic model profile when its quick profile lacks required input capability", async () => {
@@ -407,7 +412,7 @@ describe("team model routing", () => {
     ).toMatchObject({ id: later.id, selectionReason: "本次任务指定模型" });
   });
   it.each([":batch", ":BATCH", ":batch:free", ":async", ":asynchronous"])(
-    "rejects an asynchronous-only catalog (%s) before a provider call",
+    "routes around asynchronous-only candidates (%s) and rejects a fixed asynchronous model",
     async (mode) => {
       f.catalog.mockResolvedValue({
         models: [{ ...models[1], actual: "provider/model" + mode }],
@@ -418,9 +423,7 @@ describe("team model routing", () => {
         resolveTeamModel({
           policy: { mode: "candidates", modelIds: [models[1].id] },
         }),
-      ).rejects.toMatchObject({
-        response: { error: { code: "TEAM_MODEL_UNAVAILABLE" } },
-      });
+      ).resolves.toMatchObject({ id: "subscription/auto" });
       await expect(
         resolveTeamModel({ profileModel: models[1].id }),
       ).rejects.toMatchObject({

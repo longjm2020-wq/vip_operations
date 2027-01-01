@@ -112,9 +112,14 @@ export async function readTeamModelCatalog(options?: {
     })),
     defaultModel: catalog.defaultModel,
     notice: showChannel
-      ? "员工按任务难度、输入类型与岗位配置选择工作模型。小序派单优先选择较强的规划模型。AgentAI 员工型号须通过工具和结构化输出验证。执行详情记录实际型号和共享连接的访问错误回退情况。"
-      : "员工按任务难度、输入类型与岗位配置选择工作模型。小序派单优先选择较强的规划模型。执行详情记录实际型号和回退情况。",
+      ? "员工按任务难度、输入类型与岗位配置选择工作模型。小序按需求复杂度选择规划档位，常规单篇写作可免规划。AgentAI 员工型号须通过工具和结构化输出验证。执行详情记录实际型号和共享连接的访问错误回退情况。"
+      : "员工按任务难度、输入类型与岗位配置选择工作模型。小序按需求复杂度选择规划档位，常规单篇写作可免规划。执行详情记录实际型号和回退情况。",
   };
+}
+
+// An explicit planning difficulty takes precedence over the historical role default.
+function strongPlanner(options: { orchestrator?: boolean; difficulty?: TeamDifficulty }) {
+  return options.orchestrator && (!options.difficulty || options.difficulty === "complex");
 }
 
 export async function resolveTeamModel(options: {
@@ -143,7 +148,7 @@ export async function resolveTeamModel(options: {
   // 默认未显式绑定工作模型且未限制候选时，统一走本机个人订阅主通道（Codex / Antigravity 智能自由路由），绝不自动路由 AiHubMix。
   if (!fixed && !restricted) {
     const tier: TeamModelTier =
-      options.orchestrator || options.difficulty === "complex"
+      strongPlanner(options) || options.difficulty === "complex"
         ? "strong"
         : options.difficulty === "simple"
           ? "fast"
@@ -283,12 +288,12 @@ export async function resolveTeamModel(options: {
           promptText: options.promptText,
           vision: options.vision,
           pdf: options.pdf,
-          orchestrator: options.orchestrator,
+          orchestrator: strongPlanner(options),
         })
       : null;
   const desired: TeamModelTier = decision
     ? decision.desiredTier
-    : options.orchestrator
+    : strongPlanner(options)
       ? "strong"
       : options.difficulty === "simple"
         ? "fast"
@@ -312,7 +317,7 @@ export async function resolveTeamModel(options: {
     const smart =
       available.length > 1
         ? await smartRankTeamModels(available, {
-            orchestrator: options.orchestrator,
+            orchestrator: strongPlanner(options),
             difficulty: options.difficulty,
           })
         : undefined;
@@ -328,7 +333,7 @@ export async function resolveTeamModel(options: {
     );
   } else if (!restricted && available.length) {
     const smart = await smartRankTeamModels(available, {
-      orchestrator: options.orchestrator,
+      orchestrator: strongPlanner(options),
       difficulty: options.difficulty,
     });
     const unshielded = smart.ranked.filter(
@@ -391,7 +396,7 @@ export async function resolveTeamModel(options: {
   // 自动平滑回退至本机个人订阅主通道（绝不自动切至 AiHubMix），避免任务链被失效候选列表卡死。
   if (!model && restricted && policy.mode !== "fixed" && !options.pdf) {
     const fallbackTier: TeamModelTier =
-      options.orchestrator || options.difficulty === "complex"
+      strongPlanner(options) || options.difficulty === "complex"
         ? "strong"
         : options.difficulty === "simple"
           ? "fast"
@@ -400,7 +405,7 @@ export async function resolveTeamModel(options: {
       ...SUBSCRIPTION_PRIMARY_MODEL,
       tier: fallbackTier,
       selectionReason:
-        "员工原候选模型当前不可用，已自动回退至个人订阅主通道按难易度匹配强模型",
+        "员工原候选模型当前不可用，已自动回退至个人订阅主通道按难易度匹配模型",
     };
   }
   if (!model)
@@ -510,7 +515,7 @@ export async function fallbackTeamModel(
   );
   if (ordered.length > 1) {
     const smart = await smartRankTeamModels(ordered, {
-      orchestrator: options.orchestrator,
+      orchestrator: strongPlanner(options),
       difficulty: options.difficulty,
     });
     const isShielded = (m: AgentInternalModel) =>
@@ -528,7 +533,7 @@ export async function fallbackTeamModel(
     ) {
       // 自动模式且明确任务档位时，优先选择同站未屏蔽的高健康度匹配档位模型
       const rankIndex = new Map(smart.ranked.map((m, i) => [m.id, i]));
-      const desired: TeamModelTier = options.orchestrator
+      const desired: TeamModelTier = strongPlanner(options)
         ? "strong"
         : options.difficulty === "simple"
           ? "fast"

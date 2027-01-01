@@ -20,6 +20,13 @@ export const employeeKinds = [
   "custom",
 ] as const;
 export const employeeReviewModes = ["fast", "strict"] as const;
+export const employeeWritingTemplates = [
+  { title: "商品卖点", prefix: "根据以下商品资料写一份卖点文案：", instruction: "把已给出的商品事实转为卖点与适用场景，保留款号、颜色、版型和限制。" },
+  { title: "社媒短文", prefix: "根据以下素材写一篇社媒短文：", instruction: "结合给定受众与素材，一次交付标题、正文和行动建议。" },
+  { title: "周度复盘", prefix: "根据以下数据写一份周度复盘：", instruction: "按数据表现、可能原因和下周行动整理周报，区分事实与推断，缺失数据不外推。" },
+] as const;
+export const employeeSampleRetouchGoal =
+  "逐张精修所附商品原图，每张独立输出一张成品。先对首张做模型验收，通过后并行处理其余图片。保留服装原色、版型、面料纹理和人物身份，仅清理杂点和多余褶皱。";
 export type EmployeeReviewMode = (typeof employeeReviewModes)[number];
 export const employeeKindLabels: Record<
   (typeof employeeKinds)[number],
@@ -290,6 +297,11 @@ export const employeeCreativeSpecSchema = z
   })
   .strict();
 export type EmployeeCreativeSpec = z.infer<typeof employeeCreativeSpecSchema>;
+
+export function supportsSampleRetouch(spec?: EmployeeCreativeSpec) {
+  return !spec || (spec.mediaKind === "image" && !spec.mode && !spec.duration &&
+    (spec.count ?? 1) === 1 && !spec.characterIds.length && !spec.voiceIds.length && !spec.assetIds.length);
+}
 
 export const employeeTaskCreateSchema = z
   .object({

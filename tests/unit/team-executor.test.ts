@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import {
   employeeTemplate,
+  employeeSampleRetouchGoal,
+  employeeWritingTemplates,
   employeeMemberId,
 } from "../../packages/contracts/src/assistant-employees.js";
 import {
@@ -478,35 +480,121 @@ describe("team orchestration", () => {
     expect(result.status).toBe("NEEDS_USER");
     expect(f.artifacts).toHaveLength(0);
   });
-  it("distributes only selected accepted knowledge and rejects invented archive IDs", async () => {
+  it("uses the first three accepted local matches without sending an archive index to a model", async () => {
     const f = fixture();
-    const record = {
-      id: randomUUID(),
-      title: "历史知识",
-      content: "核实后的旧内容",
-      tags: [],
-      citations: [],
-      fileIds: [],
-    } as unknown as TeamArtifact;
-    f.deps.knowledge = async () => [record];
-    f.handle(async (request) =>
-      request.purpose === "knowledge"
-        ? { data: { ids: [record.id], summary: "相关" } }
-        : undefined,
-    );
+    f.deps.knowledge = async () => ["DRAFT", "ACCEPTED", "ACCEPTED", "ACCEPTED", "ACCEPTED"].map((status, i) => ({
+      id: randomUUID(), status, content: "记录" + i, tags: [], citations: [], fileIds: [],
+    } as unknown as TeamArtifact));
     await f.run();
-    expect(f.calls.find((r) => r.purpose === "execute")?.prompt).toContain(
-      "核实后的旧内容",
-    );
-    const invalid = fixture();
-    invalid.deps.knowledge = async () => [record];
-    invalid.handle(async (request) =>
-      request.purpose === "knowledge"
-        ? { data: { ids: [randomUUID()], summary: "虚构" } }
-        : undefined,
-    );
-    await expect(invalid.run()).rejects.toThrow("不存在的资料");
-    expect(invalid.calls.some((r) => r.purpose === "execute")).toBe(false);
+    expect(f.calls.some((r) => r.purpose === "knowledge")).toBe(false);
+    const data = JSON.parse(f.calls.find((r) => r.purpose === "execute")!.prompt);
+    expect(data.knowledge.map((a: TeamArtifact) => a.content)).toEqual(["记录1", "记录2", "记录3"]);
+  });
+
+  function direct(kind: "writing" | "image", goal: string, steps = [step("write")]) {
+    const id = randomUUID(), memberId = employeeMemberId(id);
+    const f = fixture(steps.map((s) => ({ ...s, memberId })));
+    f.input.goal = goal;
+    f.input.useKnowledge = false;
+    f.input.settings.concurrency = 1;
+    f.input.employeeContext = {
+      origin: "direct", employeeId: id, reviewMode: "fast",
+      employees: [{ id, version: 1, profile: { ...employeeTemplate(kind), maxRevisions: 0 } }],
+      maxModelCalls: 40,
+    };
+    f.input.settings.members = f.input.settings.members.map((m) =>
+      m.id === "writing" ? { ...m, id: memberId } : m);
+    return f;
+  }
+  it.each([...employeeWritingTemplates.map((t) => t.prefix + "棉衣售出20件"), "写一份风衣文案"])(
+    "skips the planner for direct writing: %s", async (goal) => {
+      const f = direct("writing", goal);
+      expect((await f.run()).status).toBe("DONE");
+      expect(f.calls.map((r) => r.purpose)).toEqual(["execute"]);
+      expect(f.calls[0].prompt).toContain(goal);
+    });
+  it("retains planning for ambiguous, linked, strict and multi-stage work", async () => {
+    for (const [goal, expected] of [["想一段开场白", "simple"], ["写一份文案然后发布", "complex"],
+      ["写一份文案，参考 https://example.org", "complex"], ["简要分析".repeat(40), "standard"]]) {
+      const f = direct("writing", goal);
+      await f.run();
+      expect(f.calls[0]).toMatchObject({ purpose: "plan", difficulty: expected });
+    }
+    const f = direct("writing", "写一份文案");
+    f.input.employeeContext!.reviewMode = "strict";
+    await f.run();
+    expect(f.calls.map((r) => r.purpose)).toEqual(["plan", "execute", "review"]);
+  });
+
+  const generatedImage = () => ({ id: randomUUID(), name: "交付.jpg", mime: "image/jpeg",
+    size: 2048, source: "generated" as const, createdAt: new Date().toISOString() });
+  it.each(["fast", "strict"] as const)("gates fan-out, isolates each original and honors %s review", async (mode) => {
+    const f = direct("image", employeeSampleRetouchGoal);
+    f.input.employeeContext!.reviewMode = mode;
+    f.input.attachmentIds = Array.from({ length: 4 }, () => randomUUID());
+    let active = 0, peak = 0, approved = false;
+    f.handle(async (req) => {
+      if (req.purpose === "review") { approved = true; return; }
+      if (req.purpose !== "execute") return;
+      if (!approved) expect(req.fileIds).toEqual([f.input.attachmentIds[0]]);
+      peak = Math.max(peak, ++active);
+      await new Promise((resolve) => setTimeout(resolve, 8));
+      active--;
+      return { files: [generatedImage()] };
+    });
+    const result = await f.run();
+    expect(result.status).toBe("DONE");
+    expect(peak).toBe(3);
+    expect(f.calls.map((r) => r.purpose).slice(0, 2)).toEqual(["execute", "review"]);
+    expect(f.calls.filter((r) => r.purpose === "review")).toHaveLength(mode === "fast" ? 1 : 4);
+    expect(f.calls.filter((r) => r.purpose === "execute").map((r) => r.fileIds)).toEqual(
+      f.input.attachmentIds.map((id) => [id]));
+  });
+  it("resumes after sample approval without regenerating it and caps six originals at four in flight", async () => {
+    const f = direct("image", employeeSampleRetouchGoal);
+    f.input.employeeContext!.employees[0].profile.maxSteps = 6;
+    f.input.attachmentIds = Array.from({length: 6}, () => randomUUID());
+    f.deps.pause = async (state) => state.steps[0].status === "DONE";
+    let active = 0, peak = 0;
+    f.handle(async (req) => {
+      if (req.purpose !== "execute") return;
+      peak = Math.max(peak, ++active);
+      await new Promise((resolve) => setTimeout(resolve, 8));
+      active--;
+      return { files: [generatedImage()] };
+    });
+    const paused = await f.run();
+    expect(paused.status).toBe("QUEUED");
+    expect(f.calls.map((r) => r.purpose)).toEqual(["execute", "review"]);
+    f.deps.resume = { state: { ...paused.state, employeePaused: true }, artifacts: paused.artifacts };
+    f.deps.pause = async () => false;
+    expect((await f.run()).status).toBe("DONE");
+    expect(peak).toBe(4);
+    expect(f.calls.filter((r) => r.purpose === "execute").map((r) => r.retouchSourceId)).toEqual(f.input.attachmentIds);
+    expect(f.calls.filter((r) => r.purpose === "review")).toHaveLength(1);
+  });
+  it("does not launch the remaining items after a rejected sample", async () => {
+    const f = direct("image", employeeSampleRetouchGoal);
+    f.input.attachmentIds = [randomUUID(), randomUUID(), randomUUID()];
+    f.handle(async (req) => req.purpose === "review" ? { data: { accepted: false, review: "商品颜色错误" } }
+      : { files: [generatedImage()] });
+    expect((await f.run()).status).toBe("NEEDS_USER");
+    expect(f.calls.map((r) => r.purpose)).toEqual(["execute", "review"]);
+  });
+  it("compacts long visual handoffs only when the full text isn't needed", async () => {
+    for (const goal of ["准备主图", "按原文逐字排版"]) {
+      const f = direct("image", goal, [step("facts"), { ...step("cover", ["facts"], "image"), instruction: "制作商品主图", acceptance: ["保持原色与版型"] }]);
+      const content = "搭配参考。".repeat(400) + "\n款号：SKU-12，版型：直筒，颜色：杏色";
+      f.handle(async (req) => req.purpose === "execute" && req.step?.id === "facts"
+        ? { data: { status: "completed", content } } : { files: [generatedImage()] });
+      await f.run();
+      const req = f.calls.find((r) => r.step?.id === "cover")!;
+      const dep = JSON.parse(req.prompt).dependencyResults[0];
+      if (goal === "准备主图") {
+        expect(dep.content).toBeUndefined();
+        expect(dep.productFacts).toEqual(["款号：SKU-12，版型：直筒，颜色：杏色"]);
+      } else expect(dep.content).toBe(content);
+    }
   });
   it("interrupts before accepting late model output and does not dispatch dependent actions", async () => {
     const f = fixture([step("first"), step("later", ["first"])]),

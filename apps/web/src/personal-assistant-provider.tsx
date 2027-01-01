@@ -133,9 +133,10 @@ import {
   initialComposerCreativeDraft,
   type ComposerCreativeDraft,
 } from "./workspace-media-composer-bar";
-import type {
-  Employee,
-  EmployeeCatalog,
+import {
+  employeeSampleRetouchGoal,
+  type EmployeeDirectory,
+  type EmployeeCatalog,
 } from "../../../packages/contracts/src/assistant-employees";
 import {
   AgentComposer,
@@ -173,6 +174,7 @@ import { AssistantCollaborationHistory } from "./assistant-team-panel";
 import { AssistantTeamMessage } from "./assistant-team-message";
 import {
   AssistantEmployeesPanel,
+  EmployeeDirectPresets,
   type EmployeeDraft,
 } from "./assistant-employees";
 import { AssistantGoals, OperatingInbox, type GoalHandoff } from "./assistant-goals";
@@ -835,19 +837,7 @@ export function PersonalAssistantProvider({
   const employeeDirectory = useQuery({
     queryKey: ["assistant-employees", user.id],
     queryFn: async () =>
-      (await api("/my-workspace/assistant/employees")).data as {
-        employees: Array<{
-          id: string;
-          name: string;
-          kind: string;
-          archived?: boolean;
-          accepting?: boolean;
-          activeTasks?: number;
-          queuedTasks?: number;
-          imageModel?: Employee["imageModel"];
-          videoModel?: Employee["videoModel"];
-        }>;
-      },
+      (await api("/my-workspace/assistant/employees")).data as EmployeeDirectory,
     enabled: docked && allowed,
     staleTime: 15000,
   });
@@ -2590,7 +2580,13 @@ export function PersonalAssistantProvider({
             composerCreativeAssets,
             { forceMediaSpec },
           );
-          const finalGoal = (goalText + builtSpec.promptSuffix).slice(0, 8000);
+          const sampleRetouch = targetEmp?.kind === "image" && goalText === employeeSampleRetouchGoal;
+          if (sampleRetouch && sampleRetouchHint) {
+            setError(sampleRetouchHint);
+            return;
+          }
+          // Keep the exact preset text while sending the selected image settings as structured fields.
+          const finalGoal = sampleRetouch ? goalText : (goalText + builtSpec.promptSuffix).slice(0, 8000);
           const res = await api(
             "/my-workspace/assistant/employees/tasks",
             "POST",
@@ -4724,6 +4720,12 @@ export function PersonalAssistantProvider({
     creativeDraft.characterIds.length +
     creativeDraft.voiceIds.length +
     creativeDraft.assetIds.length;
+  const sampleRetouchHint = selectedCreativeAssetCount
+    ? "逐张精修只使用上传的原图，请先移除创作资产"
+    : creativeDraft.mediaKind !== "image" ||
+        !composerCatalogQuery.data?.imageModels.find((model) => model.id === creativeDraft.modelId)?.reference
+      ? "逐张精修需要选择支持参考图的图片模型"
+      : "";
   const selectedCreativeImageCount = useMemo(() => {
     const charImgs = composerCreativeAssets.characters
       .filter((c) => creativeDraft.characterIds.includes(c.id))
@@ -5284,6 +5286,18 @@ export function PersonalAssistantProvider({
                   />
                 </div>
               </div>
+              {composerTargetEmployee && !isEmployeeSupplement && !busy && !voice.listening && (
+                <EmployeeDirectPresets
+                  employee={composerTargetEmployee}
+                  files={agent.attachments}
+                  goal={text}
+                  imageHint={sampleRetouchHint}
+                  onFill={(value) => {
+                    handleComposerTextChange(value);
+                    focusWorkspaceSender();
+                  }}
+                />
+              )}
               <WorkspaceMediaComposerBar
                 targetEmployee={composerTargetEmployee}
                 isTeamDispatch={isComposerTeamDispatch}

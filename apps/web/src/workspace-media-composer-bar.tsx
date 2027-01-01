@@ -863,7 +863,7 @@ export function ComposerCreativeTriggers({
           title={
             reviewMode === "strict"
               ? "已开启严格验收：额外拉入质检员独立复审（点击切回快速直出）"
-              : "快速直出（推荐）：仅做 0-Token 代码硬校验防缺文件/报错，不卡点等待大模型质检（点击切换严格验收）"
+              : "快速直出通过代码检查后跳过模型复审，逐张精修的首图仍由模型验收。点击切换严格验收。"
           }
         >
           <Button

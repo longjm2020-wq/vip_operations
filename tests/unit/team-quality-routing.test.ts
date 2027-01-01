@@ -121,14 +121,9 @@ describe("团队质量优先智能路由 (team-quality-routing)", () => {
   });
 
   it("resolveTeamSubscriptionTier 按阶段/交付物/上下文长度动态升档", () => {
-    // 规划阶段固定 complex
-    expect(
-      resolveTeamSubscriptionTier({
-        modelTier: "standard",
-        purpose: "plan",
-        difficulty: "simple",
-      }),
-    ).toBe("complex");
+    for (const [modelTier, difficulty] of [["fast", "simple"], ["standard", "standard"], ["strong", "complex"]] as const) {
+      expect(resolveTeamSubscriptionTier({ modelTier, purpose: "plan", difficulty })).toBe(difficulty);
+    }
 
     // 复杂难度执行或研究/长文档交付自动升档 complex
     expect(

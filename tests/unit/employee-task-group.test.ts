@@ -189,7 +189,7 @@ beforeAll(async () => {
     CREATE TABLE personal_assistant_files(id uuid PRIMARY KEY,user_id bigint,name text,mime text,size int,source text,metadata jsonb,created_at timestamptz,content bytea,extracted_text text);
     CREATE TABLE personal_assistant_jobs(id uuid PRIMARY KEY,user_id bigint,request_id uuid,status text,output_ids jsonb,error_note text,stage text,updated_at timestamptz,title text,kind text,model text,created_at timestamptz DEFAULT now());`);
   await installAiManagementSchema(f.db);
-  for (const migration of ["161_subscription_inference", "162_employee_agents"]) {
+  for (const migration of ["161_subscription_inference", "162_employee_agents", "169_subscription_account_grants"]) {
     await f.db.exec(await readFile("packages/database/migrations/" + migration + ".sql", "utf8"));
   }
   await f.db.exec(

@@ -22,6 +22,7 @@ import {
 } from "../../packages/contracts/src/assistant-team.js";
 import {
   employeeMemberId,
+  employeeSampleRetouchGoal,
   employeeTemplate,
 } from "../../packages/contracts/src/assistant-employees.js";
 const f = vi.hoisted(() => ({
@@ -278,6 +279,26 @@ function toolResponse(name = "create_document") {
       },
     ],
   });
+}
+function mockImageJobs(id: string) {
+  const tinyPng = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  f.queue.mockImplementation(async () => {
+    const jobId = randomUUID(),
+      fileId = randomUUID();
+    await f.db!.query(
+      "INSERT INTO personal_assistant_files(id,user_id,name,mime,size,source,metadata,created_at,content,extracted_text) VALUES($1,1,$2,'image/png',$3,'generated','{}',now(),$4,'ok')",
+      [fileId, `${jobId}.png`, tinyPng.length, tinyPng],
+    );
+    await f.db!.query(
+      "INSERT INTO personal_assistant_jobs(id,user_id,request_id,status,output_ids,error_note,stage,title,kind,model) VALUES($1,1,$2,'DONE',$3::jsonb,'','已完成','修图','image','engine/image')",
+      [jobId, id, JSON.stringify([fileId])],
+    );
+    return { id: jobId, status: "QUEUED", title: "修图" };
+  });
+  return tinyPng;
 }
 function finishDocumentScenario() {
   f.fetch.mockResolvedValueOnce(
@@ -1399,6 +1420,38 @@ describe("production team adapter", () => {
     expect(sanitized.required).toEqual(["summary", "steps"]);
   });
 
+  it("binds each sample-run tool request to its original and meters execution plus first approval", async () => {
+    const { run, lease } = await runRow();
+    const { id, input } = run;
+    const employeeId = input.employeeContext.employeeId;
+    input.employeeContext.employees[0].profile = employeeTemplate("image");
+    Object.assign(input.employeeContext, { reviewMode: "fast", creativeSpec: { mediaKind: "image", aspectRatio: "3:4", resolution: "2K" } });
+    input.goal = employeeSampleRetouchGoal;
+    input.settings.members = input.settings.members.map((m) => m.role === "designer"
+      ? { ...m, id: employeeMemberId(employeeId) } : m);
+    const originals = [randomUUID(), randomUUID()];
+    Object.assign(input, { attachmentIds: originals });
+    await f.db!.query("UPDATE personal_assistant_team_runs SET input=$1::jsonb WHERE id=$2", [JSON.stringify(input), id]);
+    const tinyPng = mockImageJobs(id);
+    for (const fileId of originals) {
+      await f.db!.query(
+        "INSERT INTO personal_assistant_files(id,user_id,name,mime,size,source,metadata,created_at,content,extracted_text) VALUES($1,1,$2,'image/png',$3,'generated','{}',now(),$4,'ok')",
+        [fileId, fileId + ".png", tinyPng.length, tinyPng]);
+    }
+    for (const [index] of originals.entries()) {
+      f.fetch.mockResolvedValueOnce(toolResponse("generate_image"))
+        .mockResolvedValueOnce(response({status: "completed", content: "精修成品已交付。"}));
+      if (!index) finishDocumentScenario();
+    }
+    const result = await runTeamExecution(c, run, lease, new AbortController().signal);
+    expect(result.status, JSON.stringify(result.state.steps)).toBe("DONE");
+    expect(f.queue.mock.calls.map((args) => JSON.parse(args[2]).referenceIds)).toEqual(originals.map((item) => [item]));
+    for (const args of f.queue.mock.calls) expect(JSON.parse(args[2])).toMatchObject({aspectRatio: "3:4", resolution: "2K"});
+    expect(f.fetch).toHaveBeenCalledTimes(5);
+    const task = await f.db!.query<{model_calls:number}>("SELECT model_calls FROM personal_assistant_employee_tasks WHERE run_id=$1", [id]);
+    expect(task.rows[0].model_calls).toBe(7);
+  });
+
   it("downgrades HTTP 400 caused by response_format without consuming extra model calls and supports 5 concurrent image tools", async () => {
     const id = randomUUID(),
       lease = randomUUID(),
@@ -1496,23 +1549,7 @@ describe("production team adapter", () => {
         }),
       },
     }));
-    const tinyPng = Buffer.from(
-      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
-      "base64",
-    );
-    f.queue.mockImplementation(async () => {
-      const jobId = randomUUID(),
-        fileId = randomUUID();
-      await f.db!.query(
-        "INSERT INTO personal_assistant_files(id,user_id,name,mime,size,source,metadata,created_at,content,extracted_text) VALUES($1,1,$2,'image/png',$3,'generated','{}',now(),$4,'ok')",
-        [fileId, `${jobId}.png`, tinyPng.length, tinyPng],
-      );
-      await f.db!.query(
-        "INSERT INTO personal_assistant_jobs(id,user_id,request_id,status,output_ids,error_note,stage,title,kind,model) VALUES($1,1,$2,'DONE',$3::jsonb,'','已完成','修图','image','engine/image')",
-        [jobId, id, JSON.stringify([fileId])],
-      );
-      return { id: jobId, status: "QUEUED", title: "修图" };
-    });
+    mockImageJobs(id);
     f.fetch.mockResolvedValueOnce(
       Response.json({
         id: "exec-tools",

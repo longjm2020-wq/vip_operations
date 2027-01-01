@@ -86,6 +86,8 @@ import {
 } from "../../../packages/contracts/src/workspace-cli";
 import {
   employeeKindLabels,
+  employeeSampleRetouchGoal,
+  employeeWritingTemplates,
   employeeKinds,
   employeeTemplate,
   employeeProfileSchema,
@@ -105,6 +107,35 @@ import {
 } from "../../../packages/contracts/src/assistant-employees";
 import type { AgentFile } from "../../../packages/contracts/src/assistant-agent";
 import "./assistant-employees.css";
+
+export function EmployeeDirectPresets({
+  employee, goal, files, onFill, imageHint,
+}: {
+  employee: Employee;
+  goal: string;
+  files: readonly Pick<AgentFile, "mime">[];
+  onFill: (text: string) => void;
+  imageHint?: string;
+}) {
+  if (employee.kind === "writing" && !goal && !files.length)
+    return <div className="employee-direct-presets">
+      {employeeWritingTemplates.map((template) => (
+        <Button size="small" key={template.title} onClick={() => onFill(template.prefix + "\n")}>
+          {template.title}
+        </Button>
+      ))}
+    </div>;
+  if (employee.kind !== "image" || employee.maxSteps < 2 || (goal && goal.trim() !== employeeSampleRetouchGoal)) return null;
+  const limit = Math.min(6, employee.maxSteps);
+  const hint = imageHint || (files.length < 2 || files.length > limit || files.some((file) => !file.mime.startsWith("image/"))
+    ? "请上传 2 至 " + limit + " 张独立原图" : "");
+  return <div className="employee-direct-presets">
+    {!goal && <Button size="small" disabled={Boolean(hint)} onClick={() => onFill(employeeSampleRetouchGoal)}>
+      逐张精修 · 先验首图
+    </Button>}
+    <span>{hint || (goal ? "修改模板文字后按普通任务规划。首图模型验收可能收费。" : "每张原图独立出图，首图模型验收可能收费。")}</span>
+  </div>;
+}
 
 const root = "/my-workspace/assistant/employees";
 const directoryEntry = "directory";
@@ -2993,6 +3024,26 @@ export function AssistantEmployeesPanel({
                         修图 → 质检 → 视频 → 质检
                       </button>
                     )}
+                  {employee && ["writing", "image"].includes(employee.kind) && !replyTo && !sending && (
+                    <div className="employee-direct-presets">
+                      <Select
+                          size="small"
+                          aria-label="交办验收方式"
+                          value={reviewMode}
+                          onChange={changeReviewMode}
+                          options={[
+                            { value: "fast", label: "快速直出" },
+                            { value: "strict", label: "严格验收" },
+                          ]}
+                      />
+                      <EmployeeDirectPresets employee={employee} goal={draft.goal} files={draft.attachments.attachments}
+                        onFill={(goal) => {
+                          updateDraft({ goal });
+                          composerInput.current?.focus({ cursor: "end" });
+                        }}
+                      />
+                    </div>
+                  )}
                   <Input.TextArea
                     ref={composerInput}
                     aria-label={replyTo ? "补充员工任务" : "交办员工任务"}

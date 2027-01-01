@@ -618,6 +618,8 @@ describe("AI model administration and real routing", () => {
       boundary: expect.stringContaining("预留工作模型预算"),
     });
     expect(rows[0].boundary).toContain("无匹配时不附加");
+    expect(rows[0].boundary).toContain("首张试修必须模型验收");
+    expect(rows[0].boundary).toContain("逐张精修模板可免规划");
     expect(rows[0].boundary).toContain("区分金额回执与估算");
     expect(rows[0].boundary).toContain("支持逐笔核对");
     expect(rows[0].boundary).toContain("任务地图、交付时间轴和表格图表不调用模型");

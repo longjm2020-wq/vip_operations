@@ -52,7 +52,8 @@ const catalogOverride = vi.hoisted(() => ({
   shieldedIds: new Set<string>(),
 }));
 
-vi.mock("../../apps/api/src/modules/workspace/agent-models.js", () => ({
+vi.mock("../../apps/api/src/modules/workspace/agent-models.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../apps/api/src/modules/workspace/agent-models.js")>(),
   agentModelCandidates: vi.fn(async () => {
     const models = catalogOverride.models ?? mockModels;
     return {
@@ -114,46 +115,16 @@ describe("team model cross-provider quota fallback", () => {
     catalogOverride.shieldedIds = new Set();
   });
 
-  it("avoids a paid single-tier decision and uses Sol only for eligible automatic goal steps", async () => {
-    const relay = (name: string) => ({
-      ...mockModels[0], id: "relay/st/" + name, provider: "relay", stationId: "st",
-      aiHubMix: true, actual: name, pdf: false, name,
-    });
-    const astra = relay("gpt-6.2-astra"), sol = relay("gpt-6.2-sol");
-    catalogOverride.models = [astra, sol];
+  it("avoids paid model decisions on automatic goals and preserves fixed model selection", async () => {
+    const astra = { ...mockModels[0], id: "relay/st/gpt-6.2-astra", provider: "relay", stationId: "st",
+      aiHubMix: true, actual: "gpt-6.2-astra", pdf: false };
+    catalogOverride.models = [astra, ...mockModels];
     const opts = { promptText: "拆分周表", routineGoal: true, structured: true };
-    expect(await resolveTeamModel(opts)).toMatchObject({ id: sol.id, selectionReason: expect.stringContaining("同站") });
+    for (const difficulty of ["simple", "standard", "complex"] as const)
+      expect(await resolveTeamModel({...opts, difficulty})).toMatchObject({ id: "subscription/auto" });
     expect(routeDecision).not.toHaveBeenCalled();
     expect((await resolveTeamModel({...opts, taskModel: astra.id})).id).toBe(astra.id);
     expect((await resolveTeamModel({...opts, policy: {mode:"fixed", modelIds:[astra.id]}})).id).toBe(astra.id);
-    expect((await resolveTeamModel({...opts, difficulty:"complex"})).id).toBe(astra.id);
-    expect((await resolveTeamModel({...opts, vision:true})).id).toBe(astra.id);
-    catalogOverride.shieldedIds.add(sol.id);
-    expect((await resolveTeamModel(opts)).id).toBe(astra.id);
-    catalogOverride.shieldedIds.clear();
-    catalogOverride.models = [astra, {...sol, stationId:"other"}];
-    expect((await resolveTeamModel(opts)).id).toBe(astra.id);
-    catalogOverride.models = [astra, sol, mockModels[0]];
-    await resolveTeamModel(opts);
-    expect(routeDecision).toHaveBeenCalledTimes(1);
-
-    // 验证 gpt-6.3-astra 同样走同站 gpt-6.2-sol 优先护栏
-    routeDecision.mockClear();
-    const astra63 = relay("gpt-6.3-astra");
-    catalogOverride.models = [astra63, sol];
-    expect(await resolveTeamModel(opts)).toMatchObject({
-      id: sol.id,
-      selectionReason: expect.stringContaining("同站"),
-    });
-    expect(routeDecision).not.toHaveBeenCalled();
-
-    // 验证现行 4 款聊天模型（含 standard 档 gemini-helium）跨档触发动态决策路由
-    routeDecision.mockClear();
-    const neon = relay("gemini-4-neon");
-    const helium = relay("gemini-helium");
-    catalogOverride.models = [astra63, sol, neon, helium];
-    await resolveTeamModel(opts);
-    expect(routeDecision).toHaveBeenCalledTimes(1);
   });
 
   it("skips same-provider models when runware is exhausted and switches to a healthy provider", async () => {
@@ -181,6 +152,7 @@ describe("team model cross-provider quota fallback", () => {
   it("avoids cooling-down providers during initial model resolution", async () => {
     markProviderQuotaExhausted("runware", "HTTP 400 Insufficient credits");
     const resolved = await resolveTeamModel({
+      policy: { mode: "candidates", modelIds: mockModels.map((m) => m.id) },
       difficulty: "complex",
       orchestrator: true,
       vision: true,

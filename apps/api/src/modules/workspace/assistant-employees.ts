@@ -10,6 +10,8 @@ import {
 import { canonical, fail, hash, parse, type Context } from "../../core.js";
 import {
   employeeMemberId,
+  employeeSampleRetouchGoal,
+  supportsSampleRetouch,
   employeeProfileSchema,
   employeeSaveSchema,
   employeeTaskContinueSchema,
@@ -373,6 +375,19 @@ export function selectDispatchEmployeesForGoal(
       }
     }
     for (const item of matchedWorkers) addItem(item);
+  }
+  // Making the finished film requires both visual and video tools, even when
+  // writing roles scored highest. Script-only requests stay with their authors.
+  if (/(?:制作|拍摄|拍一|出一).{0,32}(?:短剧|微电影)|(?:短剧|微电影).{0,16}(?:成片|拍摄制作)/u.test(goal) &&
+      !/(?:只写|仅写|不要制作|不需要拍摄|仅需剧本|只要剧本|脚本即可)/u.test(goal)) {
+    for (const role of [/编剧|剧本/, /导演/]) {
+      const expert = scoredWorkers.find(({ row }) => role.test(row.profile.name));
+      if (expert) addItem(expert);
+    }
+    for (const item of coreFallbackWorkers) {
+      if (["image", "video"].includes(item.row.profile.kind) &&
+          ![...picked.values()].some((p) => p.row.profile.kind === item.row.profile.kind)) addItem(item);
+    }
   }
   if (!picked.size) {
     for (const item of scoredWorkers.slice(0, autoWorkerCap)) {
@@ -918,7 +933,15 @@ export async function createEmployeeTask(
       const targetProfile = employeeProfileSchema.parse(targetRow.profile);
       await requireQueueSpace(tx, c.actor.id);
 
-      if (shouldEscalateDirectTaskToTeam(targetProfile, body.goal)) {
+      const sampleRetouch = body.goal === employeeSampleRetouchGoal && targetProfile.kind === "image";
+      if (sampleRetouch && (!supportsSampleRetouch(body.creativeSpec) || body.attachmentIds.length < 2 ||
+          body.attachmentIds.length > targetProfile.maxSteps ||
+          new Set(body.attachmentIds).size !== body.attachmentIds.length ||
+          attachmentMimes.length !== body.attachmentIds.length ||
+          attachmentMimes.some((mime) => !mime.startsWith("image/")))) {
+        fail("INVALID_INPUT", "逐张精修需至少两张不同的图片，数量不能超过员工步骤上限，且不能混用视频配置或创作资产", 400);
+      }
+      if (!sampleRetouch && shouldEscalateDirectTaskToTeam(targetProfile, body.goal)) {
         const allActive = await rows(
           tx,
           "SELECT * FROM public.personal_assistant_employees WHERE user_id=$1::bigint AND NOT archived ORDER BY created_at,id",
@@ -1083,7 +1106,7 @@ export async function createEmployeeTask(
             dispatch.id,
             dispatch.round - 1,
           )
-        : effectiveOrigin === "direct" && body.employeeId && shouldCarryHistory
+        : effectiveOrigin === "direct" && body.employeeId && shouldCarryHistory && body.goal !== employeeSampleRetouchGoal
           ? await rows(
               tx,
               `SELECT r.input->>'goal' AS goal,r.summary FROM public.personal_assistant_employee_tasks t
