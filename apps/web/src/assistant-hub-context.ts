@@ -88,6 +88,13 @@ export type AssistantHubState = {
     hasRunningEmployees: boolean;
     /** 是否有独立浏览器任务正在运行（用于右侧折叠图标微光提示）。 */
     hasRunningBrowser?: boolean;
+    /** 本机订阅代理实时活动状态与可用引擎。 */
+    agentActivity?: import("./subscription-router").AgentActivity;
+    agentEngines?: import("./subscription-router").SubscriptionEngine[];
+    /** 当前账号是否有在线 Windows/Mac 桌面助手设备。 */
+    desktopOnline?: boolean;
+    /** 直达目标工作台并可选聚焦指定目标。 */
+    openGoal?: (goalId?: string) => void;
     /** 当前工作台视图是否支持 AI 对话或下达浏览器操控指令（无对话页不显示右上角浏览器图标）。 */
     showBrowserEdgeToggle?: boolean;
     /**

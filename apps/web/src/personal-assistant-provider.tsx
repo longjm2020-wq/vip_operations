@@ -6695,6 +6695,17 @@ export function PersonalAssistantProvider({
                 if (payload.focus !== false) focusWorkspaceSender();
               },
               hasRunningBrowser: Boolean(activeBrowserTask),
+              agentActivity: priority.activity,
+              agentEngines: priority.account
+                ? [priority.account.engine]
+                : priority.accounts.map((a) => a.engine),
+              desktopOnline: Boolean(
+                desktop.data?.devices.some((d) => d.online),
+              ),
+              openGoal: (goalId) => {
+                setInboxGoal(goalId);
+                setStage("goals", { effect: "depth" });
+              },
               browserSidebarOpen,
               setBrowserSidebarOpen,
               toggleBrowserSidebar,

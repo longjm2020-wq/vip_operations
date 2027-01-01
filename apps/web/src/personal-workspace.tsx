@@ -55,7 +55,7 @@ import { WorkspaceWorldBackdrop } from "./workspace-world-backdrop";
 import { WorkspaceImageReveal } from "./workspace-image-reveal";
 import { useWorkspaceScenePresence } from "./workspace-scene-presence";
 import { WorkspacePanelLink } from "./workspace-panel-link";
-import { WorkspaceWelcomeCards } from "./workspace-welcome-cards";
+import { WorkspaceDashboard } from "./workspace-dashboard";
 import { AssistantHubContext } from "./assistant-hub-context";
 import "./workspace-world.css";
 
@@ -421,7 +421,8 @@ export function PersonalWorkspacePage() {
       new Set(),
     ),
     [title, setTitle] = useState(""),
-    [dueDate, setDueDate] = useState("");
+    [dueDate, setDueDate] = useState(""),
+    [dashboardActive, setDashboardActive] = useState(false);
   const q = useQuery({
     queryKey: ["personal-workspace", user.id],
     queryFn: () => api("/my-workspace"),
@@ -525,6 +526,7 @@ export function PersonalWorkspacePage() {
         data-workspace-layout="orbit"
         data-workspace-ring-motion="enabled"
         data-scene-presence={scenePresence}
+        data-dashboard-active={dashboardActive ? "true" : "false"}
         role="region"
         aria-label="工作台三维场景"
         aria-description="空白处拖动旋转，Shift 加拖动或中键拖动平移，滚轮缩放；聚焦场景后方向键调整，Home 回到中心。"
@@ -532,12 +534,14 @@ export function PersonalWorkspacePage() {
       >
         <WorkspaceImageReveal />
         <WorkspaceWorldBackdrop />
-        <WorkspaceWelcomeCards
+        <WorkspaceDashboard
           hidden={
             sceneCovered ||
             panelOpen ||
             (hub?.workbench ? hub.workbench.activeStage !== "ambient" : false)
           }
+          initialPref={workspace?.dashboard}
+          onActiveChange={setDashboardActive}
         />
         <header className="personal-welcome" data-world-ui>
           <div className="workspace-voice-slot" data-world-ui />

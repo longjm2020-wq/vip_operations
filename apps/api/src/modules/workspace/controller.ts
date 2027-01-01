@@ -68,6 +68,10 @@ import {
   readTeamLibrary,
 } from "./assistant-team.js";
 import { readAppearance, saveAppearance } from "./appearance.js";
+import {
+  readWorkspaceDashboard,
+  saveWorkspaceDashboardPref,
+} from "./dashboard.js";
 import { assistantActivity } from "./activity.js";
 import {
   readAssistantMemory,
@@ -654,6 +658,21 @@ export class PersonalWorkspaceController {
       hasMore: data.length > 20,
     };
   }
+  @Get("dashboard")
+  async dashboard(
+    @Req() request: AuthRequest,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    response.setHeader("Cache-Control", "private, no-store");
+    return readWorkspaceDashboard(context(request));
+  }
+  @Post("dashboard/preferences")
+  async saveDashboardPreferences(
+    @Req() request: AuthRequest,
+    @Body() input: unknown,
+  ) {
+    return saveWorkspaceDashboardPref(context(request), input);
+  }
   @Get()
   async read(
     @Req() request: AuthRequest,
@@ -676,6 +695,7 @@ export class PersonalWorkspaceController {
     return {
       ...config,
       schedule: config.schedule || [],
+      ...(config.dashboard ? { dashboard: config.dashboard } : {}),
       shortcuts: config.shortcuts.filter((id: string) =>
         available.some((t) => t.id === id),
       ),
@@ -714,10 +734,13 @@ export class PersonalWorkspaceController {
         tx,
         "INSERT INTO personal_workspaces(user_id,config) VALUES($1::bigint,$2::jsonb) ON CONFLICT(user_id) DO UPDATE SET config=excluded.config,version=personal_workspaces.version+1,updated_at=now() RETURNING version,updated_at",
         actor.id,
-        // Older tabs do not send schedule. Preserve it instead of erasing it.
+        // Older tabs do not send schedule or dashboard. Preserve them instead of erasing them.
         JSON.stringify({
           ...config,
           schedule: config.schedule ?? old?.config?.schedule ?? [],
+          ...(config.dashboard ?? old?.config?.dashboard
+            ? { dashboard: config.dashboard ?? old?.config?.dashboard }
+            : {}),
         }),
       );
       return { version: saved!.version, updatedAt: saved!.updated_at };

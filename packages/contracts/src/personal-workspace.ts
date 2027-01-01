@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { workspaceDashboardPrefSchema } from "./workspace-dashboard.js";
 
 export type WorkspaceActor = { permissions: string[]; roleCodes?: string[] };
 export const workspaceTools = [
@@ -238,6 +239,7 @@ export const workspaceConfigSchema = z
         (items) => new Set(items.map((t) => t.id)).size === items.length,
         "待办不能重复",
       ),
+    dashboard: workspaceDashboardPrefSchema.optional(),
   })
   .strict();
 export const workspaceSaveSchema = workspaceConfigSchema
