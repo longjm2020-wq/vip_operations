@@ -2162,6 +2162,31 @@ export async function executeTeamRun(
   const isolated = new Set<string>();
   const isExclusive = (s: TeamStep) => !sources && !!input.employeeContext &&
     (exclusiveWork.test([input.goal, s.title, s.instruction].join("\n")) || Boolean(extractLocalWindowsDirFromGoal(input.goal)));
+  // A -> B -> C must retain normal tool access on A and C. Only unrelated
+  // siblings may share an employee beyond the configured serial limit.
+  const ancestors = new Map<string, Set<string>>();
+  for (const step of state.steps) {
+    const seen = new Set<string>();
+    const pending = [...step.dependencies];
+    while (pending.length) {
+      const id = pending.pop()!;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      pending.push(...(state.steps.find(s=>s.id===id)?.dependencies ?? []));
+    }
+    ancestors.set(step.id,seen);
+  }
+  // Group sample leaders are persisted as dependencies, including across resume.
+  const groupIndices = new Map<string,number>();
+  if (sources) {
+    const counts = new Map<string,number>();
+    for (const step of state.steps) {
+      const leader = step.dependencies[0] ?? step.id;
+      const index = counts.get(leader) ?? 0;
+      groupIndices.set(step.id,index);
+      counts.set(leader,index+1);
+    }
+  }
   const upstreamIds = new Set(state.steps.flatMap((step) => step.dependencies));
   const acceptedFacts = (a: TeamArtifact) => {
     recordAcceptedImage(a);
@@ -2506,7 +2531,7 @@ export async function executeTeamRun(
           ? await deps.auditImage?.(artifact.files[0], retouchSourceId) : undefined;
         const leaf = !upstreamIds.has(step.id);
         const decision = chooseReview({ mode, step, goal: itemGoal, leaf, sample, anomaly,
-          batchIndex: retouchSourceId ? input.attachmentIds.indexOf(retouchSourceId) : undefined });
+          batchIndex: groupIndices.get(step.id) });
         if (result.routeReason === "按任务回执恢复" || (cached && mode === "adaptive")) {
           decision.model = true;
           decision.reason = cached ? "复用成品复核" : "恢复后复核";
@@ -2567,6 +2592,7 @@ export async function executeTeamRun(
         );
         const reviewRequest: TeamModelRequest = {
           purpose: "review",
+          isolated: isolated.has(step.id),
           step,
           attempt,
           member: member("coordinator"),
@@ -2817,7 +2843,7 @@ export async function executeTeamRun(
       );
       const independent = (fanOut || !!sources) && !isExclusive(step) && !input.employeeContext?.goalId &&
         state.steps.some((other) => other.id !== step.id && other.memberId === step.memberId &&
-          !other.dependencies.includes(step.id) && !step.dependencies.includes(other.id) && !isExclusive(other));
+          !ancestors.get(other.id)?.has(step.id) && !ancestors.get(step.id)?.has(other.id) && !isExclusive(other));
       const memberLimit = independent ? stepLimit : (employee?.profile.concurrency ?? 2);
       if (activeCountForMember(step.memberId) >= memberLimit) continue;
       if (independent) isolated.add(step.id);

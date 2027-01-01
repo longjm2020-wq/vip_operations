@@ -1,0 +1,73 @@
+.workflow-columns {
+  display: grid;
+  grid-template-columns: minmax(155px, 28%) minmax(0, 1fr);
+  gap: 20px;
+}
+.workflow-list,
+.workflow-edit {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 12px;
+}
+.workflow-list {
+  max-height: 55vh;
+  overflow: auto;
+  padding: 1px 6px 1px 1px;
+}
+.workflow-list .ant-btn {
+  flex-shrink: 0;
+  justify-content: start;
+}
+.workflow-list .ant-btn span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.workflow-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(120px, 40%);
+  gap: 10px;
+}
+.workflow-edit small,
+.workflow-report + small {
+  opacity: 0.78;
+  line-height: 1.65;
+}
+.workflow-report {
+  overflow: auto;
+  margin-bottom: 18px;
+  max-height: 40vh;
+}
+.workflow-report table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.workflow-report th,
+.workflow-report td {
+  white-space: nowrap;
+  padding: 9px 6px;
+  text-align: right;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 13%, transparent);
+}
+.workflow-report th:first-child {
+  text-align: left;
+}
+.workflow-report thead {
+  background: rgba(44, 114, 230, 0.11);
+}
+@media (max-width: 680px) {
+  .workflow-columns {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  .workflow-list {
+    flex-direction: row;
+    gap: 8px;
+  }
+  .workflow-list .ant-btn {
+    max-width: 220px;
+  }
+}

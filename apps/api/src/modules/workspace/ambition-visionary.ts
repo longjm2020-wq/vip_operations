@@ -553,14 +553,15 @@ async function collectTeamTelemetry(userId: string): Promise<{
         const stepObj = s as Record<string, unknown>;
         const attempts = Number(stepObj.attempts || 0);
         const status = String(stepObj.status || "");
-        if (attempts > 1 || (status && status !== "DONE")) {
+        const rejected = st.rating === "reject";
+        if (rejected || attempts > 1 || ["FAILED", "NEEDS_USER"].includes(status)) {
           const mId = String(stepObj.memberId || "");
           recentReworkSamples.push({
             employeeName: nameByMemberId.get(mId) || mId || "执行成员",
             goal,
             stepTitle: String(stepObj.title || "").slice(0, 80),
             attempts,
-            status,
+            status: rejected ? "用户停用整单复用，需核查原因" : status,
           });
           if (recentReworkSamples.length >= 10) break;
         }

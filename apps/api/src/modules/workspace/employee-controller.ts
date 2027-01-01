@@ -54,6 +54,8 @@ import {
 } from "./assistant-employees.js";
 import { createGoal, updateGoal, controlGoal, goalDeliveries, listGoals, operatingNotices } from "./assistant-goals.js";
 
+import { readWorkflows, saveWorkflow, removeWorkflow } from "./employee-workflows.js";
+
 @Controller("api/v1/my-workspace/assistant/employees")
 export class AssistantEmployeeController {
   @Get()
@@ -65,6 +67,19 @@ export class AssistantEmployeeController {
   @Header("Cache-Control", "private, no-store")
   catalog(@Req() request: AuthRequest) {
     return employeeCatalog(context(request));
+  }
+  @Get("workflows")
+  @Header("Cache-Control", "private, no-store")
+  workflows(@Req() request: AuthRequest) {
+    return readWorkflows(context(request));
+  }
+  @Post("workflows")
+  saveWorkflow(@Req() request: AuthRequest, @Body() body: unknown) {
+    return saveWorkflow(context(request), body);
+  }
+  @Post("workflows/remove")
+  removeWorkflow(@Req() request: AuthRequest, @Body() body: unknown) {
+    return removeWorkflow(context(request), body);
   }
   @Get("actuary-audit")
   @Header("Cache-Control", "private, no-store")

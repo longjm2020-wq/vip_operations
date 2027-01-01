@@ -3,6 +3,7 @@ import {
   boardColumnOf,
   filterEmployeeBoardTasks,
   formatDispatchModeLabel,
+  formatEmployeeCharges,
   formatPlanSourceLabel,
   groupTasksByBoardColumn,
   summarizeBoardDispatch,
@@ -219,6 +220,10 @@ describe("assistant-employee-board-model", () => {
       }),
     ]);
 
+    expect(formatEmployeeCharges([{modelCalls:3,tokenLedger:{...ledgerBase,receipts:{
+      usd:0.2,cny:0.5,calls:2,estimatedRmb:0.05,estimates:1
+    }} as EmployeeTask["tokenLedger"]}])).toBe("¥0.5000 · $0.2000 · 估 ¥0.0500 · 1 次无金额回执");
+    expect(formatEmployeeCharges([{modelCalls:1}])).toBe("1 次无金额回执");
     expect(summary).toEqual({
       activeSteps: 2,
       waitingSteps: 1,

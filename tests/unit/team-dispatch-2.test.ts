@@ -1,4 +1,5 @@
 import { describe, expect, it, vi, beforeAll, afterAll, beforeEach } from "vitest";
+import { compareVersions, readWorkflows, saveWorkflow, removeWorkflow } from "../../apps/api/src/modules/workspace/employee-workflows.js";
 import { PGlite } from "@electric-sql/pglite";
 import { readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
@@ -374,6 +375,18 @@ describe("team-dispatch 2.0 调度、验收、素材体检与恢复", () => {
     expect(res.state.steps[2].auditReason).toBe("同组抽检");
     expect(res.state.steps[3].auditReason).toBe("首件验收");
 
+    const interleaved = makeRunFixture({
+      kind: "image", goal: employeeSampleRetouchGoal, reviewMode: "adaptive",
+      attachmentIds:ids, maxSteps:6,
+    });
+    interleaved.deps.groups = async () => ["a","b","a","a"];
+    interleaved.handle(async req => req.purpose==="execute" ?
+      {data:{status:"completed",content:"已完成单张精修输出"},files:[makeImageFile()]} : undefined);
+    const mixed = await interleaved.run();
+    expect(mixed.state.steps.map(step=>step.auditReason)).toEqual([
+      "首件验收","首件验收","样图已通过","同组抽检",
+    ]);
+
     // 高风险关键词在 adaptive 下始终要求模型复审
     expect(
       chooseReview({
@@ -390,6 +403,13 @@ describe("team-dispatch 2.0 调度、验收、素材体检与恢复", () => {
         sample: false,
       }).model,
     ).toBe(true);
+  });
+
+  it("同一员工间接依赖的步骤保留正常工具权限",async()=>{
+    const chain=makeRunFixture({kind:"writing",goal:"整理销售情况及分析",reviewMode:"fast",
+      steps:[makeStep("a",""),makeStep("b","",{dependencies:["a"]}),makeStep("c","",{dependencies:["b"]})]});
+    expect((await chain.run()).status).toBe("DONE");
+    expect(chain.calls.filter(r=>r.purpose==="execute").map(r=>r.isolated)).toEqual([false,false,false]);
   });
 
   it("逐项执行免规划同岗隔离并行；包含互斥动作词时保持严格串行", async () => {
@@ -734,6 +754,7 @@ describe("team-reuse 数据库复用与交付反馈停用（PGlite）", () => {
     await pgState.db.exec(
       await readFile("packages/database/migrations/101_assistant_employees.sql", "utf8"),
     );
+    await pgState.db.exec(await readFile("packages/database/migrations/176_employee_workflows.sql", "utf8"));
   });
 
   afterAll(async () => {
@@ -744,6 +765,44 @@ describe("team-reuse 数据库复用与交付反馈停用（PGlite）", () => {
     await pgState.db!.exec(
       "TRUNCATE personal_assistant_employee_tasks, personal_assistant_team_artifacts, personal_assistant_team_runs, personal_assistant_employees, personal_assistant_files CASCADE",
     );
+  });
+
+  it("新旧版本对比只计算同员工同题的最新一次，排除未结束任务",()=>{
+    const row={employee_id:"1",employee:"文案",benchmark:"x",status:"DONE",first_pass:true,version:3,model_calls:2};
+    expect(compareVersions([row,{...row,rating:"reject"},{...row,employee_id:"2",version:2},
+      {...row,version:2,rating:"reject",model_calls:4},{...row,version:2,benchmark:"y"},
+      {...row,version:4,status:"NEEDS_USER"}])).toEqual([
+        {employeeId:"1",name:"文案",from:2,to:3,pairs:1,before:0,after:1,callDelta:-2}
+      ]);
+  });
+
+  it("个人工作流隔离、并发修改与删除保护", async () => {
+    const draft = { name:"周报",goal:"按款号汇总周报",mode:"adaptive" };
+    const ref = await saveWorkflow(ownerCtx,draft);
+    expect((await readWorkflows(ownerCtx)).saved).toEqual([{...draft,ref}]);
+    expect((await readWorkflows(otherCtx)).saved).toEqual([]);
+    await expect(saveWorkflow(otherCtx,{...draft,ref})).rejects.toMatchObject({status:409});
+    await expect(removeWorkflow(otherCtx,ref)).rejects.toMatchObject({status:409});
+    await expect(saveWorkflow(otherCtx,{...draft,employeeId:randomUUID()})).rejects.toMatchObject({status:404});
+    const next = await saveWorkflow(ownerCtx,{...draft,name:"周报 II",ref});
+    expect(next.revision).toBe(2);
+    await expect(removeWorkflow(ownerCtx,ref)).rejects.toMatchObject({status:409});
+    await removeWorkflow(ownerCtx,next);
+    expect((await readWorkflows(ownerCtx)).saved).toEqual([]);
+  });
+
+  it("费用按币种区分、缺回执不报单价、首次通过排除返工和退回", async () => {
+    for (const [i,rating] of ["accept","reject",null].entries()) {
+      const id = randomUUID();
+      await pgState.db!.query("INSERT INTO personal_assistant_team_runs(id,user_id,request_hash,input,state,status) VALUES($1,1,'h','{}'::jsonb,$2::jsonb,'DONE')",
+        [id,JSON.stringify({rating,dispatchInfo:{plan:"reuse"},steps:[{status:"DONE",attempts:i===2?2:1}],
+          tokenLedger:{calls:1,exactCostCalls:1,receipts:{calls:1,cny:1,usd:0.1}}})]);
+      await pgState.db!.query("INSERT INTO personal_assistant_employee_tasks(run_id,user_id,employee_ids,origin,max_model_calls,model_calls) VALUES($1,1,$2::uuid[],'dispatch',40,$3)",
+        [id,[randomUUID()],i===1 ? 2 : 1]);
+    }
+    expect((await readWorkflows(ownerCtx)).routes[0].stats).toMatchObject({
+      qualified:2,firstPass:1,accepted:1,rejected:1,runs:3,calls:4,reported:3,incomplete:1,cny:3});
+    expect((await readWorkflows(otherCtx)).routes).toEqual([]);
   });
 
   it("accept 后可继续复用工作流与精修成品；reject 立即中止复用；跨用户评分返回 404", async () => {
@@ -807,6 +866,8 @@ describe("team-reuse 数据库复用与交付反馈停用（PGlite）", () => {
       [randomUUID(), runId, employeeMemberId(empId), JSON.stringify([fileId])],
     );
 
+    await pgState.db!.query("UPDATE personal_assistant_team_runs SET input=$2::jsonb WHERE id=$1",
+      [runId,JSON.stringify({goal:"整理品牌标准介绍",employeeContext:{employees:[{profile,version:3}]}})]);
     // 跨用户拒绝评分
     await expect(
       rateEmployeeDelivery(otherCtx, runId, { rating: "reject" }),
@@ -819,11 +880,19 @@ describe("team-reuse 数据库复用与交付反馈停用（PGlite）", () => {
     expect((await findPlan("1", pKey))?.id).toBe(runId);
     expect((await findImage(ownerCtx, iKey))?.id).toBe(fileId);
 
+    const library = await readWorkflows(ownerCtx);
+    expect(library.learned[0]).toMatchObject({runId,accepted:true,employeeId:empId});
+    expect(library.versions[0]).toMatchObject({employeeId:empId,version:3});
+    // 旧成果存在时，不能越过最新拒绝回退到上一份。
+    const older = randomUUID();
+    await pgState.db!.query("INSERT INTO personal_assistant_team_runs(id,user_id,request_hash,input,state,status,created_at) SELECT $2,user_id,request_hash,input,state,status,now()-interval '1 day' FROM personal_assistant_team_runs WHERE id=$1",[runId,older]);
+    await pgState.db!.query("INSERT INTO personal_assistant_team_artifacts(id,run_id,user_id,step_id,member_id,attempt,title,kind,content,file_ids,citations,status,review,tags) SELECT $3,$2,user_id,step_id,member_id,attempt,title,kind,content,file_ids,citations,status,review,tags FROM personal_assistant_team_artifacts WHERE run_id=$1",[runId,older,randomUUID()]);
     // 退回（reject）后立即停止复用
     await expect(
       rateEmployeeDelivery(ownerCtx, runId, { rating: "reject" }),
     ).resolves.toEqual({ id: runId, rating: "reject" });
     expect(await findPlan("1", pKey)).toBeUndefined();
     expect(await findImage(ownerCtx, iKey)).toBeUndefined();
+    expect((await readWorkflows(ownerCtx)).learned).toEqual([]);
   });
 });

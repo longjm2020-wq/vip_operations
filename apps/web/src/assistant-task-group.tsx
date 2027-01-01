@@ -50,6 +50,7 @@ import {
 } from "./assistant-agent-panel";
 import {
   formatDispatchModeLabel,
+  formatEmployeeCharges,
   formatPlanSourceLabel,
 } from "./assistant-employee-board-model";
 import { teamActive } from "./assistant-team-panel";
@@ -1123,8 +1124,7 @@ export function TaskGroupRoomView({
               >
                 <ThunderboltOutlined />
                 <span>
-                  {formatCompactTokensUi(task.tokenLedger.totalTokens)} · ¥
-                  {task.tokenLedger.costRmb.toFixed(2)}
+                  {formatCompactTokensUi(task.tokenLedger.totalTokens)} · {formatEmployeeCharges([task])}
                 </span>
                 {task.tokenLedger.cacheHitRate > 0 && (
                   <small>缓存 {task.tokenLedger.cacheHitRate}%</small>
@@ -1614,7 +1614,7 @@ export function TaskGroupRoomView({
               </div>
               <div className="employee-growth-metric">
                 <span>估算 / 实付费用</span>
-                <strong>¥{task.tokenLedger.costRmb.toFixed(3)}</strong>
+                <strong>{formatEmployeeCharges([task])}</strong>
               </div>
               <div className="employee-growth-metric">
                 <span>Prompt Cache 命中</span>

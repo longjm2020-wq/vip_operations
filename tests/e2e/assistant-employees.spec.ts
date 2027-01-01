@@ -1944,3 +1944,32 @@ test("CLI 命令库查询与本机确认", async ({page}, info) => {
   });
   expect(posted[0]).not.toHaveProperty("inputDir");
 });
+
+test("工作流库保存不派单，加载后确认只提交一次",async ({page})=>{
+  const {submissions}=await setup(page,3);
+  const ref={id:randomUUID(),revision:1};
+  const saved:unknown[]=[];
+  await page.route("**/employees/workflows",async route=>{
+    if(route.request().method()==="POST"){
+      saved.push({...route.request().postDataJSON(),ref});
+      await route.fulfill({json:{data:ref}});
+    } else await route.fulfill({json:{data:{saved,learned:[],routes:[],versions:[]}}});
+  });
+  await page.goto("/my-workspace?assistant=employees");
+  await page.getByText("全员管理",{exact:true}).first().click();
+  await page.getByRole("button",{name:"工作流库"}).click();
+  const dialog=page.getByRole("dialog");
+  await dialog.getByRole("button",{name:"批量商业精修"}).click();
+  await expect(dialog.getByRole("button",{name:"确认发单"})).toBeDisabled();
+  await dialog.getByRole("button",{name:"自定义"}).click();
+  await dialog.getByLabel("工作流名称").fill("每周重点");
+  await dialog.getByLabel("交付要求").fill("整理本周关注的三个方向");
+  await dialog.getByRole("button",{name:"保存为个人流程"}).click();
+  await dialog.getByRole("button",{name:"每周重点"}).click();
+  expect(saved).toEqual([{name:"每周重点",goal:"整理本周关注的三个方向",mode:"adaptive",ref}]);
+  expect(submissions).toHaveLength(0);
+  await dialog.getByRole("button",{name:"确认发单"}).click();
+  await expect(dialog).toBeHidden();
+  expect(submissions).toHaveLength(1);
+  expect(submissions[0]).toMatchObject({goal:"整理本周关注的三个方向",reviewMode:"adaptive",attachmentIds:[],carryHistory:false});
+});

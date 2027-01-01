@@ -1,3 +1,4 @@
+import { EmployeeWorkflowLibrary } from "./employee-workflow-library";
 import { useEmployeeReviewMode } from "./use-employee-review-mode";
 import {
   useEffect,
@@ -78,6 +79,7 @@ import { ArtifactCard, teamActive } from "./assistant-team-panel";
 import { defaultTaskGroupName } from "../../../packages/contracts/src/assistant-team";
 import {
   formatDispatchModeLabel,
+  formatEmployeeCharges,
   formatPlanSourceLabel,
 } from "./assistant-employee-board-model";
 import { AssistantEmployeeBoard } from "./assistant-employee-board";
@@ -1627,8 +1629,7 @@ function TaskCard({
                         task.tokenLedger.costRmb > 0) && (
                         <p className="employee-note">
                           费用回执：
-                          {task.tokenLedger.exactCostCalls === 0 ? "估 " : ""}¥
-                          {task.tokenLedger.costRmb.toFixed(3)} ·{" "}
+                          {formatEmployeeCharges([task])} ·{" "}
                           {task.tokenLedger.totalTokens.toLocaleString()} Tokens
                           {task.tokenLedger.cacheHitRate > 0
                             ? ` · 缓存 ${task.tokenLedger.cacheHitRate}%`
@@ -1985,6 +1986,7 @@ export function AssistantEmployeesPanel({
       attachments: { attachments: [] },
       employeeIds: [],
     };
+  const [workflowOpen, setWorkflowOpen] = useState(false);
   const [actuaryOpen, setActuaryOpen] = useState(false);
   const [evolutionOpen, setEvolutionOpen] = useState(false);
   const [actuaryDays, setActuaryDays] = useState<number>(30);
@@ -2424,6 +2426,7 @@ export function AssistantEmployeesPanel({
                   >
                     野心进化实验室
                   </Button>
+                  <Button size="small" icon={<ApartmentOutlined />} onClick={() => setWorkflowOpen(true)}>工作流库</Button>
                   <Button
                     size="small"
                     icon={<ThunderboltOutlined />}
@@ -2614,6 +2617,19 @@ export function AssistantEmployeesPanel({
                   ))}
                 </div>
               </div>
+              {workflowOpen && <EmployeeWorkflowLibrary
+                key={user.id}
+                mode={reviewMode}
+                employees={activeEmployees}
+                onClose={() => setWorkflowOpen(false)}
+                onCreated={task => {
+                  setWorkflowOpen(false);
+                  void refresh();
+                  setTaskPage(1);
+                  changeEmployee(task.origin === "direct" && task.employeeId ? task.employeeId : groupRoomPrefix + task.id);
+                  message.success("已创建员工任务");
+                }}
+              />}
               <Modal
                 open={actuaryOpen}
                 onCancel={() => setActuaryOpen(false)}

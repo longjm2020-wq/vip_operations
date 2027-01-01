@@ -1,6 +1,28 @@
 import type { EmployeeTask } from "../../../packages/contracts/src/assistant-employees.js";
 import type { TeamDispatchInfo } from "../../../packages/contracts/src/assistant-team.js";
 
+/** Aggregate provider receipts without converting currencies or presenting missing bills as free. */
+export function formatEmployeeCharges(tasks: Pick<EmployeeTask,"tokenLedger"|"modelCalls">[]) {
+  let calls = 0, reported = 0, usd = 0, cny = 0, estimate = 0;
+  for (const {tokenLedger: ledger,modelCalls} of tasks) {
+    calls += Math.max(modelCalls || 0, ledger?.calls || 0);
+    const receipts = ledger?.receipts;
+    if (receipts) {
+      reported += receipts.calls;
+      usd += receipts.usd;
+      cny += receipts.cny;
+      estimate += receipts.estimatedRmb;
+    } else if (ledger && !ledger.exactCostCalls) estimate += ledger.costRmb;
+  }
+  const amount = (n: number) => n > 0 && n < 0.0001 ? "<0.0001" : n.toFixed(4);
+  const parts = [];
+  if (reported && (cny || !usd)) parts.push("¥" + amount(cny));
+  if (usd) parts.push("$" + amount(usd));
+  if (estimate > 0) parts.push("估 ¥" + amount(estimate));
+  if (calls > reported) parts.push((calls-reported) + " 次无金额回执");
+  return parts.join(" · ") || "暂无费用回执";
+}
+
 /** 任务看板四列泳道标识。 */
 export type EmployeeBoardColumnKey = "queued" | "running" | "needs_user" | "done";
 

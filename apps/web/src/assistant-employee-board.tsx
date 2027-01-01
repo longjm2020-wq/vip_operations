@@ -33,6 +33,7 @@ import { ArtifactCard, teamActive } from "./assistant-team-panel";
 import {
   filterEmployeeBoardTasks,
   formatDispatchModeLabel,
+  formatEmployeeCharges,
   formatPlanSourceLabel,
   groupTasksByBoardColumn,
   summarizeBoardDispatch,
@@ -351,12 +352,11 @@ export function AssistantEmployeeBoard({
             </span>
           )}
           {(dispatchSummary.tokensTotal > 0 ||
-            dispatchSummary.costRmbTotal > 0) && (
+            dispatchSummary.costRmbTotal > 0 || tasks.some(t=>t.modelCalls>0)) && (
             <span>
               费用{" "}
               <strong>
-                {dispatchSummary.exactCostCalls === 0 ? "估 " : ""}¥
-                {dispatchSummary.costRmbTotal.toFixed(2)}
+                {formatEmployeeCharges(tasks)}
               </strong>
             </span>
           )}
@@ -502,7 +502,7 @@ export function AssistantEmployeeBoard({
                                   task.tokenLedger.totalTokens >= 1000
                                     ? `${(task.tokenLedger.totalTokens / 1000).toFixed(1)}k`
                                     : task.tokenLedger.totalTokens
-                                } · ${task.tokenLedger.exactCostCalls === 0 ? "估 " : ""}¥${task.tokenLedger.costRmb.toFixed(2)}${task.tokenLedger.cacheHitRate > 0 ? ` · 缓存 ${task.tokenLedger.cacheHitRate}%` : ""}`
+                                } · ${formatEmployeeCharges([task])}${task.tokenLedger.cacheHitRate > 0 ? ` · 缓存 ${task.tokenLedger.cacheHitRate}%` : ""}`
                               : ""}
                             {resultCount > 0 ? ` · 产物 ${resultCount}` : ""}
                             {" · "}
@@ -674,8 +674,7 @@ export function AssistantEmployeeBoard({
                   {detailTask.tokenLedger && (
                     <span>
                       费用回执：
-                      {detailTask.tokenLedger.exactCostCalls === 0 ? "估 " : ""}¥
-                      {detailTask.tokenLedger.costRmb.toFixed(3)}（
+                      {formatEmployeeCharges([detailTask])}（
                       {detailTask.tokenLedger.totalTokens.toLocaleString()} Tokens
                       {detailTask.tokenLedger.cacheHitRate > 0
                         ? ` · 缓存 ${detailTask.tokenLedger.cacheHitRate}%`

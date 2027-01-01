@@ -27,7 +27,7 @@ export function reusablePlan(steps: TeamStep[], summary: string) {
 export async function findPlan(user: string, key: string) {
   // A failure, correction, or rejection of the previous approach suspends reuse.
   const row = await one(db,
-    "SELECT id,status,state->'approvedPlan' AS plan,state->>'rating' AS rating FROM public.personal_assistant_team_runs WHERE user_id=$1::bigint AND state->>'planKey'=$2 AND created_at>now()-interval '30 days' AND status IN ('DONE','FAILED','NEEDS_USER') ORDER BY created_at DESC LIMIT 1",
+    "SELECT id,status,state->'approvedPlan' AS plan,state->>'rating' AS rating FROM public.personal_assistant_team_runs WHERE user_id=$1::bigint AND state->>'planKey'=$2 AND created_at>now()-interval '30 days' AND status IN ('DONE','FAILED','NEEDS_USER') ORDER BY created_at DESC,id DESC LIMIT 1",
     user,key);
   if (!row || row.status !== "DONE" || row.rating === "reject" || !row.plan) return;
   const result = teamPlanSchema.safeParse(row.plan);
@@ -41,8 +41,8 @@ export function imageKey(input: TeamExecutionInput, digest: string) {
     spec: ctx.creativeSpec ?? null, model: input.model ?? null }));
 }
 export async function findImage(c: Context, key: string) {
-  const row = await one(db, "SELECT item->>'fileId' AS file_id FROM public.personal_assistant_team_runs r CROSS JOIN LATERAL jsonb_array_elements(r.state->'imageReceipts') AS item JOIN public.personal_assistant_team_artifacts a ON a.run_id=r.id AND a.user_id=r.user_id AND a.step_id=item->>'stepId' AND a.status='ACCEPTED' WHERE r.user_id=$1::bigint AND r.status='DONE' AND r.created_at>now()-interval '30 days' AND coalesce(r.state->>'rating','')<>'reject' AND item->>'key'=$2 AND a.file_ids ? (item->>'fileId') AND jsonb_array_length(a.citations)=0 ORDER BY r.created_at DESC LIMIT 1", c.actor.id,key);
-  if (!row?.file_id) return;
+  const row = await one(db, "SELECT r.state->>'rating' AS rating,item->>'fileId' AS file_id FROM public.personal_assistant_team_runs r CROSS JOIN LATERAL jsonb_array_elements(r.state->'imageReceipts') AS item JOIN public.personal_assistant_team_artifacts a ON a.run_id=r.id AND a.user_id=r.user_id AND a.step_id=item->>'stepId' AND a.status='ACCEPTED' WHERE r.user_id=$1::bigint AND r.status='DONE' AND r.created_at>now()-interval '30 days' AND item->>'key'=$2 AND a.file_ids ? (item->>'fileId') AND jsonb_array_length(a.citations)=0 ORDER BY r.created_at DESC,r.id DESC LIMIT 1", c.actor.id,key);
+  if (!row?.file_id || row.rating === "reject") return;
   const [file] = await ownedAgentFiles(c,[row.file_id]);
   if (file.mime.startsWith("image/") && file.source === "generated") return agentFileView(file);
 }

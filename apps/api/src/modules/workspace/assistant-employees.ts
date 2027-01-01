@@ -12,6 +12,7 @@ import {
   employeeMemberId,
   isRetouchPreset,
   employeeInspectionGoal,
+  employeeBatchPrefix,
   supportsSampleRetouch,
   employeeProfileSchema,
   employeeSaveSchema,
@@ -882,6 +883,13 @@ export async function createEmployeeTask(
     ? await ownedAgentFiles(c, body.attachmentIds)
     : [];
   const attachmentMimes = ownedFiles.map((f) => String(f.mime || ""));
+  const inspection = body.goal === employeeInspectionGoal;
+  const batch = body.goal.startsWith(employeeBatchPrefix);
+  if ((inspection || batch) && (!body.employeeId || options?.goalDispatch))
+    fail("INVALID_INPUT", "素材体检和逐项执行需要直接选择对应岗位员工", 400);
+  if (inspection && (!attachmentMimes.length || !supportsSampleRetouch(body.creativeSpec) ||
+      attachmentMimes.some(mime=>!mime.startsWith("image/"))))
+    fail("INVALID_INPUT", "素材体检需上传图片，不支持混合附件或视频配置", 400);
   await db.$transaction(async (tx) => {
     await tx.$executeRawUnsafe(
       "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
@@ -956,7 +964,9 @@ export async function createEmployeeTask(
           attachmentMimes.some((mime) => !mime.startsWith("image/")))) {
         fail("INVALID_INPUT", "逐张精修需至少两张不同的图片，数量不能超过员工步骤上限，且不能混用视频配置或创作资产", 400);
       }
-      if (!sampleRetouch && shouldEscalateDirectTaskToTeam(targetProfile, body.goal)) {
+      if (inspection && targetProfile.kind !== "image")
+        fail("INVALID_INPUT", "素材体检需要选择图片岗位", 400);
+      if (!inspection && !batch && !sampleRetouch && shouldEscalateDirectTaskToTeam(targetProfile, body.goal)) {
         const allActive = await rows(
           tx,
           "SELECT * FROM public.personal_assistant_employees WHERE user_id=$1::bigint AND NOT archived ORDER BY created_at,id",
@@ -1121,7 +1131,7 @@ export async function createEmployeeTask(
             dispatch.id,
             dispatch.round - 1,
           )
-        : effectiveOrigin === "direct" && body.employeeId && shouldCarryHistory && !isRetouchPreset(body.goal) && body.goal !== employeeInspectionGoal
+        : effectiveOrigin === "direct" && body.employeeId && shouldCarryHistory && !batch && !isRetouchPreset(body.goal) && body.goal !== employeeInspectionGoal
           ? await rows(
               tx,
               `SELECT r.input->>'goal' AS goal,r.summary FROM public.personal_assistant_employee_tasks t
