@@ -79,6 +79,7 @@ export type SkydiveLiveDirectActionPayload =
       x: number;
       y: number;
       button?: "left" | "double" | "right";
+      targetText?: string;
       description: string;
     }
   | {
@@ -87,6 +88,7 @@ export type SkydiveLiveDirectActionPayload =
       x?: number;
       y?: number;
       pressEnter?: boolean;
+      targetText?: string;
       description: string;
     }
   | {
@@ -105,6 +107,16 @@ export type SkydiveLiveDirectActionPayload =
 
 export type SkydiveLiveDirectActionOutcome = {
   executed: boolean;
+  actionSent?: boolean;
+  effectVerified?: boolean;
+  likelyMissed?: boolean;
+  targetNotFound?: boolean;
+  snapped?: boolean;
+  matchedLabel?: string;
+  hitControl?: string;
+  visualDiffPercent?: number;
+  x?: number;
+  y?: number;
   kind: SkydiveLiveDirectActionPayload["kind"];
   queued?: boolean;
   guideOnly?: boolean;
@@ -401,7 +413,7 @@ export class SkydiveLiveSession {
     res: SkydiveLiveLaunchOutcome,
   ) {
     if (res.executed) {
-      const frameUpdated = await this.refreshFrameAfterAction(350, 950);
+      const frameUpdated = await this.refreshFrameAfterAction(500, 1250);
       this.appendCaption(
         `launch-${callId}`,
         "model",
@@ -417,6 +429,7 @@ export class SkydiveLiveSession {
         result: {
           ok: true,
           executed: true,
+          effectVerified: true,
           launched: true,
           switched: Boolean(res.switched),
           verifiedWindow: res.verifiedWindow !== false,
@@ -442,18 +455,20 @@ export class SkydiveLiveSession {
         name,
         is_error: false,
         result: {
-          ok: true,
+          status: "guide_only_not_executed",
           executed: false,
+          effectVerified: false,
+          completed: false,
           launched: false,
           guideOnly: true,
           app: appKey,
-          note: res.note || "当前为引导/预演模式，未打开应用，请提醒用户亲自打开",
+          warning: res.note || "当前为引导/预演模式，未打开应用，请提醒用户亲自打开",
         },
       });
       return;
     }
     if (res.pending) {
-      const frameUpdated = await this.refreshFrameAfterAction(500, 1200);
+      const frameUpdated = await this.refreshFrameAfterAction(500, 1250);
       this.appendCaption(
         `launch-${callId}`,
         "model",
@@ -467,14 +482,16 @@ export class SkydiveLiveSession {
         name,
         is_error: false,
         result: {
-          ok: true,
+          status: "pending_not_verified",
           executed: false,
+          effectVerified: false,
+          completed: false,
           launched: false,
           pending: true,
           verifiedWindow: false,
           frameUpdated,
           app: appKey,
-          note:
+          warning:
             res.note ||
             "已发起启动但暂未检测到窗口出现，请看新画面确认，切勿声称已打开",
         },
@@ -494,12 +511,14 @@ export class SkydiveLiveSession {
       name,
       is_error: false,
       result: {
-        ok: true,
+        status: "queued_not_completed",
         executed: false,
+        effectVerified: false,
+        completed: false,
         launched: false,
         queued: true,
         app: appKey,
-        note: res.note || "尚未直接打开，已加入后台队列等待执行，请勿向用户汇报已打开",
+        warning: res.note || "尚未直接打开，已加入后台队列等待执行，请勿向用户汇报已打开",
       },
     });
   }
@@ -509,7 +528,11 @@ export class SkydiveLiveSession {
     res: SkydiveLiveDirectActionOutcome,
   ): string {
     const desc = payload.description.slice(0, 60);
-    if (payload.kind === "click") return `已点击：${desc}`;
+    if (payload.kind === "click") {
+      return res.snapped && res.matchedLabel
+        ? `已精准点击「${res.matchedLabel}」`
+        : `已点击：${desc}`;
+    }
     if (payload.kind === "scroll") return `已滚动：${desc}`;
     if (payload.kind === "key") return `已按快捷键：${desc}`;
     if (res.enterBlockedForChat) {
@@ -628,6 +651,10 @@ export class SkydiveLiveSession {
         return;
       }
       const desc = String(args.description ?? "").trim().slice(0, 120) || "执行界面操作";
+      const targetText =
+        typeof args.targetText === "string" && args.targetText.trim()
+          ? args.targetText.trim().slice(0, 80)
+          : undefined;
       let payload: SkydiveLiveDirectActionPayload;
       if (name === "click_screen_area") {
         const btnRaw = String(args.button ?? "left");
@@ -638,6 +665,7 @@ export class SkydiveLiveSession {
           x: Number(args.x ?? 500),
           y: Number(args.y ?? 500),
           button,
+          ...(targetText ? { targetText } : {}),
           description: desc,
         };
       } else if (name === "type_into_screen") {
@@ -664,6 +692,7 @@ export class SkydiveLiveSession {
           ...(args.pressEnter !== undefined
             ? { pressEnter: Boolean(args.pressEnter) }
             : {}),
+          ...(targetText ? { targetText } : {}),
           description: desc,
         };
       } else if (name === "press_shortcut_key") {
@@ -700,8 +729,39 @@ export class SkydiveLiveSession {
 
       try {
         const res = await this.callbacks.onDirectAction(payload);
-        if (res.executed) {
-          const frameUpdated = await this.refreshFrameAfterAction(240);
+        if (res.targetNotFound) {
+          const frameUpdated = await this.refreshFrameAfterAction(120);
+          const label =
+            payload.kind === "click" || payload.kind === "type"
+              ? payload.targetText || desc
+              : desc;
+          this.appendCaption(
+            `direct-miss-${callId}`,
+            "model",
+            `未在当前画面找到「${label}」，未执行操作`,
+            true,
+          );
+          this.pushHudNow(this.getSnapshot(), false);
+          this.sendJson({
+            event_type: "function_result",
+            call_id: callId,
+            name,
+            is_error: true,
+            result: {
+              ok: false,
+              executed: false,
+              effectVerified: false,
+              targetNotFound: true,
+              frameUpdated,
+              error:
+                res.note ||
+                "当前窗口未找到目标文字，未执行操作，请如实告知用户并重新核对画面。",
+            },
+          });
+          return;
+        }
+        if (res.executed && res.effectVerified !== false) {
+          const frameUpdated = await this.refreshFrameAfterAction(160);
           this.appendCaption(
             `direct-${callId}`,
             "model",
@@ -717,14 +777,52 @@ export class SkydiveLiveSession {
             result: {
               ok: true,
               executed: true,
+              effectVerified: true,
               kind: res.kind,
               app: res.app || "",
               windowTitle: res.windowTitle || "",
+              snapped: Boolean(res.snapped),
+              matchedLabel: res.matchedLabel || "",
               verifiedForeground: Boolean(res.verifiedForeground),
               enterSent: Boolean(res.enterSent),
               enterBlockedForChat: Boolean(res.enterBlockedForChat),
+              visualDiffPercent: res.visualDiffPercent ?? 0,
               frameUpdated,
               ...(res.note ? { note: res.note } : {}),
+            },
+          });
+          return;
+        }
+        if (res.actionSent && res.effectVerified === false) {
+          const frameUpdated = await this.refreshFrameAfterAction(160);
+          this.appendCaption(
+            `direct-miss-${callId}`,
+            "model",
+            `未生效（画面与焦点无变化，可能点偏${res.hitControl ? "，命中：" + res.hitControl : ""}）：${desc}`,
+            true,
+          );
+          this.pushHudNow(this.getSnapshot(), false);
+          this.sendJson({
+            event_type: "function_result",
+            call_id: callId,
+            name,
+            is_error: true,
+            result: {
+              ok: false,
+              executed: false,
+              actionSent: true,
+              effectVerified: false,
+              likelyMissed: true,
+              kind: res.kind,
+              ...(res.x !== undefined && res.y !== undefined
+                ? { actualNorm: [res.x, res.y] }
+                : {}),
+              hitControl: res.hitControl || "",
+              visualDiffPercent: res.visualDiffPercent ?? 0,
+              frameUpdated,
+              error:
+                res.note ||
+                "已执行操作但画面、窗口和焦点均无变化，很可能点偏或未聚焦到目标！严禁向用户汇报已完成，请如实告知未生效，并观察新画面上的红色十字落点或改用 targetText 重试。",
             },
           });
           return;
@@ -743,11 +841,13 @@ export class SkydiveLiveSession {
             name,
             is_error: false,
             result: {
-              ok: true,
+              status: "guide_only_not_executed",
               executed: false,
+              effectVerified: false,
+              completed: false,
               guideOnly: true,
               kind: res.kind,
-              note: res.note || "当前为引导/预演模式，未执行真实点击或输入",
+              warning: res.note || "当前为引导/预演模式，未执行真实点击或输入，请告知用户亲自操作",
             },
           });
           return;
@@ -765,13 +865,15 @@ export class SkydiveLiveSession {
           name,
           is_error: false,
           result: {
-            ok: true,
+            status: "queued_not_completed",
             executed: false,
+            effectVerified: false,
+            completed: false,
             queued: true,
             kind: res.kind,
-            note:
+            warning:
               res.note ||
-              "已提交后台任务队列，尚未完成实际点击或输入，请勿汇报已完成",
+              "仅提交到后台队列，尚未执行，严禁向用户汇报已完成",
           },
         });
       } catch (err) {
@@ -832,11 +934,12 @@ export class SkydiveLiveSession {
           name,
           is_error: false,
           result: {
-            ok: true,
+            status: "queued_not_completed",
             executed: false,
+            completed: false,
             queued: true,
             submitted: instruction,
-            note: "指令已加入后台队列，尚未完成电脑操作，请告知用户已派发任务正在执行，切勿说已完成",
+            warning: "指令仅加入后台任务队列，尚未点击或输入，严禁汇报已完成！",
           },
         });
       } catch (err) {
@@ -909,6 +1012,8 @@ export class SkydiveLiveSession {
         continue;
       }
       if (evType === "function_call") {
+        // 截断模型在发 toolCall 前可能抢跑缓冲的语音，杜绝操作前误报完成
+        this.clearPlayback();
         void this.handleToolCall(msg);
         continue;
       }

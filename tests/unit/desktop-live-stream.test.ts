@@ -586,7 +586,9 @@ describe("Gemini Live v1beta desktop live stream", () => {
     expect(decls[1]?.parameters.properties.app?.type).toBe("STRING");
     expect(decls[2]?.parameters.properties.x?.type).toBe("INTEGER");
     expect(decls[2]?.parameters.properties.y?.type).toBe("INTEGER");
+    expect(decls[2]?.parameters.properties.targetText?.type).toBe("STRING");
     expect(decls[3]?.parameters.properties.pressEnter?.type).toBe("BOOLEAN");
+    expect(decls[3]?.parameters.properties.targetText?.type).toBe("STRING");
     expect(decls[4]?.parameters.properties.key?.type).toBe("STRING");
     expect(
       (decls[4]?.parameters.properties.key as unknown as { enum?: string[] })?.enum,
@@ -671,6 +673,37 @@ describe("Gemini Live v1beta desktop live stream", () => {
             id: "fc_2",
             name: "propose_desktop_action",
             response: { error: "未授权" },
+          },
+        ],
+      },
+    });
+    expect(
+      translateClientEventToBidi({
+        event_type: "function_result",
+        call_id: "fc_3",
+        name: "click_screen_area",
+        is_error: true,
+        result: {
+          ok: false,
+          effectVerified: false,
+          likelyMissed: true,
+          hitControl: "Pane",
+          error: "画面无变化",
+        },
+      }),
+    ).toEqual({
+      toolResponse: {
+        functionResponses: [
+          {
+            id: "fc_3",
+            name: "click_screen_area",
+            response: {
+              ok: false,
+              effectVerified: false,
+              likelyMissed: true,
+              hitControl: "Pane",
+              error: "画面无变化",
+            },
           },
         ],
       },
@@ -834,6 +867,10 @@ describe("Gemini Live v1beta desktop live stream", () => {
   it("DEFAULT_LIVE_SYSTEM_INSTRUCTION 强制包含反虚假汇报与聊天软件禁止自动回车规则", () => {
     expect(DEFAULT_LIVE_SYSTEM_INSTRUCTION).toContain("严禁虚假汇报");
     expect(DEFAULT_LIVE_SYSTEM_INSTRUCTION).toContain("executed: true");
+    expect(DEFAULT_LIVE_SYSTEM_INSTRUCTION).toContain("effectVerified: true");
+    expect(DEFAULT_LIVE_SYSTEM_INSTRUCTION).toContain("targetText");
+    expect(DEFAULT_LIVE_SYSTEM_INSTRUCTION).toContain("坐标参考刻度网格");
+    expect(DEFAULT_LIVE_SYSTEM_INSTRUCTION).toContain("红色十字准星");
     expect(DEFAULT_LIVE_SYSTEM_INSTRUCTION).toContain("queued: true");
     expect(DEFAULT_LIVE_SYSTEM_INSTRUCTION).toContain("guideOnly: true");
     expect(DEFAULT_LIVE_SYSTEM_INSTRUCTION).toContain("enterBlockedForChat: true");

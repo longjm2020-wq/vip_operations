@@ -62,6 +62,7 @@ declare global {
       wakeTaskPoll?: true;
       liveFrameOcrToggle?: true;
       liveDirectControl?: true;
+      livePrecisionAssist?: true;
       dynamicWindowTracking?: true;
       employeeAgents?: true;
       localSessionHub?: true;
@@ -1744,6 +1745,11 @@ export function canUseLiveDirectControl() {
   return isDesktopClient() && window.xutiDesktop?.liveDirectControl === true;
 }
 
+/** 当前桌面端是否支持实况坐标刻度网格、OCR+UIA targetText 精准吸附及物理效果核验（v1.24.7+）。 */
+export function canUseLivePrecisionAssist() {
+  return isDesktopClient() && window.xutiDesktop?.livePrecisionAssist === true;
+}
+
 export type LiveLaunchAppResult = {
   launched: boolean;
   executed?: boolean;
@@ -1763,6 +1769,7 @@ export type LiveDirectActionPayload =
       x: number;
       y: number;
       button?: "left" | "double" | "right";
+      targetText?: string;
       description: string;
     }
   | {
@@ -1771,6 +1778,7 @@ export type LiveDirectActionPayload =
       x?: number;
       y?: number;
       pressEnter?: boolean;
+      targetText?: string;
       description: string;
     }
   | {
@@ -1788,7 +1796,21 @@ export type LiveDirectActionPayload =
     };
 
 export type LiveDirectActionResult = {
-  executed: true;
+  executed: boolean;
+  actionSent?: boolean;
+  effectVerified?: boolean;
+  likelyMissed?: boolean;
+  targetNotFound?: boolean;
+  snapped?: boolean;
+  matchedLabel?: string;
+  matchSource?: string;
+  hitControl?: string;
+  visualDiffPercent?: number;
+  localDiffPercent?: number;
+  windowTitleChanged?: boolean;
+  foregroundChanged?: boolean;
+  focusChanged?: boolean;
+  textValueVerified?: boolean;
   kind: LiveDirectActionPayload["kind"];
   app?: string;
   windowTitle?: string;
@@ -1843,17 +1865,21 @@ export function executeLiveDesktopAction(
     return Promise.reject(new Error("请更新至小序桌面端 v1.24.6+ 后使用实况直接操控"));
   }
   const description = payload.description.trim().slice(0, 160);
+  const precisionReady = canUseLivePrecisionAssist();
   let body: Record<string, unknown>;
   if (payload.kind === "click") {
+    const cleanTarget = payload.targetText?.trim().slice(0, 80);
     body = {
       action: "live-desktop-action",
       kind: "click",
       x: Math.max(0, Math.min(1000, Math.round(payload.x))),
       y: Math.max(0, Math.min(1000, Math.round(payload.y))),
       button: payload.button || "left",
+      ...(precisionReady && cleanTarget ? { targetText: cleanTarget } : {}),
       description,
     };
   } else if (payload.kind === "type") {
+    const cleanTarget = payload.targetText?.trim().slice(0, 80);
     body = {
       action: "live-desktop-action",
       kind: "type",
@@ -1867,6 +1893,7 @@ export function executeLiveDesktopAction(
       ...(payload.pressEnter !== undefined
         ? { pressEnter: Boolean(payload.pressEnter) }
         : {}),
+      ...(precisionReady && cleanTarget ? { targetText: cleanTarget } : {}),
       description,
     };
   } else if (payload.kind === "key") {
@@ -1891,13 +1918,13 @@ export function executeLiveDesktopAction(
     bridge,
     body,
     {
-      timeout: 12000,
+      timeout: 15000,
       timeoutMessage: "实况直接操作超时",
       failureMessage: "未能执行实况直接操作",
       valid: (v): v is LiveDirectActionResult =>
         typeof v === "object" &&
         v !== null &&
-        (v as LiveDirectActionResult).executed === true &&
+        typeof (v as LiveDirectActionResult).executed === "boolean" &&
         typeof (v as LiveDirectActionResult).kind === "string",
     },
     signal,

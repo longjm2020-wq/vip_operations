@@ -195,18 +195,31 @@ export function AssistantDesktopLiveStream({
             call_id: callId,
             name,
             is_error: false,
-            result: {
-              ok: true,
-              executed: direct.launched,
-              launched: direct.launched,
-              pending: Boolean(direct.pending),
-              switched: Boolean(direct.switched),
-              verifiedWindow: Boolean(direct.verifiedWindow),
-              verifiedForeground: Boolean(direct.verifiedForeground),
-              windowTitle: direct.windowTitle || "",
-              app: appKey,
-              ...(direct.note ? { note: direct.note } : {}),
-            },
+            result: direct.launched
+              ? {
+                  ok: true,
+                  executed: true,
+                  effectVerified: true,
+                  launched: true,
+                  switched: Boolean(direct.switched),
+                  verifiedWindow: Boolean(direct.verifiedWindow),
+                  verifiedForeground: Boolean(direct.verifiedForeground),
+                  windowTitle: direct.windowTitle || "",
+                  app: appKey,
+                }
+              : {
+                  status: "pending_not_verified",
+                  executed: false,
+                  effectVerified: false,
+                  completed: false,
+                  launched: false,
+                  pending: true,
+                  verifiedWindow: false,
+                  app: appKey,
+                  warning:
+                    direct.note ||
+                    "已发起启动但暂未检测到窗口出现，请看新画面确认，切勿声称已打开",
+                },
           });
         } catch (err) {
           sendLiveEvent({
@@ -231,6 +244,10 @@ export function AssistantDesktopLiveStream({
             throw new Error("请更新至小序桌面端 v1.24.6+ 后使用实况直接操控");
           }
           const desc = String(args.description ?? "").trim().slice(0, 120) || "执行界面操作";
+          const targetText =
+            typeof args.targetText === "string" && args.targetText.trim()
+              ? args.targetText.trim().slice(0, 80)
+              : undefined;
           let payload: LiveDirectActionPayload;
           if (name === "click_screen_area") {
             const btn = String(args.button ?? "left");
@@ -239,6 +256,7 @@ export function AssistantDesktopLiveStream({
               x: Number(args.x ?? 500),
               y: Number(args.y ?? 500),
               button: btn === "double" || btn === "right" ? btn : "left",
+              ...(targetText ? { targetText } : {}),
               description: desc,
             };
           } else if (name === "type_into_screen") {
@@ -256,6 +274,7 @@ export function AssistantDesktopLiveStream({
               ...(args.pressEnter !== undefined
                 ? { pressEnter: Boolean(args.pressEnter) }
                 : {}),
+              ...(targetText ? { targetText } : {}),
               description: desc,
             };
           } else if (name === "press_shortcut_key") {
@@ -273,23 +292,50 @@ export function AssistantDesktopLiveStream({
             };
           }
           const res = await executeLiveDesktopAction(payload);
-          sendLiveEvent({
-            event_type: "function_result",
-            call_id: callId,
-            name,
-            is_error: false,
-            result: {
-              ok: true,
-              executed: true,
-              kind: res.kind,
-              app: res.app || "",
-              windowTitle: res.windowTitle || "",
-              verifiedForeground: Boolean(res.verifiedForeground),
-              enterSent: Boolean(res.enterSent),
-              enterBlockedForChat: Boolean(res.enterBlockedForChat),
-              ...(res.note ? { note: res.note } : {}),
-            },
-          });
+          const verified = res.executed && res.effectVerified !== false;
+          if (!verified) {
+            sendLiveEvent({
+              event_type: "function_result",
+              call_id: callId,
+              name,
+              is_error: true,
+              result: {
+                ok: false,
+                executed: false,
+                actionSent: Boolean(res.actionSent),
+                effectVerified: false,
+                likelyMissed: Boolean(res.likelyMissed),
+                targetNotFound: Boolean(res.targetNotFound),
+                hitControl: res.hitControl || "",
+                visualDiffPercent: res.visualDiffPercent ?? 0,
+                error:
+                  res.note ||
+                  "操作未生效或未找到目标文字，严禁向用户汇报已完成！",
+              },
+            });
+          } else {
+            sendLiveEvent({
+              event_type: "function_result",
+              call_id: callId,
+              name,
+              is_error: false,
+              result: {
+                ok: true,
+                executed: true,
+                effectVerified: true,
+                kind: res.kind,
+                app: res.app || "",
+                windowTitle: res.windowTitle || "",
+                snapped: Boolean(res.snapped),
+                matchedLabel: res.matchedLabel || "",
+                verifiedForeground: Boolean(res.verifiedForeground),
+                enterSent: Boolean(res.enterSent),
+                enterBlockedForChat: Boolean(res.enterBlockedForChat),
+                visualDiffPercent: res.visualDiffPercent ?? 0,
+                ...(res.note ? { note: res.note } : {}),
+              },
+            });
+          }
         } catch (err) {
           sendLiveEvent({
             event_type: "function_result",
@@ -339,11 +385,13 @@ export function AssistantDesktopLiveStream({
             name,
             is_error: false,
             result: {
-              ok: true,
+              status: "queued_not_completed",
               executed: false,
+              effectVerified: false,
+              completed: false,
               queued: true,
               submitted: instruction,
-              note: "已提交后台队列，尚未完成，请勿汇报已完成",
+              warning: "已提交后台队列，尚未完成，严禁汇报已完成！",
             },
           });
         } catch (err) {

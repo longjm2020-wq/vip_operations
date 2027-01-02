@@ -3440,35 +3440,138 @@ static partial class Native {
         if (bounds.IsEmpty) return matched != null ? matched.CenterScreen() : new Point(liveInputBounds.Left + liveInputBounds.Width / 2, liveInputBounds.Top + liveInputBounds.Height / 2);
         return new Point(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2);
     }
-    /// <summary>采集单帧自适应体积 JPEG（供 WebView2 1 FPS 实时视频流推送，默认严格控制在 44KB 内；includeOcr=false 时跳过 OCR 显著降低 CPU 占用）。</summary>
-    public static string CaptureLiveFrameJpeg(WindowChoice w, int maxWidth, int maxBytes, out int width, out int height, out Rectangle bounds, out List<OcrToken> ocrTokens, out int somCount, bool includeOcr = true) {
-        width = 0;
-        height = 0;
-        bounds = Rectangle.Empty;
-        ocrTokens = new List<OcrToken>();
-        somCount = 0;
-        if (w == null) return "";
-        IntPtr surface = IsDesktopWindow(w) && IsDesktopHostWindow(w.Handle) ? DesktopListHost(w.Handle, w.Pid) : w.Handle;
-        RECT r;
-        if (!GetWindowRect(surface, out r) || r.Right - r.Left < 100 || r.Bottom - r.Top < 100) return "";
-        if ((long)(r.Right - r.Left) * (r.Bottom - r.Top) > 24000000) return "";
-        bounds = Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom);
-        int targetMaxBytes = Math.Max(12000, Math.Min(120000, maxBytes));
-        int baseMaxW = Math.Max(320, Math.Min(1280, maxWidth));
+    static readonly object LiveFrameLock = new object();
+    static IntPtr lastStreamedHandle = IntPtr.Zero;
+    static long lastStreamedAtMs;
+    static IntPtr lastClickHandle = IntPtr.Zero;
+    static int lastClickNormX = -1;
+    static int lastClickNormY = -1;
+    static long lastClickAtMs;
 
-        using (var original = new Bitmap(bounds.Width, bounds.Height)) {
-            using (var g = Graphics.FromImage(original)) {
+    static bool ResolveVisibleWindowSurface(WindowChoice w, out IntPtr surface, out Rectangle rawRect, out Rectangle visibleBounds) {
+        surface = IntPtr.Zero;
+        rawRect = Rectangle.Empty;
+        visibleBounds = Rectangle.Empty;
+        if (w == null) return false;
+        surface = IsDesktopWindow(w) && IsDesktopHostWindow(w.Handle) ? DesktopListHost(w.Handle, w.Pid) : w.Handle;
+        RECT r;
+        if (!GetWindowRect(surface, out r) || r.Right - r.Left < 100 || r.Bottom - r.Top < 100) return false;
+        if ((long)(r.Right - r.Left) * (r.Bottom - r.Top) > 24000000) return false;
+        rawRect = Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom);
+        visibleBounds = Rectangle.Intersect(rawRect, SystemInformation.VirtualScreen);
+        return visibleBounds.Width >= 100 && visibleBounds.Height >= 100;
+    }
+
+    static Bitmap CaptureWindowVisibleBitmap(IntPtr surface, Rectangle rawRect, Rectangle visibleBounds) {
+        Bitmap rawBmp = new Bitmap(rawRect.Width, rawRect.Height);
+        try {
+            using (var g = Graphics.FromImage(rawBmp)) {
                 IntPtr dc = g.GetHdc();
                 try {
                     if (!PrintWindow(surface, dc, 2)) {
                         g.ReleaseHdc(dc);
                         dc = IntPtr.Zero;
-                        g.CopyFromScreen(bounds.Left, bounds.Top, 0, 0, bounds.Size);
+                        g.CopyFromScreen(rawRect.Left, rawRect.Top, 0, 0, rawRect.Size);
                     }
                 } finally {
                     if (dc != IntPtr.Zero) g.ReleaseHdc(dc);
                 }
             }
+            if (visibleBounds == rawRect) {
+                return rawBmp;
+            }
+            Bitmap cropped = new Bitmap(visibleBounds.Width, visibleBounds.Height);
+            using (var gc = Graphics.FromImage(cropped)) {
+                int sx = Math.Max(0, Math.Min(rawBmp.Width - 1, visibleBounds.Left - rawRect.Left));
+                int sy = Math.Max(0, Math.Min(rawBmp.Height - 1, visibleBounds.Top - rawRect.Top));
+                int sw = Math.Max(1, Math.Min(rawBmp.Width - sx, visibleBounds.Width));
+                int sh = Math.Max(1, Math.Min(rawBmp.Height - sy, visibleBounds.Height));
+                gc.DrawImage(rawBmp, new Rectangle(0, 0, visibleBounds.Width, visibleBounds.Height), new Rectangle(sx, sy, sw, sh), GraphicsUnit.Pixel);
+            }
+            rawBmp.Dispose();
+            return cropped;
+        } catch {
+            rawBmp.Dispose();
+            throw;
+        }
+    }
+
+    static void DrawLiveCoordinateGrid(Bitmap target, IntPtr windowHandle) {
+        if (target == null || target.Width < 120 || target.Height < 120) return;
+        int w = target.Width;
+        int h = target.Height;
+        IntPtr clickHwnd;
+        int clickNx, clickNy;
+        long clickMs;
+        lock (LiveFrameLock) {
+            clickHwnd = lastClickHandle;
+            clickNx = lastClickNormX;
+            clickNy = lastClickNormY;
+            clickMs = lastClickAtMs;
+        }
+        long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        using (var g = Graphics.FromImage(target))
+        using (var gridPen = new Pen(Color.FromArgb(46, 56, 189, 248), 1f))
+        using (var labelBg = new SolidBrush(Color.FromArgb(140, 15, 23, 42)))
+        using (var labelFg = new SolidBrush(Color.FromArgb(225, 186, 230, 253)))
+        using (var font = new Font("Consolas", 7.5f, FontStyle.Bold)) {
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+            for (int tick = 100; tick <= 900; tick += 100) {
+                int gx = (int)Math.Round(tick * (w - 1) / 1000.0);
+                int gy = (int)Math.Round(tick * (h - 1) / 1000.0);
+                g.DrawLine(gridPen, gx, 0, gx, h - 1);
+                g.DrawLine(gridPen, 0, gy, w - 1, gy);
+                string s = tick.ToString();
+                SizeF sz = g.MeasureString(s, font);
+                float tw = sz.Width;
+                float th = sz.Height;
+                float tx = Math.Max(2f, Math.Min(w - tw - 2f, gx - tw / 2f));
+                g.FillRectangle(labelBg, tx - 1f, 1f, tw + 2f, th - 1f);
+                g.DrawString(s, font, labelFg, tx, 1f);
+                float ty = Math.Max(14f, Math.Min(h - th - 2f, gy - th / 2f));
+                g.FillRectangle(labelBg, 1f, ty - 1f, tw + 2f, th - 1f);
+                g.DrawString(s, font, labelFg, 1f, ty);
+            }
+            string corner = "X→Y↓";
+            SizeF csz = g.MeasureString(corner, font);
+            g.FillRectangle(labelBg, 1f, 1f, csz.Width + 2f, csz.Height - 1f);
+            g.DrawString(corner, font, labelFg, 1f, 1f);
+            if (clickHwnd == windowHandle && clickNx >= 0 && clickNy >= 0 && nowMs - clickMs <= 4500) {
+                int cx = (int)Math.Round(clickNx * (w - 1) / 1000.0);
+                int cy = (int)Math.Round(clickNy * (h - 1) / 1000.0);
+                using (var redPen = new Pen(Color.FromArgb(225, 239, 68, 68), 2f))
+                using (var redBg = new SolidBrush(Color.FromArgb(190, 127, 29, 29)))
+                using (var whiteFg = new SolidBrush(Color.White)) {
+                    g.DrawEllipse(redPen, cx - 9, cy - 9, 18, 18);
+                    g.DrawLine(redPen, cx - 14, cy, cx + 14, cy);
+                    g.DrawLine(redPen, cx, cy - 14, cx, cy + 14);
+                    string mark = "上次(" + clickNx + "," + clickNy + ")";
+                    SizeF msz = g.MeasureString(mark, font);
+                    float mx = cx + 12f;
+                    if (mx + msz.Width + 4f > w) mx = Math.Max(2f, cx - msz.Width - 14f);
+                    float my = Math.Max(16f, Math.Min(h - msz.Height - 2f, cy - msz.Height / 2f));
+                    g.FillRectangle(redBg, mx - 2f, my - 1f, msz.Width + 4f, msz.Height);
+                    g.DrawString(mark, font, whiteFg, mx, my);
+                }
+            }
+        }
+    }
+
+    /// <summary>采集单帧自适应体积 JPEG（供 WebView2 1 FPS 实时视频流推送，默认严格控制在 44KB 内；includeOcr=false 时跳过 OCR；drawGrid=true 时仅在内存 JPEG 副本绘制 0..1000 刻度网格与上次点击红十字）。</summary>
+    public static string CaptureLiveFrameJpeg(WindowChoice w, int maxWidth, int maxBytes, out int width, out int height, out Rectangle bounds, out List<OcrToken> ocrTokens, out int somCount, bool includeOcr = true, bool drawGrid = false) {
+        width = 0;
+        height = 0;
+        bounds = Rectangle.Empty;
+        ocrTokens = new List<OcrToken>();
+        somCount = 0;
+        IntPtr surface;
+        Rectangle rawRect, visibleBounds;
+        if (!ResolveVisibleWindowSurface(w, out surface, out rawRect, out visibleBounds)) return "";
+        bounds = visibleBounds;
+        int targetMaxBytes = Math.Max(12000, Math.Min(120000, maxBytes));
+        int baseMaxW = Math.Max(320, Math.Min(1280, maxWidth));
+
+        using (var original = CaptureWindowVisibleBitmap(surface, rawRect, visibleBounds)) {
             if (includeOcr) {
                 string ocrSummary;
                 int ocrW = Math.Min(960, bounds.Width);
@@ -3494,6 +3597,9 @@ static partial class Native {
                         gr.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Bilinear;
                         gr.DrawImage(original, new Rectangle(0, 0, cw, ch));
                     }
+                    if (drawGrid) {
+                        DrawLiveCoordinateGrid(resized, w.Handle);
+                    }
                     using (var ep = new EncoderParameters(1)) {
                         ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, qualities[i]);
                         resized.Save(ms, codec, ep);
@@ -3501,6 +3607,10 @@ static partial class Native {
                     if (ms.Length <= targetMaxBytes || i == widths.Length - 1) {
                         width = cw;
                         height = ch;
+                        lock (LiveFrameLock) {
+                            lastStreamedHandle = w.Handle;
+                            lastStreamedAtMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                        }
                         return Convert.ToBase64String(ms.ToArray());
                     }
                 }
@@ -3873,13 +3983,399 @@ static partial class Native {
         catch (ElementNotAvailableException) {}
         catch (COMException) {}
     }
-    static Rectangle LiveTargetSurfaceBounds(WindowChoice target) {
-        IntPtr surface = IsDesktopWindow(target) && IsDesktopHostWindow(target.Handle) ? DesktopListHost(target.Handle, target.Pid) : target.Handle;
-        RECT r;
-        if (!GetWindowRect(surface, out r) || r.Right - r.Left < 100 || r.Bottom - r.Top < 100)
-            throw new InvalidOperationException("目标窗口尺寸过小或不可用，无法执行实况操作。");
-        return Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom);
+    sealed class LiveTextCandidate {
+        public string Text;
+        public string NormText;
+        public Rectangle Bounds;
+        public int NormX;
+        public int NormY;
+        public bool IsInteractive;
+        public bool IsEditable;
+        public string Source;
     }
+
+    sealed class LiveActionSnapshot {
+        public byte[] FullGray;
+        public byte[] LocalGray;
+        public string WindowTitle;
+        public IntPtr ForegroundHwnd;
+        public string FocusSignature;
+        public string FocusedValue;
+        public string HitControlSummary;
+    }
+
+    /// <summary>归一化实况目标文字：去除空白及常见中英文引号/书名号/括号并转小写。</summary>
+    internal static string NormalizeLiveMatchText(string text) {
+        if (String.IsNullOrWhiteSpace(text)) return "";
+        string cleaned = Regex.Replace(text, @"[\s""'“”‘’「」『』《》【】\[\]\(\)（）]+", "");
+        return cleaned.ToLowerInvariant();
+    }
+
+    /// <summary>计算两帧灰度图超过像素差阈值的像素占比（0..100）。</summary>
+    internal static double ComputeGrayDiffPercent(byte[] before, byte[] after, int pixelThreshold) {
+        if (before == null || after == null || before.Length == 0 || before.Length != after.Length) return 0.0;
+        int changed = 0;
+        for (int i = 0; i < before.Length; i++) {
+            if (Math.Abs(before[i] - after[i]) > pixelThreshold) changed++;
+        }
+        return changed * 100.0 / before.Length;
+    }
+
+    /// <summary>综合画面差异、局部差异、窗口标题、前台句柄、焦点变化及输入值变化判定操作是否真实生效。</summary>
+    internal static bool EvaluateLiveActionEffect(string kind, double fullDiffPct, double localDiffPct, bool titleChanged, bool fgChanged, bool focusChanged, bool textValueVerified) {
+        if (kind == "click") {
+            return fullDiffPct >= 0.35 || localDiffPct >= 1.5 || titleChanged || fgChanged || focusChanged;
+        }
+        if (kind == "type") {
+            return textValueVerified || fullDiffPct >= 0.15 || localDiffPct >= 0.8 || titleChanged || focusChanged;
+        }
+        return fullDiffPct >= 0.35 || titleChanged || fgChanged || focusChanged;
+    }
+
+    static bool IsEditableRoleName(string role) {
+        if (String.IsNullOrEmpty(role)) return false;
+        return String.Equals(role, "Edit", StringComparison.OrdinalIgnoreCase) ||
+            String.Equals(role, "ComboBox", StringComparison.OrdinalIgnoreCase) ||
+            String.Equals(role, "Document", StringComparison.OrdinalIgnoreCase);
+    }
+
+    static bool IsInteractiveRoleName(string role) {
+        if (String.IsNullOrEmpty(role)) return false;
+        return String.Equals(role, "Button", StringComparison.OrdinalIgnoreCase) ||
+            String.Equals(role, "TabItem", StringComparison.OrdinalIgnoreCase) ||
+            String.Equals(role, "MenuItem", StringComparison.OrdinalIgnoreCase) ||
+            String.Equals(role, "Hyperlink", StringComparison.OrdinalIgnoreCase) ||
+            String.Equals(role, "ListItem", StringComparison.OrdinalIgnoreCase) ||
+            String.Equals(role, "CheckBox", StringComparison.OrdinalIgnoreCase) ||
+            String.Equals(role, "RadioButton", StringComparison.OrdinalIgnoreCase) ||
+            String.Equals(role, "TreeItem", StringComparison.OrdinalIgnoreCase) ||
+            String.Equals(role, "SplitButton", StringComparison.OrdinalIgnoreCase);
+    }
+
+    static int ClampInt(int val, int min, int max) {
+        if (val < min) return min;
+        if (val > max) return max;
+        return val;
+    }
+
+    static int ToNormCoord(int px, int origin, int extent) {
+        if (extent <= 1) return 500;
+        return ClampInt((int)Math.Round((px - origin) * 1000.0 / Math.Max(1, extent - 1)), 0, 1000);
+    }
+
+    static void ResolveLiveTargetPoint(
+        WindowChoice target,
+        IntPtr surface,
+        Rectangle rawRect,
+        Rectangle visibleBounds,
+        int estNx,
+        int estNy,
+        string targetText,
+        bool preferEditable,
+        out int resolvedPx,
+        out int resolvedPy,
+        out int resolvedNx,
+        out int resolvedNy,
+        out bool snapped,
+        out string matchedLabel,
+        out string matchSource,
+        out bool targetNotFound) {
+        resolvedNx = ClampInt(estNx, 0, 1000);
+        resolvedNy = ClampInt(estNy, 0, 1000);
+        resolvedPx = visibleBounds.Left + (int)Math.Round(resolvedNx * Math.Max(1, visibleBounds.Width - 1) / 1000.0);
+        resolvedPy = visibleBounds.Top + (int)Math.Round(resolvedNy * Math.Max(1, visibleBounds.Height - 1) / 1000.0);
+        snapped = false;
+        matchedLabel = "";
+        matchSource = "";
+        targetNotFound = false;
+
+        var uiaCandidates = new List<LiveTextCandidate>();
+        try {
+            string dummyControls;
+            var som = SomCollector.Collect(surface, visibleBounds, 80, 350, out dummyControls);
+            if (som != null) {
+                for (int i = 0; i < som.Count; i++) {
+                    var el = som[i];
+                    if (el == null || el.ScreenBounds.Width < 4 || el.ScreenBounds.Height < 4) continue;
+                    string name = el.Name ?? "";
+                    if (SomCollector.IsSensitiveName(name) || Sensitive.IsMatch(name)) continue;
+                    Rectangle inter = Rectangle.Intersect(el.ScreenBounds, visibleBounds);
+                    if (inter.Width < 4 || inter.Height < 4) continue;
+                    int cx = inter.Left + inter.Width / 2;
+                    int cy = inter.Top + inter.Height / 2;
+                    uiaCandidates.Add(new LiveTextCandidate {
+                        Text = name,
+                        NormText = NormalizeLiveMatchText(name),
+                        Bounds = inter,
+                        NormX = ToNormCoord(cx, visibleBounds.Left, visibleBounds.Width),
+                        NormY = ToNormCoord(cy, visibleBounds.Top, visibleBounds.Height),
+                        IsInteractive = IsInteractiveRoleName(el.Role) || IsEditableRoleName(el.Role),
+                        IsEditable = IsEditableRoleName(el.Role),
+                        Source = "uia"
+                    });
+                }
+            }
+        } catch { }
+
+        string needle = NormalizeLiveMatchText(targetText);
+        if (needle.Length > 0) {
+            LiveTextCandidate best = PickBestTextCandidate(uiaCandidates, needle, resolvedNx, resolvedNy, preferEditable, false);
+            bool exactFound = best != null && best.NormText == needle;
+            if (!exactFound) {
+                try {
+                    using (var visBmp = CaptureWindowVisibleBitmap(surface, rawRect, visibleBounds)) {
+                        int ocrW = Math.Min(960, visibleBounds.Width);
+                        double ocrScale = (double)ocrW / visibleBounds.Width;
+                        int ocrH = Math.Max(100, (int)Math.Round(visibleBounds.Height * ocrScale));
+                        using (var ocrBmp = new Bitmap(ocrW, ocrH)) {
+                            using (var go = Graphics.FromImage(ocrBmp)) {
+                                go.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Bilinear;
+                                go.DrawImage(visBmp, new Rectangle(0, 0, ocrW, ocrH));
+                            }
+                            List<OcrToken> tokens;
+                            string ocrSummary;
+                            DesktopLivePerception.EnrichFromBitmap(ocrBmp, visibleBounds, null, out tokens, out ocrSummary);
+                            var ocrCandidates = new List<LiveTextCandidate>();
+                            if (tokens != null) {
+                                for (int i = 0; i < tokens.Count; i++) {
+                                    var tk = tokens[i];
+                                    if (tk == null || String.IsNullOrWhiteSpace(tk.Text)) continue;
+                                    if (SomCollector.IsSensitiveName(tk.Text) || Sensitive.IsMatch(tk.Text)) continue;
+                                    Rectangle inter = Rectangle.Intersect(tk.ScreenBounds, visibleBounds);
+                                    if (inter.Width < 4 || inter.Height < 4) continue;
+                                    int cx = inter.Left + inter.Width / 2;
+                                    int cy = inter.Top + inter.Height / 2;
+                                    ocrCandidates.Add(new LiveTextCandidate {
+                                        Text = tk.Text,
+                                        NormText = NormalizeLiveMatchText(tk.Text),
+                                        Bounds = inter,
+                                        NormX = ToNormCoord(cx, visibleBounds.Left, visibleBounds.Width),
+                                        NormY = ToNormCoord(cy, visibleBounds.Top, visibleBounds.Height),
+                                        IsInteractive = true,
+                                        IsEditable = false,
+                                        Source = "ocr"
+                                    });
+                                }
+                            }
+                            var combined = new List<LiveTextCandidate>(uiaCandidates);
+                            combined.AddRange(ocrCandidates);
+                            LiveTextCandidate ocrBest = PickBestTextCandidate(combined, needle, resolvedNx, resolvedNy, preferEditable, false);
+                            if (ocrBest != null) best = ocrBest;
+                        }
+                    }
+                } catch { }
+            }
+            if (best != null) {
+                resolvedPx = ClampInt(best.Bounds.Left + best.Bounds.Width / 2, visibleBounds.Left + 1, visibleBounds.Right - 2);
+                resolvedPy = ClampInt(best.Bounds.Top + best.Bounds.Height / 2, visibleBounds.Top + 1, visibleBounds.Bottom - 2);
+                resolvedNx = ToNormCoord(resolvedPx, visibleBounds.Left, visibleBounds.Width);
+                resolvedNy = ToNormCoord(resolvedPy, visibleBounds.Top, visibleBounds.Height);
+                snapped = true;
+                matchedLabel = best.Text;
+                matchSource = best.Source;
+                return;
+            }
+            if (needle.Length >= 2 && !preferEditable) {
+                targetNotFound = true;
+                return;
+            }
+        }
+
+        if (preferEditable) {
+            int checkPx = resolvedPx;
+            int checkPy = resolvedPy;
+            LiveTextCandidate containing = uiaCandidates.FirstOrDefault(c => c.IsEditable && c.Bounds.Contains(checkPx, checkPy));
+            if (containing != null) {
+                resolvedPx = ClampInt(containing.Bounds.Left + containing.Bounds.Width / 2, visibleBounds.Left + 1, visibleBounds.Right - 2);
+                resolvedPy = ClampInt(containing.Bounds.Top + containing.Bounds.Height / 2, visibleBounds.Top + 1, visibleBounds.Bottom - 2);
+                resolvedNx = ToNormCoord(resolvedPx, visibleBounds.Left, visibleBounds.Width);
+                resolvedNy = ToNormCoord(resolvedPy, visibleBounds.Top, visibleBounds.Height);
+                snapped = true;
+                matchedLabel = String.IsNullOrEmpty(containing.Text) ? "输入框" : containing.Text;
+                matchSource = "uia-edit";
+                return;
+            }
+            LiveTextCandidate nearEdit = null;
+            double bestDist = 65.0;
+            for (int i = 0; i < uiaCandidates.Count; i++) {
+                var c = uiaCandidates[i];
+                if (!c.IsEditable) continue;
+                int cx = c.Bounds.Left + c.Bounds.Width / 2;
+                int cy = c.Bounds.Top + c.Bounds.Height / 2;
+                double d = Math.Sqrt(Math.Pow(cx - resolvedPx, 2) + Math.Pow(cy - resolvedPy, 2));
+                if (d <= bestDist) {
+                    bestDist = d;
+                    nearEdit = c;
+                }
+            }
+            if (nearEdit != null) {
+                resolvedPx = ClampInt(nearEdit.Bounds.Left + nearEdit.Bounds.Width / 2, visibleBounds.Left + 1, visibleBounds.Right - 2);
+                resolvedPy = ClampInt(nearEdit.Bounds.Top + nearEdit.Bounds.Height / 2, visibleBounds.Top + 1, visibleBounds.Bottom - 2);
+                resolvedNx = ToNormCoord(resolvedPx, visibleBounds.Left, visibleBounds.Width);
+                resolvedNy = ToNormCoord(resolvedPy, visibleBounds.Top, visibleBounds.Height);
+                snapped = true;
+                matchedLabel = String.IsNullOrEmpty(nearEdit.Text) ? "输入框" : nearEdit.Text;
+                matchSource = "uia-edit-near";
+            }
+            return;
+        }
+
+        // 未提供 targetText 时，若估算点落在空白 Pane/Window/Group，则轻微吸附 40px 内最近非敏感可交互控件
+        bool hitIsInteractive = false;
+        try {
+            var hitEl = AutomationElement.FromPoint(new System.Windows.Point(resolvedPx, resolvedPy));
+            if (hitEl != null) {
+                var ct = hitEl.Current.ControlType;
+                string role = ct != null ? ct.ProgrammaticName.Replace("ControlType.", "") : "";
+                hitIsInteractive = IsInteractiveRoleName(role) || IsEditableRoleName(role);
+            }
+        } catch { }
+        if (!hitIsInteractive) {
+            LiveTextCandidate near = null;
+            double bestDist = 40.0;
+            for (int i = 0; i < uiaCandidates.Count; i++) {
+                var c = uiaCandidates[i];
+                if (!c.IsInteractive) continue;
+                int cx = c.Bounds.Left + c.Bounds.Width / 2;
+                int cy = c.Bounds.Top + c.Bounds.Height / 2;
+                double d = Math.Sqrt(Math.Pow(cx - resolvedPx, 2) + Math.Pow(cy - resolvedPy, 2));
+                if (d <= bestDist) {
+                    bestDist = d;
+                    near = c;
+                }
+            }
+            if (near != null) {
+                resolvedPx = ClampInt(near.Bounds.Left + near.Bounds.Width / 2, visibleBounds.Left + 1, visibleBounds.Right - 2);
+                resolvedPy = ClampInt(near.Bounds.Top + near.Bounds.Height / 2, visibleBounds.Top + 1, visibleBounds.Bottom - 2);
+                resolvedNx = ToNormCoord(resolvedPx, visibleBounds.Left, visibleBounds.Width);
+                resolvedNy = ToNormCoord(resolvedPy, visibleBounds.Top, visibleBounds.Height);
+                snapped = true;
+                matchedLabel = near.Text;
+                matchSource = "uia-near";
+            }
+        }
+    }
+
+    static LiveTextCandidate PickBestTextCandidate(List<LiveTextCandidate> list, string needle, int estNx, int estNy, bool preferEditable, bool exactOnly) {
+        if (list == null || list.Count == 0 || String.IsNullOrEmpty(needle)) return null;
+        var exact = new List<LiveTextCandidate>();
+        var partial = new List<LiveTextCandidate>();
+        for (int i = 0; i < list.Count; i++) {
+            var c = list[i];
+            if (String.IsNullOrEmpty(c.NormText)) continue;
+            if (c.NormText == needle) {
+                exact.Add(c);
+            } else if (!exactOnly) {
+                int minLen = Math.Min(c.NormText.Length, needle.Length);
+                if (minLen >= 2 && (c.NormText.Contains(needle) || needle.Contains(c.NormText))) {
+                    partial.Add(c);
+                }
+            }
+        }
+        if (exact.Count == 1) return exact[0];
+        List<LiveTextCandidate> pool = exact.Count > 0 ? exact : partial;
+        if (pool.Count == 0) return null;
+        LiveTextCandidate best = null;
+        double bestScore = Double.MaxValue;
+        for (int i = 0; i < pool.Count; i++) {
+            var c = pool[i];
+            double dist = Math.Sqrt(Math.Pow(c.NormX - estNx, 2) + Math.Pow(c.NormY - estNy, 2));
+            if (dist > 420.0) continue;
+            double bonus = 0.0;
+            if (preferEditable && c.IsEditable) bonus -= 80.0;
+            if (c.Source == "uia") bonus -= 15.0;
+            double score = dist + bonus;
+            if (score < bestScore) {
+                bestScore = score;
+                best = c;
+            }
+        }
+        return best;
+    }
+
+    static byte[] SampleGrayArray(Bitmap source, Rectangle crop, int tw, int th) {
+        Rectangle safe = Rectangle.Intersect(crop, new Rectangle(0, 0, source.Width, source.Height));
+        if (safe.Width < 1 || safe.Height < 1) return new byte[tw * th];
+        using (var small = new Bitmap(tw, th)) {
+            using (var g = Graphics.FromImage(small)) {
+                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Bilinear;
+                g.DrawImage(source, new Rectangle(0, 0, tw, th), safe, GraphicsUnit.Pixel);
+            }
+            byte[] buf = new byte[tw * th];
+            int idx = 0;
+            for (int y = 0; y < th; y++) {
+                for (int x = 0; x < tw; x++) {
+                    Color c = small.GetPixel(x, y);
+                    buf[idx++] = (byte)((c.R * 299 + c.G * 587 + c.B * 114) / 1000);
+                }
+            }
+            return buf;
+        }
+    }
+
+    static string ReadSafeFocusedSignature(out string focusedValue) {
+        focusedValue = "";
+        try {
+            var el = AutomationElement.FocusedElement;
+            if (el == null) return "";
+            var cur = el.Current;
+            string role = cur.ControlType != null ? cur.ControlType.ProgrammaticName.Replace("ControlType.", "") : "";
+            string name = Cut(cur.Name ?? "", 40);
+            if (!cur.IsPassword) {
+                object patternObj;
+                if (el.TryGetCurrentPattern(ValuePattern.Pattern, out patternObj)) {
+                    var vp = patternObj as ValuePattern;
+                    if (vp != null) {
+                        string v = vp.Current.Value ?? "";
+                        focusedValue = v.Length > 80 ? v.Substring(0, 80) : v;
+                    }
+                }
+            }
+            return role + "|" + name;
+        } catch {
+            return "";
+        }
+    }
+
+    static string ReadHitControlSummary(int px, int py) {
+        try {
+            var el = AutomationElement.FromPoint(new System.Windows.Point(px, py));
+            if (el == null) return "";
+            var cur = el.Current;
+            string role = cur.ControlType != null ? cur.ControlType.ProgrammaticName.Replace("ControlType.", "") : "Control";
+            string name = Cut((cur.Name ?? "").Trim(), 30);
+            return String.IsNullOrEmpty(name) ? role : role + ": " + name;
+        } catch {
+            return "";
+        }
+    }
+
+    static LiveActionSnapshot CaptureLiveActionSnapshot(WindowChoice target, int px, int py, bool includeHitControl) {
+        var snap = new LiveActionSnapshot {
+            WindowTitle = Title(target.Handle),
+            ForegroundHwnd = GetForegroundWindow(),
+            FocusSignature = "",
+            FocusedValue = "",
+            HitControlSummary = includeHitControl ? ReadHitControlSummary(px, py) : ""
+        };
+        string fval;
+        snap.FocusSignature = ReadSafeFocusedSignature(out fval);
+        snap.FocusedValue = fval;
+        try {
+            IntPtr surface;
+            Rectangle rawRect, visibleBounds;
+            if (ResolveVisibleWindowSurface(target, out surface, out rawRect, out visibleBounds)) {
+                using (var bmp = CaptureWindowVisibleBitmap(surface, rawRect, visibleBounds)) {
+                    snap.FullGray = SampleGrayArray(bmp, new Rectangle(0, 0, bmp.Width, bmp.Height), 64, 36);
+                    int lx = px - visibleBounds.Left - 80;
+                    int ly = py - visibleBounds.Top - 80;
+                    snap.LocalGray = SampleGrayArray(bmp, new Rectangle(lx, ly, 160, 160), 24, 24);
+                }
+            }
+        } catch { }
+        return snap;
+    }
+
     static async Task EnsureLiveTargetForegroundOnceAsync(WindowChoice target, Action check) {
         if (IsForeground(target)) return;
         if (IsIconic(target.Handle)) ShowWindowAsync(target.Handle, 9);
@@ -3888,22 +4384,23 @@ static partial class Native {
         check();
         ValidateWindow(target, false);
     }
-    static async Task<Point> PrepareLivePointTargetAsync(WindowChoice target, int nx, int ny, Action check) {
-        Rectangle bounds = LiveTargetSurfaceBounds(target);
-        int px = bounds.Left + (int)Math.Round(nx * Math.Max(1, bounds.Width - 1) / 1000.0);
-        int py = bounds.Top + (int)Math.Round(ny * Math.Max(1, bounds.Height - 1) / 1000.0);
-        if (!IsForeground(target) || !MatchesTargetWindow(GetAncestor(WindowFromPoint(new POINT(px, py)), 2), target)) {
-            await EnsureLiveTargetForegroundOnceAsync(target, check);
-            bounds = LiveTargetSurfaceBounds(target);
-            px = bounds.Left + (int)Math.Round(nx * Math.Max(1, bounds.Width - 1) / 1000.0);
-            py = bounds.Top + (int)Math.Round(ny * Math.Max(1, bounds.Height - 1) / 1000.0);
-            if (!MatchesTargetWindow(GetAncestor(WindowFromPoint(new POINT(px, py)), 2), target)) {
-                throw new InvalidOperationException("目标位置被其他窗口遮挡，未能完成操作，请先切到目标软件窗口。");
+
+    static void ValidateLiveStreamWindowConsistency(WindowChoice target) {
+        IntPtr prevHwnd;
+        long prevAt;
+        lock (LiveFrameLock) {
+            prevHwnd = lastStreamedHandle;
+            prevAt = lastStreamedAtMs;
+        }
+        long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        if (prevHwnd != IntPtr.Zero && nowMs - prevAt <= 5000 && prevHwnd != target.Handle) {
+            if (IsWindow(prevHwnd) && IsWindowVisible(prevHwnd) && !IsIconic(prevHwnd)) {
+                throw new InvalidOperationException("当前活动窗口已切换为「" + (String.IsNullOrEmpty(target.Title) ? target.App : target.Title) + "」，与刚才观察的画面不一致，请等待最新画面刷新后再操作。");
             }
         }
-        return new Point(px, py);
     }
-    /// <summary>在严格保留安全守卫、防遮挡与聊天禁回车的前提下，直接执行实况副驾单步点击/输入/按键/滚动。</summary>
+
+    /// <summary>在严格保留安全守卫、防遮挡、OCR/UIA 精准吸附、聊天禁回车及操作前后物理效果核验的前提下，直接执行实况副驾单步操作。</summary>
     public static async Task<Dictionary<string, object>> ExecuteLiveDirectActionAsync(IntPtr own, Dictionary<string, object> payload, Action check) {
         check();
         CheckInputDesktop("实况操作");
@@ -3912,11 +4409,20 @@ static partial class Native {
             throw new InvalidOperationException("当前没有可操作的目标外部窗口，请先打开或切到需要操作的软件。");
         }
         ValidateWindow(target, false);
+        ValidateLiveStreamWindowConsistency(target);
         string kind = S(payload, "kind");
         string description = S(payload, "description");
+        string targetText = payload.ContainsKey("targetText") ? S(payload, "targetText").Trim() : "";
+
+        IntPtr surface;
+        Rectangle rawRect, visibleBounds;
+        if (!ResolveVisibleWindowSurface(target, out surface, out rawRect, out visibleBounds)) {
+            throw new InvalidOperationException("目标窗口尺寸过小或不可用，无法执行实况操作。");
+        }
+
         if (kind == "click" || kind == "scroll") {
-            int nx = LiveInt(payload, "x", 0, 1000);
-            int ny = LiveInt(payload, "y", 0, 1000);
+            int estNx = LiveInt(payload, "x", 0, 1000);
+            int estNy = LiveInt(payload, "y", 0, 1000);
             string button = payload.ContainsKey("button") ? S(payload, "button") : "left";
             string direction = payload.ContainsKey("direction") ? S(payload, "direction") : "down";
             int amount = payload.ContainsKey("amount") ? LiveInt(payload, "amount", 1, 6) : 3;
@@ -3924,19 +4430,57 @@ static partial class Native {
                 throw new InvalidOperationException("点击类型无效。");
             if (kind == "scroll" && direction != "up" && direction != "down")
                 throw new InvalidOperationException("滚动方向无效。");
-            Point pt = await PrepareLivePointTargetAsync(target, nx, ny, check);
-            GuardPointElementSafe(pt.X, pt.Y);
+
+            int px, py, resolvedNx, resolvedNy;
+            bool snapped = false, targetNotFound = false;
+            string matchedLabel = "", matchSource = "";
+            if (kind == "click") {
+                ResolveLiveTargetPoint(target, surface, rawRect, visibleBounds, estNx, estNy, targetText, false, out px, out py, out resolvedNx, out resolvedNy, out snapped, out matchedLabel, out matchSource, out targetNotFound);
+                if (targetNotFound) {
+                    return new Dictionary<string, object> {
+                        { "executed", false },
+                        { "actionSent", false },
+                        { "effectVerified", false },
+                        { "targetNotFound", true },
+                        { "likelyMissed", true },
+                        { "kind", "click" },
+                        { "app", target.App ?? "" },
+                        { "windowTitle", Title(target.Handle) },
+                        { "note", "当前窗口画面中未找到「" + targetText + "」，未执行点击，请核对最新画面内容。" }
+                    };
+                }
+            } else {
+                resolvedNx = estNx;
+                resolvedNy = estNy;
+                px = visibleBounds.Left + (int)Math.Round(estNx * Math.Max(1, visibleBounds.Width - 1) / 1000.0);
+                py = visibleBounds.Top + (int)Math.Round(estNy * Math.Max(1, visibleBounds.Height - 1) / 1000.0);
+            }
+
+            if (!IsForeground(target) || !MatchesTargetWindow(GetAncestor(WindowFromPoint(new POINT(px, py)), 2), target)) {
+                await EnsureLiveTargetForegroundOnceAsync(target, check);
+                if (!ResolveVisibleWindowSurface(target, out surface, out rawRect, out visibleBounds)) {
+                    throw new InvalidOperationException("目标窗口尺寸异常，无法完成操作。");
+                }
+                px = visibleBounds.Left + (int)Math.Round(resolvedNx * Math.Max(1, visibleBounds.Width - 1) / 1000.0);
+                py = visibleBounds.Top + (int)Math.Round(resolvedNy * Math.Max(1, visibleBounds.Height - 1) / 1000.0);
+                if (!MatchesTargetWindow(GetAncestor(WindowFromPoint(new POINT(px, py)), 2), target)) {
+                    throw new InvalidOperationException("目标位置被其他窗口遮挡，未能完成操作，请先切到目标软件窗口。");
+                }
+            }
+
+            GuardPointElementSafe(px, py);
             check();
+            LiveActionSnapshot beforeSnap = CaptureLiveActionSnapshot(target, px, py, kind == "click");
             string visualEffect = kind == "scroll" ? "scroll" : button;
-            DesktopGuideOverlay.ShowCursorTarget(pt, visualEffect, description);
-            await MoveCursorSmoothlyAsync(pt.X, pt.Y, check);
+            DesktopGuideOverlay.ShowCursorTarget(new Point(px, py), visualEffect, description);
+            await MoveCursorSmoothlyAsync(px, py, check);
             check();
-            if (!MatchesTargetWindow(GetAncestor(WindowFromPoint(new POINT(pt.X, pt.Y)), 2), target)) {
+            if (!MatchesTargetWindow(GetAncestor(WindowFromPoint(new POINT(px, py)), 2), target)) {
                 throw new InvalidOperationException("目标位置在操作前被其他窗口遮挡，已取消操作。");
             }
             var screen = SystemInformation.VirtualScreen;
-            var move = new INPUT { type = 0, data = new UNION { mouse = new MOUSE { dx = AbsolutePixel(pt.X, screen.Left, screen.Width), dy = AbsolutePixel(pt.Y, screen.Top, screen.Height), flags = 0xC001 } } };
-            DesktopGuideOverlay.ShowClickRipple(pt, visualEffect, description);
+            var move = new INPUT { type = 0, data = new UNION { mouse = new MOUSE { dx = AbsolutePixel(px, screen.Left, screen.Width), dy = AbsolutePixel(py, screen.Top, screen.Height), flags = 0xC001 } } };
+            DesktopGuideOverlay.ShowClickRipple(new Point(px, py), visualEffect, description);
             if (kind == "scroll") {
                 Send(move, Mouse(0x0800, unchecked((uint)((direction == "up" ? 120 : -120) * amount))));
             } else {
@@ -3945,23 +4489,54 @@ static partial class Native {
                 if (button == "double") {
                     await Task.Delay(80);
                     check();
-                    if (!MatchesTargetWindow(GetAncestor(WindowFromPoint(new POINT(pt.X, pt.Y)), 2), target)) {
+                    if (!MatchesTargetWindow(GetAncestor(WindowFromPoint(new POINT(px, py)), 2), target)) {
                         throw new InvalidOperationException("已发送第一次单击，但窗口随后被遮挡，请核对结果。");
                     }
                     Send(move, Mouse(0x0002u), Mouse(0x0004u));
                 }
+                lock (LiveFrameLock) {
+                    lastClickHandle = target.Handle;
+                    lastClickNormX = resolvedNx;
+                    lastClickNormY = resolvedNy;
+                    lastClickAtMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                }
             }
-            RefreshTitle(target);
+            await Task.Delay(kind == "click" ? 300 : 220);
+            check();
+            LiveActionSnapshot afterSnap = CaptureLiveActionSnapshot(target, px, py, false);
+            double fullDiffPct = ComputeGrayDiffPercent(beforeSnap.FullGray, afterSnap.FullGray, 12);
+            double localDiffPct = ComputeGrayDiffPercent(beforeSnap.LocalGray, afterSnap.LocalGray, 12);
+            bool titleChanged = !String.Equals(beforeSnap.WindowTitle, afterSnap.WindowTitle, StringComparison.Ordinal);
+            bool fgChanged = beforeSnap.ForegroundHwnd != afterSnap.ForegroundHwnd;
+            bool focusChanged = !String.Equals(beforeSnap.FocusSignature, afterSnap.FocusSignature, StringComparison.Ordinal);
+            bool effectVerified = EvaluateLiveActionEffect(kind, fullDiffPct, localDiffPct, titleChanged, fgChanged, focusChanged, false);
+            string missNote = kind == "click"
+                ? "已发送点击但窗口画面、标题和焦点均无变化，很可能点偏到空白区域（命中：" + (String.IsNullOrEmpty(beforeSnap.HitControlSummary) ? "未知区域" : beforeSnap.HitControlSummary) + "），严禁汇报已完成！"
+                : "已发送滚动但画面无变化，可能已到达顶部/底部或未命中可滚动区域，请如实告知用户！";
             return new Dictionary<string, object> {
-                { "executed", true },
+                { "executed", effectVerified },
+                { "actionSent", true },
+                { "effectVerified", effectVerified },
+                { "likelyMissed", !effectVerified },
                 { "kind", kind },
                 { "app", target.App ?? "" },
-                { "windowTitle", target.Title ?? "" },
+                { "windowTitle", afterSnap.WindowTitle },
                 { "verifiedForeground", IsForeground(target) },
-                { "x", nx },
-                { "y", ny }
+                { "x", resolvedNx },
+                { "y", resolvedNy },
+                { "snapped", snapped },
+                { "matchedLabel", matchedLabel },
+                { "matchSource", matchSource },
+                { "hitControl", beforeSnap.HitControlSummary },
+                { "visualDiffPercent", Math.Round(fullDiffPct, 2) },
+                { "localDiffPercent", Math.Round(localDiffPct, 2) },
+                { "windowTitleChanged", titleChanged },
+                { "foregroundChanged", fgChanged },
+                { "focusChanged", focusChanged },
+                { "note", effectVerified ? "" : missNote }
             };
         }
+
         if (kind == "type") {
             string text = S(payload, "text");
             if (!IsSafeLiveText(text)) {
@@ -3972,22 +4547,52 @@ static partial class Native {
             if (hasX != hasY) {
                 throw new InvalidOperationException("输入坐标 x 和 y 必须同时提供。");
             }
-            if (hasX && hasY) {
-                int nx = LiveInt(payload, "x", 0, 1000);
-                int ny = LiveInt(payload, "y", 0, 1000);
-                Point pt = await PrepareLivePointTargetAsync(target, nx, ny, check);
-                GuardPointElementSafe(pt.X, pt.Y);
+            int px = visibleBounds.Left + visibleBounds.Width / 2;
+            int py = visibleBounds.Top + visibleBounds.Height / 2;
+            int resolvedNx = 500, resolvedNy = 500;
+            bool snapped = false;
+            string matchedLabel = "", matchSource = "";
+            bool hasFocusPoint = (hasX && hasY) || targetText.Length > 0;
+            if (hasFocusPoint) {
+                int estNx = hasX ? LiveInt(payload, "x", 0, 1000) : 500;
+                int estNy = hasY ? LiveInt(payload, "y", 0, 1000) : 500;
+                bool ignoredNotFound;
+                ResolveLiveTargetPoint(target, surface, rawRect, visibleBounds, estNx, estNy, targetText, true, out px, out py, out resolvedNx, out resolvedNy, out snapped, out matchedLabel, out matchSource, out ignoredNotFound);
+                if (!hasX && !snapped) {
+                    hasFocusPoint = false;
+                }
+            }
+            LiveActionSnapshot beforeSnap = CaptureLiveActionSnapshot(target, px, py, hasFocusPoint);
+            if (hasFocusPoint) {
+                if (!IsForeground(target) || !MatchesTargetWindow(GetAncestor(WindowFromPoint(new POINT(px, py)), 2), target)) {
+                    await EnsureLiveTargetForegroundOnceAsync(target, check);
+                    if (!ResolveVisibleWindowSurface(target, out surface, out rawRect, out visibleBounds)) {
+                        throw new InvalidOperationException("目标窗口尺寸异常，未能聚焦输入框。");
+                    }
+                    px = visibleBounds.Left + (int)Math.Round(resolvedNx * Math.Max(1, visibleBounds.Width - 1) / 1000.0);
+                    py = visibleBounds.Top + (int)Math.Round(resolvedNy * Math.Max(1, visibleBounds.Height - 1) / 1000.0);
+                    if (!MatchesTargetWindow(GetAncestor(WindowFromPoint(new POINT(px, py)), 2), target)) {
+                        throw new InvalidOperationException("输入框被其他窗口遮挡，未能聚焦输入。");
+                    }
+                }
+                GuardPointElementSafe(px, py);
                 check();
-                DesktopGuideOverlay.ShowCursorTarget(pt, "left", description);
-                await MoveCursorSmoothlyAsync(pt.X, pt.Y, check);
+                DesktopGuideOverlay.ShowCursorTarget(new Point(px, py), "left", description);
+                await MoveCursorSmoothlyAsync(px, py, check);
                 check();
-                if (!MatchesTargetWindow(GetAncestor(WindowFromPoint(new POINT(pt.X, pt.Y)), 2), target)) {
+                if (!MatchesTargetWindow(GetAncestor(WindowFromPoint(new POINT(px, py)), 2), target)) {
                     throw new InvalidOperationException("输入框被其他窗口遮挡，未能聚焦输入。");
                 }
                 var screen = SystemInformation.VirtualScreen;
-                var move = new INPUT { type = 0, data = new UNION { mouse = new MOUSE { dx = AbsolutePixel(pt.X, screen.Left, screen.Width), dy = AbsolutePixel(pt.Y, screen.Top, screen.Height), flags = 0xC001 } } };
-                DesktopGuideOverlay.ShowClickRipple(pt, "left", description);
+                var move = new INPUT { type = 0, data = new UNION { mouse = new MOUSE { dx = AbsolutePixel(px, screen.Left, screen.Width), dy = AbsolutePixel(py, screen.Top, screen.Height), flags = 0xC001 } } };
+                DesktopGuideOverlay.ShowClickRipple(new Point(px, py), "left", description);
                 Send(move, Mouse(0x0002u), Mouse(0x0004u));
+                lock (LiveFrameLock) {
+                    lastClickHandle = target.Handle;
+                    lastClickNormX = resolvedNx;
+                    lastClickNormY = resolvedNy;
+                    lastClickAtMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                }
                 await Task.Delay(100);
                 check();
             } else {
@@ -4030,19 +4635,48 @@ static partial class Native {
                     enterSent = true;
                 }
             }
-            RefreshTitle(target);
+            await Task.Delay(220);
+            check();
+            LiveActionSnapshot afterSnap = CaptureLiveActionSnapshot(target, px, py, false);
+            string probePrefix = text.Length > 10 ? text.Substring(0, 10) : text;
+            bool textValueVerified = !String.Equals(beforeSnap.FocusedValue, afterSnap.FocusedValue, StringComparison.Ordinal) &&
+                (afterSnap.FocusedValue.Length > beforeSnap.FocusedValue.Length || afterSnap.FocusedValue.IndexOf(probePrefix, StringComparison.Ordinal) >= 0);
+            double fullDiffPct = ComputeGrayDiffPercent(beforeSnap.FullGray, afterSnap.FullGray, 12);
+            double localDiffPct = ComputeGrayDiffPercent(beforeSnap.LocalGray, afterSnap.LocalGray, 12);
+            bool titleChanged = !String.Equals(beforeSnap.WindowTitle, afterSnap.WindowTitle, StringComparison.Ordinal);
+            bool focusChanged = !String.Equals(beforeSnap.FocusSignature, afterSnap.FocusSignature, StringComparison.Ordinal);
+            bool effectVerified = EvaluateLiveActionEffect("type", fullDiffPct, localDiffPct, titleChanged, false, focusChanged, textValueVerified);
+            string note = "";
+            if (!effectVerified) {
+                note = "已发送文字输入但输入框值、画面和焦点均无变化，很可能未聚焦到输入框，严禁汇报已完成！";
+            } else if (enterBlockedForChat) {
+                note = "文字已输入，但聊天软件禁止自动按回车发送，请亲自确认发送。";
+            }
             return new Dictionary<string, object> {
-                { "executed", true },
+                { "executed", effectVerified },
+                { "actionSent", true },
+                { "effectVerified", effectVerified },
+                { "likelyMissed", !effectVerified },
+                { "textValueVerified", textValueVerified },
                 { "kind", "type" },
                 { "app", target.App ?? "" },
-                { "windowTitle", target.Title ?? "" },
+                { "windowTitle", afterSnap.WindowTitle },
                 { "verifiedForeground", IsForeground(target) },
+                { "x", resolvedNx },
+                { "y", resolvedNy },
+                { "snapped", snapped },
+                { "matchedLabel", matchedLabel },
+                { "matchSource", matchSource },
+                { "hitControl", beforeSnap.HitControlSummary },
                 { "charCount", text.Length },
                 { "enterSent", enterSent },
                 { "enterBlockedForChat", enterBlockedForChat },
-                { "note", enterBlockedForChat ? "文字已输入，但聊天软件禁止自动按回车发送，请亲自确认发送。" : "" }
+                { "visualDiffPercent", Math.Round(fullDiffPct, 2) },
+                { "localDiffPercent", Math.Round(localDiffPct, 2) },
+                { "note", note }
             };
         }
+
         if (kind == "key") {
             string key = S(payload, "key");
             if (!IsLiveSafeKey(key)) {
@@ -4055,15 +4689,30 @@ static partial class Native {
             ValidateWindow(target, true);
             GuardFocusedElementSafe();
             check();
+            int cx = visibleBounds.Left + visibleBounds.Width / 2;
+            int cy = visibleBounds.Top + visibleBounds.Height / 2;
+            LiveActionSnapshot beforeSnap = CaptureLiveActionSnapshot(target, cx, cy, false);
             SendChord(Keys[key]);
-            RefreshTitle(target);
+            await Task.Delay(240);
+            check();
+            LiveActionSnapshot afterSnap = CaptureLiveActionSnapshot(target, cx, cy, false);
+            double fullDiffPct = ComputeGrayDiffPercent(beforeSnap.FullGray, afterSnap.FullGray, 12);
+            bool titleChanged = !String.Equals(beforeSnap.WindowTitle, afterSnap.WindowTitle, StringComparison.Ordinal);
+            bool fgChanged = beforeSnap.ForegroundHwnd != afterSnap.ForegroundHwnd;
+            bool focusChanged = !String.Equals(beforeSnap.FocusSignature, afterSnap.FocusSignature, StringComparison.Ordinal);
+            bool effectVerified = EvaluateLiveActionEffect("key", fullDiffPct, 0.0, titleChanged, fgChanged, focusChanged, false);
             return new Dictionary<string, object> {
-                { "executed", true },
+                { "executed", effectVerified },
+                { "actionSent", true },
+                { "effectVerified", effectVerified },
+                { "likelyMissed", !effectVerified },
                 { "kind", "key" },
                 { "key", key },
                 { "app", target.App ?? "" },
-                { "windowTitle", target.Title ?? "" },
-                { "verifiedForeground", IsForeground(target) }
+                { "windowTitle", afterSnap.WindowTitle },
+                { "verifiedForeground", IsForeground(target) },
+                { "visualDiffPercent", Math.Round(fullDiffPct, 2) },
+                { "note", effectVerified ? "" : "已发送快捷键「" + key + "」但窗口画面和焦点均无变化，请核对是否生效！" }
             };
         }
         throw new InvalidOperationException("不支持的实况直接操作类型。");
@@ -4477,6 +5126,13 @@ static partial class Native {
             if(!IsMediaNativeAction("media_play_pause")||!IsMediaNativeAction("media_next")||!IsMediaNativeAction("volume_mute")||!IsMediaNativeAction("volume_up")||!IsMediaNativeAction("volume_down")||IsMediaNativeAction("powershell"))throw new Exception("Media native action whitelist check failed");
             if(!IsLiveSafeKey("ENTER")||!IsLiveSafeKey("CTRL_A")||IsLiveSafeKey("COPY")||IsLiveSafeKey("PASTE")||IsLiveSafeKey("CTRL_SHIFT_N")||IsLiveSafeKey("WIN_R"))throw new Exception("Live safe key whitelist check failed");
             if(!IsChatMessagingProcess("WeChat")||!IsChatMessagingProcess("Weixin.exe")||!IsChatMessagingProcess("WXWork")||IsChatMessagingProcess("notepad")||IsChatMessagingProcess("chrome"))throw new Exception("Chat messaging process classification failed");
+            if(NormalizeLiveMatchText(" 「搜索框」 ")!="搜索框"||NormalizeLiveMatchText("  \"OK\"  ")!="ok")throw new Exception("Live match text normalization failed");
+            if(Math.Abs(ComputeGrayDiffPercent(new byte[]{10,20,30,40},new byte[]{10,20,30,40},12)-0.0)>0.001)throw new Exception("Identical gray diff must be zero");
+            if(Math.Abs(ComputeGrayDiffPercent(new byte[]{0,0,0,0},new byte[]{50,0,0,0},12)-25.0)>0.001)throw new Exception("Gray diff percentage mismatch");
+            if(EvaluateLiveActionEffect("click",0.1,0.5,false,false,false,false))throw new Exception("Unchanged click must not verify");
+            if(!EvaluateLiveActionEffect("click",0.1,1.6,false,false,false,false)||!EvaluateLiveActionEffect("click",0.0,0.0,false,false,true,false))throw new Exception("Changed click must verify");
+            if(EvaluateLiveActionEffect("type",0.05,0.2,false,false,false,false))throw new Exception("Unchanged type must not verify");
+            if(!EvaluateLiveActionEffect("type",0.0,0.0,false,false,false,true))throw new Exception("Value-verified type must verify");
             if(UnicodeChunkLength("1234567\U0001F6009",0)!=7 || UnicodeChunkLength("abcdefghijk",0)!=8 || UnicodeChunkLength("abcdefghijk",8)!=3)throw new Exception("Unicode input batch split a surrogate pair or exceeded its safe limit");
             foreach(int message in new[]{0x0200,0x0202,0x0205,0x0208,0x020C})if(MouseInputReason(message,0)!=null)throw new Exception("Mouse movement/release incorrectly took over");
             foreach(int message in new[]{0x0201,0x0204,0x0207,0x020B,0x020A,0x020E}) {

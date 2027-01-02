@@ -200,7 +200,17 @@ export function useSkydiveLiveCopilot(params: {
           if (!hasBlockingTask && canUseLiveDirectControl()) {
             const res = await executeLiveDesktopAction(payload);
             return {
-              executed: true,
+              executed: res.executed,
+              actionSent: res.actionSent,
+              effectVerified: res.effectVerified,
+              likelyMissed: res.likelyMissed,
+              targetNotFound: res.targetNotFound,
+              snapped: res.snapped,
+              matchedLabel: res.matchedLabel,
+              hitControl: res.hitControl,
+              visualDiffPercent: res.visualDiffPercent,
+              x: res.x,
+              y: res.y,
               kind: payload.kind,
               app: res.app,
               windowTitle: res.windowTitle,

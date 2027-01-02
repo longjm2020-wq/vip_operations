@@ -371,7 +371,10 @@ export function translateClientEventToBidi(
             id: event.call_id,
             name: event.name,
             response: event.is_error
-              ? { error: String(event.result.error ?? "工具执行失败") }
+              ? {
+                  ...event.result,
+                  error: String(event.result.error ?? "工具执行失败"),
+                }
               : event.result,
           },
         ],
