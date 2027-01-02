@@ -52,8 +52,36 @@ export function normalizeSelection(row: Row): Row {
     images: row.images || [], labelImages: row.labelImages || [], cellColors: row.cellColors || {}, cellAlignments: row.cellAlignments || {}, cellVerticalAlignments: row.cellVerticalAlignments || {}, cellTextColors: row.cellTextColors || {}, cellNumberFormats: row.cellNumberFormats || {}, extraFields: row.extraFields || {} };
 }
 
+/** 记录活跃编辑单元格因服务端规范化（如 trim、金额补零）而暂缓覆写的草稿条目。 */
+export type DeferredSelectionNormalization = {
+  rowKey: string;
+  columnKey: string;
+  raw: string;
+  saved: unknown;
+};
+
+const SAVE_METADATA_KEYS = new Set([
+  "id", "rowNumber", "updatedAt", "createdAt", "creationTimeDraft", "creationTimePending",
+  "version", "_key", "cellAccess", "hiddenCells", "defaultCellAccess", "policyRevision",
+  "claimedBy", "migrationLocked", "migrationTargetWorkspace", "migrationTargetRowId",
+  "migratedAt", "productId",
+]);
+const SAVE_MAP_KEYS = new Set([
+  "extraFields", "cellColors", "cellAlignments", "cellVerticalAlignments",
+  "cellTextColors", "cellNumberFormats",
+]);
+
+/** 判断服务端返回快照中指定字段是否仍具备编辑权限。 */
+const isEditableInSaved = (saved: Row, key: string) =>
+  !saved.migrationLocked && (!saved.cellAccess || (saved.cellAccess[key] || saved.defaultCellAccess) === "edit");
+
 /** Accept server metadata while retaining fields edited during the request. */
-export function mergeSelectionSave(current: Row, sent: Row, saved: Row): Row {
+export function mergeSelectionSave(
+  current: Row,
+  sent: Row,
+  saved: Row,
+  options?: { activeColumnKey?: string | null },
+): Row {
   const next: Row = { ...saved, _key: current._key };
   if (saved.rowNumber === undefined && current.rowNumber !== undefined) next.rowNumber = current.rowNumber;
   delete next.creationTimeDraft;
@@ -65,9 +93,9 @@ export function mergeSelectionSave(current: Row, sent: Row, saved: Row): Row {
     if (hasSelectionCreationTimeDraft(current)) next.creationTimeDraft = current.creationTimeDraft;
   }
   for (const key of Object.keys(current)) {
-    if (["id", "rowNumber", "updatedAt", "createdAt", "creationTimeDraft", "creationTimePending", "version", "_key", "cellAccess", "hiddenCells", "defaultCellAccess", "policyRevision", "claimedBy", "migrationLocked", "migrationTargetWorkspace", "migrationTargetRowId", "migratedAt", "productId"].includes(key)) continue;
+    if (SAVE_METADATA_KEYS.has(key)) continue;
     if(saved.cellAccess?.[key] && saved.cellAccess[key]!=="edit")continue;
-    if(["extraFields","cellColors","cellAlignments","cellVerticalAlignments","cellTextColors","cellNumberFormats"].includes(key)) {
+    if(SAVE_MAP_KEYS.has(key)) {
       const values={...(saved[key] || {})};
       // Removing a format while the preceding save is pending is another edit.
       // Keep that deletion so the next delta can publish an explicit null patch.
@@ -78,6 +106,80 @@ export function mergeSelectionSave(current: Row, sent: Row, saved: Row): Row {
       next[key]=values;continue;
     }
     if (JSON.stringify(current[key]) !== JSON.stringify(sent[key])) next[key] = current[key];
+  }
+  // 正在编辑中的文本单元格若未在请求期间改动，保留原草稿以避免服务端 trim/补零导致光标退格。
+  const activeKey = options?.activeColumnKey;
+  if (activeKey && isEditableInSaved(saved, activeKey)) {
+    if (activeKey.startsWith("custom:")) {
+      const currentValue = current.extraFields?.[activeKey];
+      if (typeof currentValue === "string" && currentValue === sent.extraFields?.[activeKey]) {
+        next.extraFields = { ...(next.extraFields || {}), [activeKey]: currentValue };
+      }
+    } else if (!SAVE_METADATA_KEYS.has(activeKey) && !SAVE_MAP_KEYS.has(activeKey)) {
+      const currentValue = current[activeKey];
+      if (typeof currentValue === "string" && currentValue === sent[activeKey]) {
+        next[activeKey] = currentValue;
+      }
+    }
+  }
+  return next;
+}
+
+/**
+ * 收集需要延迟到失焦时再收敛的服务端规范化差异。
+ * 仅当活跃编辑单元格仍可编辑、请求期间未变化，且原始字符串与服务端返回值不等时记录。
+ */
+export function collectDeferredSelectionNormalization(
+  rowKey: string,
+  columnKey: string | null | undefined,
+  current: Row,
+  sent: Row,
+  saved: Row,
+): DeferredSelectionNormalization | null {
+  if (!columnKey || !isEditableInSaved(saved, columnKey)) return null;
+  if (columnKey.startsWith("custom:")) {
+    const currentValue = current.extraFields?.[columnKey];
+    const savedValue = saved.extraFields?.[columnKey];
+    if (typeof currentValue === "string" && currentValue === sent.extraFields?.[columnKey] && currentValue !== String(savedValue ?? "")) {
+      return { rowKey, columnKey, raw: currentValue, saved: savedValue };
+    }
+    return null;
+  }
+  if (SAVE_METADATA_KEYS.has(columnKey) || SAVE_MAP_KEYS.has(columnKey)) return null;
+  const currentValue = current[columnKey];
+  const savedValue = saved[columnKey];
+  if (typeof currentValue === "string" && currentValue === sent[columnKey] && currentValue !== String(savedValue ?? "")) {
+    return { rowKey, columnKey, raw: currentValue, saved: savedValue };
+  }
+  return null;
+}
+
+/**
+ * 将待收敛的规范化值应用到行副本上；若无匹配条目或当前值已被用户改写则返回原行引用。
+ * 用于 dirty 检测、delta 计算防止重复保存，以及失焦时静默收敛本地显示值。
+ */
+export function applyDeferredSelectionNormalizations(
+  row: Row,
+  deferred: ReadonlyMap<string, DeferredSelectionNormalization>,
+): Row {
+  if (!deferred.size) return row;
+  let next = row;
+  let extraFieldsCopied = false;
+  for (const entry of deferred.values()) {
+    if (entry.rowKey !== row._key) continue;
+    if (entry.columnKey.startsWith("custom:")) {
+      if (row.extraFields?.[entry.columnKey] !== entry.raw) continue;
+      if (next === row) next = { ...row };
+      if (!extraFieldsCopied) {
+        next.extraFields = { ...(row.extraFields || {}) };
+        extraFieldsCopied = true;
+      }
+      if (entry.saved === undefined) delete next.extraFields[entry.columnKey];
+      else next.extraFields[entry.columnKey] = entry.saved;
+    } else if (row[entry.columnKey] === entry.raw) {
+      if (next === row) next = { ...row };
+      next[entry.columnKey] = entry.saved;
+    }
   }
   return next;
 }

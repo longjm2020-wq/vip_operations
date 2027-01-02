@@ -74,7 +74,7 @@ import { prepareUpload, readUpload } from "./upload-file";
 import { QueryState, Row, useCan, useUser } from "./shared";
 import { PermissionAccessNotice } from "./permission-access-notice";
 import { Link } from "react-router-dom";
-import { mergeSelectionRemote, mergeSelectionSave, normalizeSelection, selectionDelta, SelectionSaveAttempts } from "./selection-autosave";
+import { applyDeferredSelectionNormalizations, collectDeferredSelectionNormalization, mergeSelectionRemote, mergeSelectionSave, normalizeSelection, selectionDelta, SelectionSaveAttempts, type DeferredSelectionNormalization } from "./selection-autosave";
 import { useSelectionRealtime } from "./selection-realtime";
 import { fetchSelectionRows, SelectionTransfer } from "./selection-transfer";
 import { activeSelectionFilterKeys, matchesSelectionFilters, normalizeSelectionFilter, sortSelectionRows, selectionAllCells, clearSelectionCells, type SelectionFilters } from "./selection-filters";
@@ -397,6 +397,8 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
   const [filterRevision, setFilterRevision] = useState(0);
   const [filterRefresh, setFilterRefresh] = useState(0);
   const [retainedFilterRows, setRetainedFilterRows] = useState<RetainedSelectionResults | null>(null);
+  const deferredNormalizations = useRef(new Map<string, DeferredSelectionNormalization>());
+  const latestDetailTarget = useRef<{ rowKey: string; columnKey: string } | null>(null);
   const tableHistory = useSelectionTableHistory({
     scope: `${tableId}:${user.id}:${accessLost}:${canEdit}:${canAdd}`,
     layout, fields: [...baseKeys, ...columns.filter(column => !column.deleted).map(column => column.key), "sortOrder", "rowColor"],
@@ -407,7 +409,7 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
       return !!column && !collectionKeys.has(key) && (kind === "format" || !readonlySystemField(column));
     },
     valueEqual: (key, a, b) => moneyKeys.has(key) && a !== "" && b !== "" && a != null && b != null && Number.isFinite(Number(a)) && Number(a) === Number(b)
-      || ["xutiStyleNo", "supplierStyleNo", "supplierCode"].includes(key) && String(a ?? "").trim() === String(b ?? "").trim(),
+      || ["xutiStyleNo", "supplierStyleNo", "supplierCode", "material", "custom:product:name"].includes(key) && String(a ?? "").trim() === String(b ?? "").trim(),
     blocked: () => saveLock.current || deleting || transferring || !!releasing || accessLost,
     canDelete: row => canEdit && !row.migrationLocked && columns.filter(column => !column.deleted).every(column => editableSelectionCell(row, column.key) && readableSelectionCell(row, column.key)),
     canAdd: () => canAdd && !accessLost,
@@ -429,6 +431,7 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
       void queryClient.invalidateQueries({ queryKey: ["style-selections"] });
     },
     onApplied: affectedKeys => {
+      deferredNormalizations.current.clear();
       setCopiedCells(new Set()); setCellTextEditing(false); setFocusedCell(null); setEditSession(null); setSelectedRows([]); setSelectedCells(new Set());
       setErrors(current => affectedKeys
         ? Object.fromEntries(Object.entries(current).filter(([key]) => !affectedKeys.has(key.slice(0, key.indexOf(":")))))
@@ -555,8 +558,60 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
   useEffect(() => {
     if ([401,403,404,410].includes((data.error as { status?:number } | null)?.status || 0)) setAccessLost(true);
   }, [data.error]);
+  const activeEditingTextCell = (): { rowKey: string; columnKey: string } | null => {
+    const active = document.activeElement;
+    if (!(active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement) || active.disabled || active.readOnly) return null;
+    const cell = active.closest<HTMLElement>("td[data-selection-row][data-selection-column]");
+    if (cell?.dataset.selectionRow && cell.dataset.selectionColumn) {
+      return { rowKey: cell.dataset.selectionRow, columnKey: cell.dataset.selectionColumn };
+    }
+    if (active.closest(".selection-editor-bar")) return latestCellAnchor.current;
+    if (active.closest("#selection-cell-detail")) return latestDetailTarget.current;
+    return null;
+  };
+  const deferredCellValue = (row: Row, columnKey: string) =>
+    columnKey.startsWith("custom:") ? row.extraFields?.[columnKey] : row[columnKey];
+  const reconcileDeferredNormalizations = (forceAll = false) => {
+    if (!deferredNormalizations.current.size) return;
+    const active = forceAll ? null : activeEditingTextCell();
+    const toApply = new Map<string, DeferredSelectionNormalization>();
+    for (const [id, entry] of deferredNormalizations.current) {
+      if (active && active.rowKey === entry.rowKey && active.columnKey === entry.columnKey) continue;
+      deferredNormalizations.current.delete(id);
+      const baseline = original.current.get(entry.rowKey);
+      if (!baseline || !Object.is(deferredCellValue(baseline, entry.columnKey), entry.saved)) continue;
+      toApply.set(id, entry);
+    }
+    if (!toApply.size) return;
+    // 失焦后静默收敛已落库草稿为服务端规范化值，不记录撤销历史也不触发额外保存。
+    setServerRows(current => {
+      let changed = false;
+      const next = current.map(row => {
+        const updated = applyDeferredSelectionNormalizations(row, toApply);
+        if (updated !== row) changed = true;
+        return updated;
+      });
+      return changed ? next : current;
+    });
+  };
+  useEffect(() => {
+    let timer: number | undefined;
+    const schedule = () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      // 延迟一个宏任务，避免焦点在单元格、编辑栏与详情浮层之间经 body 切换时误收敛。
+      timer = window.setTimeout(() => { timer = undefined; reconcileDeferredNormalizations(false); }, 0);
+    };
+    document.addEventListener("focusout", schedule, true);
+    window.addEventListener("blur", schedule);
+    return () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      document.removeEventListener("focusout", schedule, true);
+      window.removeEventListener("blur", schedule);
+    };
+  }, []);
   useEffect(() => {
     if (!accessLost) return;
+    deferredNormalizations.current.clear();
     void queryClient.cancelQueries({ queryKey:["style-selections"] });
     queryClient.removeQueries({ queryKey:["style-selections"] });
     tableHistory.clear(); setServerRows([]); original.current.clear(); setFocusedCell(null); setCellTextEditing(false);
@@ -600,7 +655,7 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
     }
     const byId=new Map(rows.filter(row=>row.id).map(row=>[String(row.id),row]));
     const rightsChanged=(data.data.data || []).some((incoming:Row)=>{const existing=byId.get(String(incoming.id));return existing && (existing.migrationLocked!==incoming.migrationLocked || existing.policyRevision!==incoming.policyRevision || existing.defaultCellAccess!==incoming.defaultCellAccess || existing.claimedBy!==incoming.claimedBy || comparable(existing.hiddenCells)!==comparable(incoming.hiddenCells) || JSON.stringify(existing.cellAccess)!==JSON.stringify(incoming.cellAccess));});
-    if(rightsChanged){tableHistory.clear();setFocusedCell(null);setCellTextEditing(false);}
+    if(rightsChanged){deferredNormalizations.current.clear();tableHistory.clear();setFocusedCell(null);setCellTextEditing(false);}
     const baselines = new Map<string,Row>();
     const conflicts:Record<string,string> = {};
     const next = (data.data.data || []).map((raw:Row) => {
@@ -615,6 +670,13 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
       return merged.row;
     });
     for(const row of rows.filter(row=>!row.id))next.push(row);
+    for (const [id, entry] of deferredNormalizations.current) {
+      const nextRow = next.find(item => item._key === entry.rowKey);
+      const nextBaseline = baselines.get(entry.rowKey);
+      if (!nextRow || !nextBaseline || !editableSelectionCell(nextRow, entry.columnKey) || deferredCellValue(nextRow, entry.columnKey) !== entry.raw || !Object.is(deferredCellValue(nextBaseline, entry.columnKey), entry.saved)) {
+        deferredNormalizations.current.delete(id);
+      }
+    }
     setServerRows(next); setErrors(current=>({...Object.fromEntries(Object.entries(current).filter(([key])=>next.some(row=>key.startsWith(`${row._key}:`)))),...conflicts}));
     original.current = baselines; appliedSnapshot.current = snapshot;
   }, [data.data, data.isFetching, saving, snapshot, rows, accessLost, queryString, tableHistory.busy]);
@@ -847,7 +909,7 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
   }, [allGrouped, pageRowKeys]);
   const rowWindow = useSelectionRowWindow(sheetRef, grouped, rowHeight, [cellAnchor?.rowKey, focusedCell?.split("::")[0], heldEdit?.rowKey, findTarget?.rowKey, imagePreview?.rowKey, contextCell?.rowKey, textDetailTarget?.rowKey, draggedRow]);
   useEffect(() => { if (!data.isLoading && data.data && (rows.length || !data.data.data?.length) && page > pageCount) setPage(pageCount); }, [page, pageCount, data.isLoading, data.data, rows.length, setPage]);
-  useEffect(() => { setCellAnchor(null); setFocusedCell(null); setCopiedCells(new Set()); setCellTextEditing(false); setSelectedColumnKeys([]); columnSelectionAnchor.current = null; }, [currentPage, pageSize]);
+  useEffect(() => { deferredNormalizations.current.clear(); setCellAnchor(null); setFocusedCell(null); setCopiedCells(new Set()); setCellTextEditing(false); setSelectedColumnKeys([]); columnSelectionAnchor.current = null; }, [currentPage, pageSize]);
   useEffect(() => {
     const rowKeys = new Set(filteredRows.map(row => row._key));
     setSelectedRows(current => { const next = current.filter(key => rowKeys.has(key)); return next.length === current.length ? current : next; });
@@ -855,7 +917,7 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
     setSelectedColumnKeys(current => { const next = current.filter(key => visible.includes(key)); return next.length === current.length ? current : next; });
     if (columnSelectionAnchor.current && !visible.includes(columnSelectionAnchor.current)) columnSelectionAnchor.current = null;
   }, [filteredRows, pageRowKeys, visible]);
-  const dirtyRows = useMemo(() => new Set(rows.filter((row) => !row.id || !sameRow(row, original.current.get(row._key) || {})).map(row => row._key)), [rows, saving]);
+  const dirtyRows = useMemo(() => new Set(rows.filter((row) => !row.id || !sameRow(applyDeferredSelectionNormalizations(row, deferredNormalizations.current), original.current.get(row._key) || {})).map(row => row._key)), [rows, saving]);
   const dirtyCount = dirtyRows.size;
   const registrationSelectedIds = async () => {
     const chosen = selectedRows.length ? selectedRowKeys
@@ -1010,6 +1072,9 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
       setEditSession({rowKey:key,columnKey:column.key,index:filteredRows.findIndex(row=>row._key===key),groupLabel:allGrouped.find(group=>group.rows.some(row=>row._key===key))?.label || "",view:editView,access:JSON.stringify([row.cellAccess,row.hiddenCells,row.defaultCellAccess,row.migrationLocked])});
     }
     setCopiedCells(new Set());
+    const deferredId = cellId(key, column.key);
+    const deferred = deferredNormalizations.current.get(deferredId);
+    if (deferred && value !== deferred.raw) deferredNormalizations.current.delete(deferredId);
     setRows((current) => current.map((row) => row._key === key ? withValue(row, column, value) : row));
     setErrors((current) => { const next = { ...current }; delete next[`${key}:${column.key}`]; return next; });
   };
@@ -1409,7 +1474,7 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
   const save = async (onlyKeys?: Set<string>) => {
     if (!canEdit || saveLock.current) return;
     const allRows = tableHistory.getRows();
-    const changed = allRows.filter((row) => (!onlyKeys || onlyKeys.has(row._key)) && attempts.current.eligible(row) && (!row.id || !sameRow(row, original.current.get(row._key) || {})));
+    const changed = allRows.filter((row) => (!onlyKeys || onlyKeys.has(row._key)) && attempts.current.eligible(row) && (!row.id || !sameRow(applyDeferredSelectionNormalizations(row, deferredNormalizations.current), original.current.get(row._key) || {})));
     if (!changed.length) return;
     const lastRow = canAdd ? selectionLastRow(allRows) : undefined;
     saveLock.current = true;
@@ -1422,10 +1487,11 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
       // A new private field must be registered before its first cell value is written.
       if (!(await layout.ensureSaved())) return;
       for (const row of changed) {
-        let body: Row = Object.fromEntries(baseKeys.map((key) => [key, clean(row[key])]));
-        body.registrationBatch = normalizeSelection(row).registrationBatch;
-        body.images = rowImages(row); body.labelImages = rowLabelImages(row); body.cellColors = row.cellColors || {}; body.cellAlignments = row.cellAlignments || {}; body.cellVerticalAlignments = row.cellVerticalAlignments || {}; body.cellTextColors = row.cellTextColors || {}; body.cellNumberFormats = row.cellNumberFormats || {}; body.extraFields = row.extraFields || {}; body.sortOrder = Number(row.sortOrder || 0); body.rowColor = row.rowColor || "NONE";
-        if (hasSelectionCreationTimeDraft(row)) body.createdAt = selectionCreationTimeForSave(row);
+        const rowForSave = row.id ? applyDeferredSelectionNormalizations(row, deferredNormalizations.current) : row;
+        let body: Row = Object.fromEntries(baseKeys.map((key) => [key, clean(rowForSave[key])]));
+        body.registrationBatch = normalizeSelection(rowForSave).registrationBatch;
+        body.images = rowImages(rowForSave); body.labelImages = rowLabelImages(rowForSave); body.cellColors = rowForSave.cellColors || {}; body.cellAlignments = rowForSave.cellAlignments || {}; body.cellVerticalAlignments = rowForSave.cellVerticalAlignments || {}; body.cellTextColors = rowForSave.cellTextColors || {}; body.cellNumberFormats = rowForSave.cellNumberFormats || {}; body.extraFields = rowForSave.extraFields || {}; body.sortOrder = Number(rowForSave.sortOrder || 0); body.rowColor = rowForSave.rowColor || "NONE";
+        if (hasSelectionCreationTimeDraft(rowForSave)) body.createdAt = selectionCreationTimeForSave(rowForSave);
         if (row.id) body.expectedUpdatedAt = row.updatedAt;
         if(row.id)body=selectionDelta(body,original.current.get(row._key) || {});
         // Unsaved pasted rows participate too, so only the final row can append.
@@ -1470,7 +1536,25 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
         return next;
       });
       if (Object.keys(savedRows).length) {
-        setServerRows((current) => current.map((row) => savedRows[row._key] ? mergeSelectionSave(row, savedRows[row._key].sent, savedRows[row._key].saved) : row));
+        const activeCell = activeEditingTextCell();
+        const activeRowKey = activeCell?.rowKey;
+        const activeColKey = activeCell?.columnKey;
+        const currentByKey = new Map(tableHistory.getRows().map(item => [item._key, item]));
+        for (const [rowKey, entry] of Object.entries(savedRows)) {
+          const currentRow = currentByKey.get(rowKey);
+          const activeColumnKey = activeRowKey === rowKey ? activeColKey : null;
+          if (currentRow && activeColumnKey) {
+            const id = cellId(rowKey, activeColumnKey);
+            const deferred = collectDeferredSelectionNormalization(rowKey, activeColumnKey, currentRow, entry.sent, entry.saved);
+            if (deferred) deferredNormalizations.current.set(id, deferred);
+            else deferredNormalizations.current.delete(id);
+          }
+        }
+        setServerRows((current) => current.map((row) => savedRows[row._key]
+          ? mergeSelectionSave(row, savedRows[row._key].sent, savedRows[row._key].saved, {
+              activeColumnKey: activeRowKey === row._key ? activeColKey : null,
+            })
+          : row));
         // Ignore the old cached list until a new read completes.
         appliedSnapshot.current = snapshot;
         await queryClient.invalidateQueries({ queryKey: ["style-selections"] });
@@ -1640,6 +1724,7 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
       setTextDetailTarget(current => current?.rowKey === cellAnchor.rowKey && current?.columnKey === cellAnchor.columnKey ? current : cellAnchor);
   }, [textDetailOpen, editorDetailEnabled, cellAnchor]);
   const detailTarget = editorDetailEnabled ? cellAnchor : editorRow && editorColumn && (imageKeys.has(editorColumn.key) || editorColumn.type === "image") ? textDetailTarget : null;
+  latestDetailTarget.current = detailTarget;
   const detailRow = filteredRows.find(row => row._key === detailTarget?.rowKey);
   const detailColumn = activeColumns.find(column => column.key === detailTarget?.columnKey);
   const detailVisible = textDetailOpen && !!detailRow && !!detailColumn && readableSelectionCell(detailRow, detailColumn.key);

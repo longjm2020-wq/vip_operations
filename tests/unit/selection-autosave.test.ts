@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { mergeSelectionRemote, mergeSelectionSave, normalizeSelection, selectionDelta, SelectionSaveAttempts } from "../../apps/web/src/selection-autosave.js";
+import {
+  applyDeferredSelectionNormalizations,
+  collectDeferredSelectionNormalization,
+  mergeSelectionRemote,
+  mergeSelectionSave,
+  normalizeSelection,
+  selectionDelta,
+  SelectionSaveAttempts,
+  type DeferredSelectionNormalization,
+} from "../../apps/web/src/selection-autosave.js";
 import { withSelectionCreationTime } from "../../apps/web/src/selection-creation-time.js";
 
 describe("selection autosave", () => {
@@ -163,6 +172,65 @@ describe("selection autosave", () => {
     expect(mergeSelectionRemote(before,before,incoming)).toEqual({row:incoming,conflicts:[]});
     const denied = {...incoming,material:null,cellColors:{},cellAlignments:{},cellVerticalAlignments:{},cellTextColors:{},cellNumberFormats:{},cellAccess:{material:"deny"},version:3};
     expect(mergeSelectionRemote({...incoming,cellColors:{material:"GREEN"}},incoming,denied)).toEqual({row:denied,conflicts:[]});
+  });
+
+  it("retains trailing newline or space in the actively edited builtin text cell without overwriting caret position", () => {
+    const sent = { _key: "a", id: "1", material: "面料：底布100%桑蚕\n里料：100%桑蚕丝\n", updatedAt: "old", version: 1 };
+    const saved = { ...sent, material: "面料：底布100%桑蚕\n里料：100%桑蚕丝", updatedAt: "new", version: 2 };
+    const retained = mergeSelectionSave(sent, sent, saved, { activeColumnKey: "material" });
+    expect(retained.material).toBe("面料：底布100%桑蚕\n里料：100%桑蚕丝\n");
+    expect(retained.updatedAt).toBe("new");
+    expect(retained.version).toBe(2);
+
+    const blurred = mergeSelectionSave(sent, sent, saved, { activeColumnKey: null });
+    expect(blurred.material).toBe("面料：底布100%桑蚕\n里料：100%桑蚕丝");
+  });
+
+  it("retains trailing whitespace in the actively edited custom product name inside extraFields", () => {
+    const key = "custom:product:name";
+    const sent = { _key: "a", id: "1", extraFields: { [key]: "真丝衬衫 ", "custom:other": "kept" }, updatedAt: "old", version: 1 };
+    const saved = { ...sent, extraFields: { [key]: "真丝衬衫", "custom:other": "server" }, updatedAt: "new", version: 2 };
+    const merged = mergeSelectionSave(sent, sent, saved, { activeColumnKey: key });
+    expect(merged.extraFields).toEqual({ [key]: "真丝衬衫 ", "custom:other": "server" });
+  });
+
+  it("does not retain local draft when saved permissions revoke edit access or lock migration", () => {
+    const sent = { _key: "a", id: "1", material: "桑蚕丝\n", updatedAt: "old", version: 1 };
+    const readonlySaved = { ...sent, material: "桑蚕丝", cellAccess: { material: "read" }, defaultCellAccess: "edit", version: 2 };
+    expect(mergeSelectionSave(sent, sent, readonlySaved, { activeColumnKey: "material" }).material).toBe("桑蚕丝");
+    expect(collectDeferredSelectionNormalization("a", "material", sent, sent, readonlySaved)).toBeNull();
+
+    const deniedSaved = { ...sent, material: null, cellAccess: { material: "deny" }, defaultCellAccess: "edit", version: 2 };
+    expect(mergeSelectionSave(sent, sent, deniedSaved, { activeColumnKey: "material" }).material).toBeNull();
+    expect(collectDeferredSelectionNormalization("a", "material", sent, sent, deniedSaved)).toBeNull();
+
+    const lockedSaved = { ...sent, material: "桑蚕丝", migrationLocked: true, version: 2 };
+    expect(mergeSelectionSave(sent, sent, lockedSaved, { activeColumnKey: "material" }).material).toBe("桑蚕丝");
+    expect(collectDeferredSelectionNormalization("a", "material", sent, sent, lockedSaved)).toBeNull();
+  });
+
+  it("tracks deferred normalization to suppress redundant dirty saves and drops it once edited further", () => {
+    const sent = { _key: "a", id: "1", material: "桑蚕丝\n", updatedAt: "old", version: 1, extraFields: { "custom:product:name": "真丝 " } };
+    const saved = { ...sent, material: "桑蚕丝", updatedAt: "new", version: 2, extraFields: { "custom:product:name": "真丝" } };
+    const entry = collectDeferredSelectionNormalization("a", "material", sent, sent, saved);
+    expect(entry).toEqual({ rowKey: "a", columnKey: "material", raw: "桑蚕丝\n", saved: "桑蚕丝" });
+    const customEntry = collectDeferredSelectionNormalization("a", "custom:product:name", sent, sent, saved);
+    expect(customEntry).toEqual({ rowKey: "a", columnKey: "custom:product:name", raw: "真丝 ", saved: "真丝" });
+    expect(collectDeferredSelectionNormalization("a", "material", saved, saved, saved)).toBeNull();
+
+    const deferred = new Map<string, DeferredSelectionNormalization>([
+      ["a::material", entry!],
+      ["a::custom:product:name", customEntry!],
+    ]);
+    const normalized = applyDeferredSelectionNormalizations(sent, deferred);
+    expect(normalized.material).toBe("桑蚕丝");
+    expect(normalized.extraFields["custom:product:name"]).toBe("真丝");
+    expect(selectionDelta({ material: normalized.material, extraFields: normalized.extraFields }, saved)).toEqual({});
+
+    const typedFurther = { ...sent, material: "桑蚕丝\n提花" };
+    const afterTyping = applyDeferredSelectionNormalizations(typedFurther, deferred);
+    expect(afterTyping.material).toBe("桑蚕丝\n提花");
+    expect(afterTyping.extraFields["custom:product:name"]).toBe("真丝");
   });
 });
 
