@@ -298,6 +298,7 @@ describe("桌面副驾契约与 CLI 命令注册", () => {
 
     const artifactSrc = readFileSync("scripts/desktop-artifact.mjs", "utf8");
     expect(artifactSrc).toContain('"apps/desktop/SkydiveHud.cs"');
+    expect(artifactSrc).toContain('"apps/desktop/DesktopOfflineAsr.cs"');
     expect(artifactSrc).toContain('"apps/desktop/DesktopSkillCache.cs"');
     expect(artifactSrc).toContain('"apps/desktop/DesktopLocalPlanner.cs"');
   });

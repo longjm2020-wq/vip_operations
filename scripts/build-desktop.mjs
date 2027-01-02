@@ -159,6 +159,7 @@ const args = [
   path.join(root, "apps/desktop/PortableSkillsSetup.cs"),
   path.join(root, "apps/desktop/DesktopCopilotEngine.cs"),
   path.join(root, "apps/desktop/DesktopLivePerception.cs"),
+  path.join(root, "apps/desktop/DesktopOfflineAsr.cs"),
   path.join(root, "apps/desktop/DesktopSkillCache.cs"),
   path.join(root, "apps/desktop/DesktopLocalPlanner.cs"),
   path.join(root, "apps/desktop/SkydiveHud.cs"),

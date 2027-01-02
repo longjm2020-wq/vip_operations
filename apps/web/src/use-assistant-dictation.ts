@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AssistantDictationStatus } from "../../../packages/contracts/src/assistant-voice";
 import { api } from "./api";
+import {
+  canUseLocalOfflineAsr,
+  transcribeLocalOfflineAsr,
+} from "./desktop-client";
 import { wavFromFrames } from "./voice-pcm";
 
 type Phase = "idle" | "connecting" | "recording" | "transcribing";
@@ -244,22 +248,35 @@ export function useAssistantDictation(onText: (text: string) => void) {
         throw Error("没有听到清晰语音，点击麦克风可再试一次。");
       const audio = wavFromFrames(recording.frames);
       recording.frames = [];
-      const id = crypto.randomUUID();
-      const result = await api(
-        "/my-workspace/assistant/dictation",
-        "POST",
-        { id, audio },
-        id,
-        {
-          signal: AbortSignal.any([
+      let text: unknown;
+      if (canUseLocalOfflineAsr()) {
+        const localRes = await transcribeLocalOfflineAsr(
+          audio,
+          undefined,
+          AbortSignal.any([
             recording.request.signal,
-            AbortSignal.timeout(100000),
+            AbortSignal.timeout(180000),
           ]),
-        },
-      );
+        );
+        text = localRes?.text;
+      } else {
+        const id = crypto.randomUUID();
+        const result = await api(
+          "/my-workspace/assistant/dictation",
+          "POST",
+          { id, audio },
+          id,
+          {
+            signal: AbortSignal.any([
+              recording.request.signal,
+              AbortSignal.timeout(100000),
+            ]),
+          },
+        );
+        text = result.data?.text;
+      }
       if (active.current !== recording) return;
       preferBrowserFallback.current = false;
-      const text: unknown = result.data?.text;
       if (typeof text !== "string" || !text.trim())
         throw Error("未获得可用的语音文字，请重新听写。");
       callback.current(
@@ -334,36 +351,39 @@ export function useAssistantDictation(onText: (text: string) => void) {
         preferBrowserFallback.current = false;
         if (startBrowserSpeechFallback(recording)) return;
       }
-      // 1) 先校验服务端听写是否就绪；未就绪/超时/网络失败时自动降级到浏览器原生实时听写
-      let cloudReady = false;
-      let cloudMessage = "";
-      try {
-        const result = await api(
-          "/my-workspace/assistant/dictation",
-          "GET",
-          undefined,
-          undefined,
-          {
-            signal: AbortSignal.any([
-              recording.request.signal,
-              AbortSignal.timeout(15000),
-            ]),
-          },
-        );
-        if (active.current !== recording) return;
-        const status = result.data as AssistantDictationStatus;
-        cloudReady = Boolean(status?.ready);
-        cloudMessage = status?.message || "听写服务尚未就绪，请检查语音设置。";
-      } catch (statusErr) {
-        if (active.current !== recording || recording.request.signal.aborted)
-          return;
-        cloudReady = false;
-        cloudMessage =
-          (statusErr as Error)?.message || "听写服务连接超时，请检查网络。";
-      }
-      if (!cloudReady) {
-        if (hasBrowserSpeech && startBrowserSpeechFallback(recording)) return;
-        throw Error(cloudMessage);
+      // 1) 桌面端内置 SenseVoice 离线高精度语音引擎时直接免云端启动；否则校验服务端听写是否就绪
+      if (!canUseLocalOfflineAsr()) {
+        let cloudReady = false;
+        let cloudMessage = "";
+        try {
+          const result = await api(
+            "/my-workspace/assistant/dictation",
+            "GET",
+            undefined,
+            undefined,
+            {
+              signal: AbortSignal.any([
+                recording.request.signal,
+                AbortSignal.timeout(15000),
+              ]),
+            },
+          );
+          if (active.current !== recording) return;
+          const status = result.data as AssistantDictationStatus;
+          cloudReady = Boolean(status?.ready);
+          cloudMessage =
+            status?.message || "听写服务尚未就绪，请检查语音设置。";
+        } catch (statusErr) {
+          if (active.current !== recording || recording.request.signal.aborted)
+            return;
+          cloudReady = false;
+          cloudMessage =
+            (statusErr as Error)?.message || "听写服务连接超时，请检查网络。";
+        }
+        if (!cloudReady) {
+          if (hasBrowserSpeech && startBrowserSpeechFallback(recording)) return;
+          throw Error(cloudMessage);
+        }
       }
       // 2) 获取麦克风音频流（增加 15s 超时保护，超时后若用户晚点授权则立即释放轨道）
       const stream = await raceWithTimeout(

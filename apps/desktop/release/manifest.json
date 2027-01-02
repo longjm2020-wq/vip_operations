@@ -1,10 +1,10 @@
 {
-  "version": "1.25.1",
+  "version": "1.25.2",
   "platform": "win-x64",
-  "sha256": "65803f9b4c904797b7f91f8f7753323b8b7469f884b688de94cfd0c14be79ffd",
-  "setupSha256": "3c3cb2af2e8067959bfbb268d016ce92f2ffb889eeff2f03c9a090af4107bf7a",
+  "sha256": "e8871d335d37ba0f12a8d5c743dfa0ae7847be50b379e00c9282c9278691423a",
+  "setupSha256": "3d5909d9cf32315a5159d5668f521d3a19e93cff0661ad19762fea1c4c58ba03",
   "sources": {
-    "apps/desktop/XutiDesktop.cs": "89b782e9e73d98fa46d7548265cef8185530d0f2cbb07af519e8662d5d665b97",
+    "apps/desktop/XutiDesktop.cs": "69e0883fd963f86a19f3af2420a6c284f79a6a74dab67860e4b24ca20c7f7b9e",
     "apps/desktop/PortableSkillsSetup.cs": "d8d2152bf8aa492ba47c53fa9c2bc4d9cc1c4481848caa024ce1dfe9f06a9317",
     "apps/desktop/skills/create-xuti-ecommerce-images/SKILL.md": "c37439c35e02375071b05c14c0cc0840bc9af6d481a927285ceaa07ee53fb005",
     "apps/desktop/skills/create-xuti-ecommerce-images/agents/openai.yaml": "6d399296c8af2808212835699c6e391cc6c202185d146d967e05997c45119dda",
@@ -20,6 +20,7 @@
     "apps/desktop/skills/fashion-stylist/references/05-personal-wardrobe-playbook.md": "32d4a5de639cc45bb67ce90abf8af5921dd6e172c510df22decf13a5e409ee13",
     "apps/desktop/DesktopCopilotEngine.cs": "979bfa7d391c3cc6d3359eaa7145b69a91313a5163d4a107a1c6851cf13480f0",
     "apps/desktop/DesktopLivePerception.cs": "e3ec21e1b577c1fbf720f28ff6cd888123e3b9ee9b3de37cd32123d654d0604d",
+    "apps/desktop/DesktopOfflineAsr.cs": "6b7e22b40dc44868d2164591be16b5f4b4e0cb7174303809e91639dcdc2a2c9c",
     "apps/desktop/DesktopSkillCache.cs": "292b15f7962e54f6ca92e493a3f7fd9109be77402ec49cf362b2054dd21dd71c",
     "apps/desktop/DesktopLocalPlanner.cs": "4c5d7e123edf8955df8357b09342a488613262de22d1292d5cd5f8d01b2d80bc",
     "apps/desktop/SkydiveHud.cs": "bd9719b508771c450bc951a71777e326c2f4d1e46fa975875bc9161951df0629",
@@ -63,13 +64,13 @@
     "apps/desktop/DesktopUpdater.cs": "54f56add948757d459ff9c1802618e1c783ab2f32b2ececd40d992dcc4bf8445",
     "apps/desktop/LocalSessionHub.cs": "84b2d26056bd2d0d62ba718998e71000361c0276c9e80e3a895d85c3196397a9",
     "apps/desktop/ChromeDevToolsBridge.cs": "ed25ecea27d44b168ed1c84711e6eda73a83337baf942945433f1379bffeb2ec",
-    "apps/desktop/DesktopShell.cs": "76a2a396310284c8fe583d4c36d8dd4e652a4d84d134194a2d9f15ac670f8d83",
+    "apps/desktop/DesktopShell.cs": "62418785c7f9662f826f2ece408e2232b77e5f22a6bd1e3e5a2672c7f567c0c2",
     "apps/desktop/xuti-icon.png": "a625b3aafc51428ff8af23a3352ecb859b3ea9ab164915eaf40757a704884fc5",
     "apps/desktop/app.manifest": "c58b06b9ed978a75dddc988e2e2fcde120675c3ac0554cc1e45b20076f3ee68d",
     "apps/desktop/启动小序.cmd": "4ea0d09b231966f86284ea78560ef38fa6ad7eb56d3312ba7f391fe3795e75ef",
-    "apps/desktop/README.txt": "9cfca3df381f6b7e605560fb16dbf03e3d856921771413839a804c0990229051",
-    "apps/desktop/version.json": "6294983e1332158917306faabe632eaf9b0e89de203a998aa577550753e0bfff",
-    "scripts/build-desktop.mjs": "9de6d30994c6ecdb71d6a841e860deb69959dce0906e18c60d5f4cede28f5690",
-    "scripts/desktop-artifact.mjs": "15cb758ccb924108c9d81d917a61e70db7ad862a4b6e34bf6e9e00ea0bc5954a"
+    "apps/desktop/README.txt": "7928dd22b16491548a78fd46dac9a1c4afe377c62a4b97a7443ccbe6cb437d8a",
+    "apps/desktop/version.json": "82da46f2f3e9be9236e379da7e01d1dcbd59f53352f4d3eb33d66ba526279f75",
+    "scripts/build-desktop.mjs": "67b2dea74a723a4638491f8d61cf299ea8bd68c4d8b699ef709a03102589917a",
+    "scripts/desktop-artifact.mjs": "97be05993763832adbda3904e450e928e3ce6548b101736a7d729ae88c4a72ba"
   }
 }

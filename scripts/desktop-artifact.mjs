@@ -36,6 +36,7 @@ export const sourceFiles = [
   ...skillBundleFiles.map((file) => "apps/desktop/skills/" + file),
   "apps/desktop/DesktopCopilotEngine.cs",
   "apps/desktop/DesktopLivePerception.cs",
+  "apps/desktop/DesktopOfflineAsr.cs",
   "apps/desktop/DesktopSkillCache.cs",
   "apps/desktop/DesktopLocalPlanner.cs",
   "apps/desktop/SkydiveHud.cs",

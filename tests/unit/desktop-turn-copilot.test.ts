@@ -14,14 +14,20 @@ const mocks = vi.hoisted(() => ({
   capture: vi.fn(),
   guide: vi.fn(),
   hud: vi.fn(),
+  canOfflineAsr: vi.fn(() => false),
+  offlineAsrStatus: vi.fn(),
+  offlineAsrTranscribe: vi.fn(),
 }));
 vi.mock("../../apps/web/src/api", () => ({ api: mocks.api }));
 vi.mock("../../apps/web/src/desktop-client", () => ({
   canUseLiveStreamBridge: () => true,
+  canUseLocalOfflineAsr: mocks.canOfflineAsr,
   captureLiveStreamFrame: mocks.capture,
+  getLocalOfflineAsrStatus: mocks.offlineAsrStatus,
   hideSkydiveHud: mocks.hud,
   showLiveGuideHighlight: mocks.guide,
   syncSkydiveHudLiveState: mocks.hud,
+  transcribeLocalOfflineAsr: mocks.offlineAsrTranscribe,
 }));
 const frame = {
   hasWindow: true,
@@ -87,6 +93,14 @@ beforeEach(() => {
   mocks.capture.mockResolvedValue(frame);
   mocks.guide.mockResolvedValue({ shown: true });
   mocks.hud.mockResolvedValue({});
+  mocks.canOfflineAsr.mockReturnValue(false);
+  mocks.offlineAsrStatus.mockResolvedValue({
+    supported: true,
+    engine: "sense-voice-small-int8",
+    ready: true,
+    modelCached: true,
+  });
+  mocks.offlineAsrTranscribe.mockResolvedValue({ text: "圈出保存" });
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -449,6 +463,25 @@ it("仅把实际推送的画面编号交给本机，漏传坐标不点窗口中�
     s.stop();
   }
 });
+it("桌面端启用本机 SenseVoice 离线语音时直接本地转写并注入屏幕 OCR 词表，零阿里云/云端听写请求", async () => {
+  mocks.canOfflineAsr.mockReturnValue(true);
+  mocks.offlineAsrTranscribe.mockResolvedValueOnce({
+    text: "圈出保存",
+    engine: "sense-voice-small-int8",
+  });
+  const cb = callbacks();
+  const session = new TurnSession(cb);
+  talk(session);
+  await vi.waitFor(() => expect(mocks.guide).toHaveBeenCalledOnce());
+  expect(mocks.offlineAsrTranscribe).toHaveBeenCalledWith(
+    expect.any(String),
+    expect.arrayContaining(["保存"]),
+    expect.any(AbortSignal),
+  );
+  // 全程未调用任何云端 /dictation 接口
+  expect(mocks.api).not.toHaveBeenCalled();
+  session.close();
+});
 it("实况副驾收到 search_web 工具调用时调用免扣费联网接口并回传 function_result", async () => {
   mocks.api.mockImplementation(async (path: string) => {
     if (path.endsWith("/live-stream/search")) {
@@ -507,4 +540,23 @@ it("实况副驾收到 search_web 工具调用时调用免扣费联网接口并�
   } finally {
     s.stop();
   }
+});
+it("桌面端启用本机 SenseVoice 离线语音时直接本地转写并注入屏幕 OCR 词表，零阿里云/云端听写请求", async () => {
+  mocks.canOfflineAsr.mockReturnValue(true);
+  mocks.offlineAsrTranscribe.mockResolvedValueOnce({
+    text: "圈出保存",
+    engine: "sense-voice-small-int8",
+  });
+  const cb = callbacks();
+  const session = new TurnSession(cb);
+  talk(session);
+  await vi.waitFor(() => expect(mocks.guide).toHaveBeenCalledOnce());
+  expect(mocks.offlineAsrTranscribe).toHaveBeenCalledWith(
+    expect.any(String),
+    expect.arrayContaining(["保存"]),
+    expect.any(AbortSignal),
+  );
+  // 全程未调用任何云端 /dictation 接口
+  expect(mocks.api).not.toHaveBeenCalled();
+  session.close();
 });

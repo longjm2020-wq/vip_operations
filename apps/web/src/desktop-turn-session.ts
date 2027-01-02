@@ -1,7 +1,11 @@
 import { api } from "./api.js";
 import {
+  canUseLocalOfflineAsr,
   captureLiveStreamFrame,
+  getLocalOfflineAsrStatus,
   showLiveGuideHighlight,
+  transcribeLocalOfflineAsr,
+  type LiveStreamFrame,
 } from "./desktop-client.js";
 import {
   findLocalGuide,
@@ -48,6 +52,7 @@ export class TurnSession {
   private interruptionFrames: { frame: ArrayBuffer; level: number }[] = [];
   private receipt = "";
   private lastGuide?: { app: string; title: string; label: string; at: number };
+  private lastScreenHints: string[] = [];
   private lastCommand = "";
   private lastCommandTime = 0;
 
@@ -174,6 +179,21 @@ export class TurnSession {
       finish();
     }
   }
+  private rememberScreenHints(frame: LiveStreamFrame) {
+    if (!Array.isArray(frame.ocrTokens) || frame.ocrTokens.length === 0) return;
+    const seen = new Set<string>();
+    const hints: string[] = [];
+    for (const tok of frame.ocrTokens) {
+      const t = (tok.text || "").trim();
+      if (t.length >= 2 && t.length <= 10 && !seen.has(t)) {
+        seen.add(t);
+        hints.push(t);
+        if (hints.length >= 48) break;
+      }
+    }
+    if (hints.length > 0) this.lastScreenHints = hints;
+  }
+
   private async turn(input: string | ArrayBuffer[], overlapping = "") {
     this.request?.abort();
     this.cancelAudio();
@@ -181,7 +201,7 @@ export class TurnSession {
     const controller = (this.request = new AbortController());
     const signal = AbortSignal.any([
       controller.signal,
-      AbortSignal.timeout(75000),
+      AbortSignal.timeout(180000),
     ]);
     const active = () =>
       !this.stopped &&
@@ -190,8 +210,39 @@ export class TurnSession {
     this.cb.phase("thinking");
     try {
       let text: string;
+      let preCapturedFrame: LiveStreamFrame | undefined;
       if (typeof input === "string") text = input;
-      else {
+      else if (canUseLocalOfflineAsr()) {
+        this.recognizing = controller;
+        const wavB64 = turnWav(input);
+        const [asrStatus, quickFrame] = await Promise.all([
+          getLocalOfflineAsrStatus(signal).catch(() => null),
+          captureLiveStreamFrame(1152, 96000, signal, true).catch(() => null),
+        ]);
+        if (!active() || this.muted) return;
+        if (quickFrame?.hasWindow) {
+          preCapturedFrame = quickFrame;
+          this.rememberScreenHints(quickFrame);
+          this.cb.watching(
+            [quickFrame.app, quickFrame.title].filter(Boolean).join(" · "),
+          );
+        }
+        if (asrStatus && !asrStatus.modelCached) {
+          this.cb.caption(
+            "model",
+            "首次准备本机离线高精度语音模型（SenseVoice），完成后永久免流量离线秒识…",
+          );
+        }
+        const localRes = await transcribeLocalOfflineAsr(
+          wavB64,
+          this.lastScreenHints,
+          signal,
+        );
+        if (!active() || this.muted) return;
+        this.recognizing = undefined;
+        text = String(localRes?.text || "").trim();
+        if (!text) throw Error("没有听清，请重说或输入文字");
+      } else {
         this.recognizing = controller;
         const id = crypto.randomUUID();
         const result = await api(
@@ -303,8 +354,9 @@ export class TurnSession {
         this.speak(reply);
         return;
       }
-      const frame = await readWindow(signal);
+      const frame = preCapturedFrame ?? (await readWindow(signal));
       if (!active()) return;
+      this.rememberScreenHints(frame);
       if (
         !frame.hasWindow ||
         !frame.jpegBase64 ||

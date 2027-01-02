@@ -57,6 +57,7 @@ declare global {
       mediaControls?: true;
       skillCache?: true;
       liveOcr?: true;
+      localOfflineAsr?: true;
       liveStreamBridge?: true;
       liveQuickLaunch?: true;
       wakeTaskPoll?: true;
@@ -1759,6 +1760,88 @@ export function canUseLiveDirectControl() {
 /** 当前桌面端是否支持实况坐标刻度网格、OCR+UIA targetText 精准吸附及物理效果核验（v1.24.7+）。 */
 export function canUseLivePrecisionAssist() {
   return isDesktopClient() && window.xutiDesktop?.livePrecisionAssist === true;
+}
+
+export type LocalOfflineAsrStatus = {
+  supported: boolean;
+  engine: string;
+  ready: boolean;
+  loaded?: boolean;
+  modelCached: boolean;
+  downloading?: boolean;
+  progressPercent?: number;
+  error?: string;
+};
+
+export type LocalOfflineAsrResult = {
+  text: string;
+  rawText?: string;
+  elapsedMs?: number;
+  engine?: string;
+};
+
+/** 当前桌面端是否内置 SenseVoice-Small 本机离线高精度语音识别引擎（v1.25.2+）。 */
+export function canUseLocalOfflineAsr() {
+  return isDesktopClient() && window.xutiDesktop?.localOfflineAsr === true;
+}
+
+/** 查询本机离线高精度语音识别引擎缓存与加载状态。 */
+export function getLocalOfflineAsrStatus(signal?: AbortSignal) {
+  const bridge = window.chrome?.webview;
+  if (!canUseLocalOfflineAsr() || !bridge) {
+    throw new Error("当前环境未启用本机离线语音识别桥接");
+  }
+  return requestDesktopBridge<LocalOfflineAsrStatus>(
+    bridge,
+    { action: "local-asr-status" },
+    {
+      timeout: 6000,
+      timeoutMessage: "读取本机离线语音状态超时",
+      failureMessage: "读取本机离线语音状态失败",
+      valid: (v): v is LocalOfflineAsrStatus =>
+        typeof v === "object" &&
+        v !== null &&
+        typeof (v as LocalOfflineAsrStatus).ready === "boolean",
+    },
+    signal,
+  );
+}
+
+/** 调用本机 SenseVoice-Small INT8 离线识别 WAV 语音，并结合屏幕可见 OCR 按钮词表纠偏。 */
+export function transcribeLocalOfflineAsr(
+  audioBase64: string,
+  screenHints?: string[],
+  signal?: AbortSignal,
+) {
+  const bridge = window.chrome?.webview;
+  if (!canUseLocalOfflineAsr() || !bridge) {
+    throw new Error("当前环境未启用本机离线语音识别桥接");
+  }
+  const cleanHints = Array.isArray(screenHints)
+    ? screenHints
+        .map((h) => h.trim())
+        .filter((h) => h.length >= 2 && h.length <= 24)
+        .slice(0, 48)
+    : undefined;
+  return requestDesktopBridge<LocalOfflineAsrResult>(
+    bridge,
+    {
+      action: "local-asr-transcribe",
+      audio: audioBase64,
+      ...(cleanHints && cleanHints.length > 0 ? { screenHints: cleanHints } : {}),
+    },
+    {
+      // 首次自动下载约 230MB 模型预留充裕超时；模型已缓存时通常 150~400ms 返回
+      timeout: 240_000,
+      timeoutMessage: "本机离线语音识别超时，请重试",
+      failureMessage: "本机离线语音识别未完成",
+      valid: (v): v is LocalOfflineAsrResult =>
+        typeof v === "object" &&
+        v !== null &&
+        typeof (v as LocalOfflineAsrResult).text === "string",
+    },
+    signal,
+  );
 }
 
 export type LiveLaunchAppResult = {
