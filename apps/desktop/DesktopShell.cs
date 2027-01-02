@@ -93,7 +93,7 @@ static partial class ShellPolicy {
         bool localMedia=new[]{"media-index-open","media-index-page","media-index-preview","media-index-file","media-index-excerpt"}.Contains(action);
         bool embedded=new[]{"embedded-browser-sync","embedded-browser-navigate","embedded-browser-hide"}.Contains(action);
         bool competitorCollect=action.StartsWith("competitor-collect-",StringComparison.Ordinal);
-        if(channel!="xuti-desktop"||(!localSession&&!localMedia&&!embedded&&!competitorCollect&&!new[]{"status","pair","authorize","show-tasks","open-local-browser","pick-local-folder","theme","copilot-guide-preview","copilot-guide-clear","copilot-capture-context","copilot-hud-show","copilot-hud-hide","copilot-hud-live-state","live-perception-status","live-stream-frame","live-guide-highlight","live-launch-app","wake-task-poll"}.Contains(action))) throw new Exception("不支持的客户端请求");
+        if(channel!="xuti-desktop"||(!localSession&&!localMedia&&!embedded&&!competitorCollect&&!new[]{"status","pair","authorize","show-tasks","open-local-browser","pick-local-folder","theme","copilot-guide-preview","copilot-guide-clear","copilot-capture-context","copilot-hud-show","copilot-hud-hide","copilot-hud-live-state","live-perception-status","live-stream-frame","live-guide-highlight","live-launch-app","live-desktop-action","wake-task-poll"}.Contains(action))) throw new Exception("不支持的客户端请求");
         if(localSession) {
             LocalSessionPolicy.ValidateMessage(d,action,source,current);
             return d;
@@ -150,6 +150,41 @@ static partial class ShellPolicy {
             Guid id;
             if(!Guid.TryParse(AssistantForm.S(d,"id"),out id)||d.Keys.Any(k=>!new[]{"channel","action","id","app"}.Contains(k))) throw new Exception("请求无效");
             if(!Native.IsWhitelistApp(AssistantForm.S(d,"app"))) throw new Exception("不允许自动启动非白名单应用");
+        } else if(action=="live-desktop-action") {
+            Guid id;
+            if(!Guid.TryParse(AssistantForm.S(d,"id"),out id)||d.Keys.Any(k=>!new[]{"channel","action","id","kind","x","y","button","text","pressEnter","key","direction","amount","description"}.Contains(k))) throw new Exception("请求无效");
+            string kind=AssistantForm.S(d,"kind");
+            if(d.ContainsKey("description") && (!(d["description"] is string) || ((string)d["description"]).Length>160)) throw new Exception("操作说明无效");
+            if(kind=="click") {
+                if(d.Keys.Any(k=>new[]{"text","key","direction","amount","pressEnter"}.Contains(k))) throw new Exception("点击参数无效");
+                foreach(string coord in new[]{"x","y"}) {
+                    if(!d.ContainsKey(coord)||!IsFiniteNumber(d[coord])||Convert.ToDouble(d[coord])<0||Convert.ToDouble(d[coord])>1000) throw new Exception("点击坐标无效");
+                }
+                if(d.ContainsKey("button") && (!(d["button"] is string) || !new[]{"left","right","double"}.Contains((string)d["button"]))) throw new Exception("点击类型无效");
+            } else if(kind=="type") {
+                if(d.Keys.Any(k=>new[]{"button","key","direction","amount"}.Contains(k))) throw new Exception("输入参数无效");
+                if(!d.ContainsKey("text") || !(d["text"] is string) || !Native.IsSafeLiveText((string)d["text"])) throw new Exception("输入内容不安全或无效");
+                bool hasX=d.ContainsKey("x"), hasY=d.ContainsKey("y");
+                if(hasX!=hasY) throw new Exception("输入坐标须成对提供");
+                if(hasX && hasY) {
+                    foreach(string coord in new[]{"x","y"}) {
+                        if(!IsFiniteNumber(d[coord])||Convert.ToDouble(d[coord])<0||Convert.ToDouble(d[coord])>1000) throw new Exception("输入坐标无效");
+                    }
+                }
+                if(d.ContainsKey("pressEnter") && !(d["pressEnter"] is bool)) throw new Exception("回车参数无效");
+            } else if(kind=="key") {
+                if(d.Keys.Any(k=>new[]{"x","y","button","text","pressEnter","direction","amount"}.Contains(k))) throw new Exception("按键参数无效");
+                if(!d.ContainsKey("key") || !(d["key"] is string) || !Native.IsLiveSafeKey((string)d["key"])) throw new Exception("不允许发送非白名单快捷键");
+            } else if(kind=="scroll") {
+                if(d.Keys.Any(k=>new[]{"button","text","pressEnter","key"}.Contains(k))) throw new Exception("滚动参数无效");
+                foreach(string coord in new[]{"x","y"}) {
+                    if(!d.ContainsKey(coord)||!IsFiniteNumber(d[coord])||Convert.ToDouble(d[coord])<0||Convert.ToDouble(d[coord])>1000) throw new Exception("滚动坐标无效");
+                }
+                if(!d.ContainsKey("direction") || !(d["direction"] is string) || !new[]{"up","down"}.Contains((string)d["direction"])) throw new Exception("滚动方向无效");
+                if(d.ContainsKey("amount") && (!IsFiniteNumber(d["amount"])||Convert.ToDouble(d["amount"])<1||Convert.ToDouble(d["amount"])>6)) throw new Exception("滚动格数无效");
+            } else {
+                throw new Exception("不支持的实况直接操作类型");
+            }
         } else if(action=="wake-task-poll") {
             Guid id;
             if(!Guid.TryParse(AssistantForm.S(d,"id"),out id)||d.Keys.Any(k=>!new[]{"channel","action","id"}.Contains(k))) throw new Exception("请求无效");
@@ -216,6 +251,20 @@ static partial class ShellPolicy {
             Message(Origin,Origin,j.Serialize(new{channel="xuti-desktop",action="live-launch-app",id=Guid.NewGuid().ToString(),app="wechat"}));
             Message(Origin,Origin,j.Serialize(new{channel="xuti-desktop",action="wake-task-poll",id=Guid.NewGuid().ToString()}));
             Message(Origin,Origin,j.Serialize(new{channel="xuti-desktop",action="live-guide-highlight",id=Guid.NewGuid().ToString(),x=200,y=300,w=120,h=48,label="搜索框",stepHint="点击这里输入歌名"}));
+            Message(Origin,Origin,j.Serialize(new{channel="xuti-desktop",action="live-desktop-action",id=Guid.NewGuid().ToString(),kind="click",x=500,y=300,button="left",description="点击按钮"}));
+            Message(Origin,Origin,j.Serialize(new{channel="xuti-desktop",action="live-desktop-action",id=Guid.NewGuid().ToString(),kind="type",text="你好",x=400,y=200,pressEnter=false,description="输入文字"}));
+            Message(Origin,Origin,j.Serialize(new{channel="xuti-desktop",action="live-desktop-action",id=Guid.NewGuid().ToString(),kind="key",key="CTRL_A",description="全选"}));
+            Message(Origin,Origin,j.Serialize(new{channel="xuti-desktop",action="live-desktop-action",id=Guid.NewGuid().ToString(),kind="scroll",x=500,y=500,direction="down",amount=3,description="向下滚动"}));
+            foreach(string bad in new[]{
+                j.Serialize(new{channel="xuti-desktop",action="live-desktop-action",id=Guid.NewGuid().ToString(),kind="click",x=1200,y=300,description="越界"}),
+                j.Serialize(new{channel="xuti-desktop",action="live-desktop-action",id=Guid.NewGuid().ToString(),kind="key",key="WIN_R",description="危险键"}),
+                j.Serialize(new{channel="xuti-desktop",action="live-desktop-action",id=Guid.NewGuid().ToString(),kind="key",key="COPY",description="非实况键"}),
+                j.Serialize(new{channel="xuti-desktop",action="live-desktop-action",id=Guid.NewGuid().ToString(),kind="type",text="powershell -enc a",description="命令"}),
+                j.Serialize(new{channel="xuti-desktop",action="live-desktop-action",id=Guid.NewGuid().ToString(),kind="type",text="hello",x=100,description="缺y"}),
+                j.Serialize(new{channel="xuti-desktop",action="live-desktop-action",id=Guid.NewGuid().ToString(),kind="click",x=100,y=100,extra="bad"})
+            }) {
+                bool rejected=false;try{Message(Origin,Origin,bad);}catch{rejected=true;}if(!rejected)throw new Exception("Invalid live-desktop-action request accepted");
+            }
             foreach(string bad in new[]{j.Serialize(new{channel="xuti-desktop",action="live-stream-frame",id=Guid.NewGuid().ToString(),maxBytes=999999}),j.Serialize(new{channel="xuti-desktop",action="live-stream-frame",id=Guid.NewGuid().ToString(),includeOcr="yes"}),j.Serialize(new{channel="xuti-desktop",action="live-launch-app",id=Guid.NewGuid().ToString(),app="powershell"}),j.Serialize(new{channel="xuti-desktop",action="live-launch-app",id=Guid.NewGuid().ToString(),app="cmd"}),j.Serialize(new{channel="xuti-desktop",action="wake-task-poll",id=Guid.NewGuid().ToString(),extra="bad"}),j.Serialize(new{channel="xuti-desktop",action="live-guide-highlight",id=Guid.NewGuid().ToString(),x=1200,y=300,label="越界"})}) {
                 bool rejected=false;try{Message(Origin,Origin,bad);}catch{rejected=true;}if(!rejected)throw new Exception("Invalid live stream bridge request accepted");
             }
@@ -2044,7 +2093,7 @@ sealed class DesktopShell : Form {
             // No native object, token, filesystem or execution API is injected into any page.
             await core.AddScriptToExecuteOnDocumentCreatedAsync(@"(() => {
                 if (window !== window.top || location.origin !== 'https://vip-web-production.up.railway.app') return;
-                Object.defineProperty(window, 'xutiDesktop', {value: Object.freeze({version:'" + ShellPolicy.Version + @"',localBrowser:true,embeddedBrowser:true,embeddedBrowserChromeless:true,nativeUpdates:true,smoothUpdates:true,independentWork:true,smartApps:true,autoChild:" + (IsolatedWindows.Child||IsolatedWindows.Guest?"false":"true") + @",subscriptionEngines:true,subscriptionStreaming:true,subscriptionOptions:true,subscriptionQuota:true,subscriptionModels:true,subscriptionGlobal:true,antigravityVision:true,antigravitySearch:true,localDesktopVision:true,mediaControls:true,skillCache:true,liveOcr:true,liveStreamBridge:true,liveQuickLaunch:true,wakeTaskPoll:true,liveFrameOcrToggle:true,dynamicWindowTracking:true,employeeAgents:true,localSessionHub:true,localMediaIndex:true,localDetailStudio:true,localFaceLock:true,localFolderPicker:true,competitorCollector:true,desktopCopilot:true,skydiveHud:true,skydiveLiveHud:true,guideOverlay:true,voiceHotkey:true,mcpBridge:true,chromeDevTools:true,titleBarUpdate:true,fileSystemPermission:true,trayResident:true,portableSkills:true}), writable:false});
+                Object.defineProperty(window, 'xutiDesktop', {value: Object.freeze({version:'" + ShellPolicy.Version + @"',localBrowser:true,embeddedBrowser:true,embeddedBrowserChromeless:true,nativeUpdates:true,smoothUpdates:true,independentWork:true,smartApps:true,autoChild:" + (IsolatedWindows.Child||IsolatedWindows.Guest?"false":"true") + @",subscriptionEngines:true,subscriptionStreaming:true,subscriptionOptions:true,subscriptionQuota:true,subscriptionModels:true,subscriptionGlobal:true,antigravityVision:true,antigravitySearch:true,localDesktopVision:true,mediaControls:true,skillCache:true,liveOcr:true,liveStreamBridge:true,liveQuickLaunch:true,wakeTaskPoll:true,liveFrameOcrToggle:true,liveDirectControl:true,dynamicWindowTracking:true,employeeAgents:true,localSessionHub:true,localMediaIndex:true,localDetailStudio:true,localFaceLock:true,localFolderPicker:true,competitorCollector:true,desktopCopilot:true,skydiveHud:true,skydiveLiveHud:true,guideOverlay:true,voiceHotkey:true,mcpBridge:true,chromeDevTools:true,titleBarUpdate:true,fileSystemPermission:true,trayResident:true,portableSkills:true}), writable:false});
                 let lastTheme;
                 const theme = () => {
                     const value=document.documentElement.dataset.theme;
@@ -2204,8 +2253,13 @@ sealed class DesktopShell : Form {
                 return;
             }
             if(action=="live-launch-app") {
-                var launched = assistant.LiveLaunchWhitelistApp(AssistantForm.S(data, "app"));
+                var launched = await assistant.LiveLaunchWhitelistAppAsync(AssistantForm.S(data, "app"));
                 Reply(version,new{channel="xuti-desktop",id,ok=true,data=launched});
+                return;
+            }
+            if(action=="live-desktop-action") {
+                var actResult = await assistant.ExecuteLiveDirectActionAsync(data);
+                Reply(version,new{channel="xuti-desktop",id,ok=true,data=actResult});
                 return;
             }
             if(action=="wake-task-poll") {

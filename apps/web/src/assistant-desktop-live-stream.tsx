@@ -7,18 +7,26 @@ import {
   SendOutlined,
   AimOutlined,
 } from "@ant-design/icons";
-import type {
-  DesktopLiveStreamModel,
-  DesktopLiveStreamSession,
-  DesktopLiveStreamStatus,
-  DesktopTask,
+import {
+  desktopLaunchableApps,
+  type DesktopLaunchableApp,
+  type DesktopLiveStreamModel,
+  type DesktopLiveStreamSession,
+  type DesktopLiveStreamStatus,
+  type DesktopTask,
 } from "../../../packages/contracts/src/assistant-desktop";
 import { api } from "./api";
 import {
+  canUseLiveDirectControl,
+  canUseLiveQuickLaunch,
   canUseLiveStreamBridge,
   captureLiveStreamFrame,
+  executeLiveDesktopAction,
   getLivePerceptionStatus,
+  launchDesktopAppDirect,
   showLiveGuideHighlight,
+  wakeDesktopTaskPoll,
+  type LiveDirectActionPayload,
   type LivePerceptionStatus,
   type LiveStreamOcrToken,
 } from "./desktop-client";
@@ -165,6 +173,135 @@ export function AssistantDesktopLiveStream({
         return;
       }
 
+      if (name === "launch_desktop_app") {
+        const appKey = String(args.app ?? "").trim() as DesktopLaunchableApp;
+        if (!desktopLaunchableApps.includes(appKey)) {
+          sendLiveEvent({
+            event_type: "function_result",
+            call_id: callId,
+            name,
+            is_error: true,
+            result: { ok: false, executed: false, error: "不允许自动启动非白名单应用" },
+          });
+          return;
+        }
+        try {
+          if (!canUseLiveQuickLaunch()) {
+            throw new Error("当前桌面端暂不支持本机秒开应用");
+          }
+          const direct = await launchDesktopAppDirect(appKey);
+          sendLiveEvent({
+            event_type: "function_result",
+            call_id: callId,
+            name,
+            is_error: false,
+            result: {
+              ok: true,
+              executed: direct.launched,
+              launched: direct.launched,
+              pending: Boolean(direct.pending),
+              switched: Boolean(direct.switched),
+              verifiedWindow: Boolean(direct.verifiedWindow),
+              verifiedForeground: Boolean(direct.verifiedForeground),
+              windowTitle: direct.windowTitle || "",
+              app: appKey,
+              ...(direct.note ? { note: direct.note } : {}),
+            },
+          });
+        } catch (err) {
+          sendLiveEvent({
+            event_type: "function_result",
+            call_id: callId,
+            name,
+            is_error: true,
+            result: { ok: false, executed: false, error: (err as Error).message },
+          });
+        }
+        return;
+      }
+
+      if (
+        name === "click_screen_area" ||
+        name === "type_into_screen" ||
+        name === "press_shortcut_key" ||
+        name === "scroll_screen"
+      ) {
+        try {
+          if (!canUseLiveDirectControl()) {
+            throw new Error("请更新至小序桌面端 v1.24.6+ 后使用实况直接操控");
+          }
+          const desc = String(args.description ?? "").trim().slice(0, 120) || "执行界面操作";
+          let payload: LiveDirectActionPayload;
+          if (name === "click_screen_area") {
+            const btn = String(args.button ?? "left");
+            payload = {
+              kind: "click",
+              x: Number(args.x ?? 500),
+              y: Number(args.y ?? 500),
+              button: btn === "double" || btn === "right" ? btn : "left",
+              description: desc,
+            };
+          } else if (name === "type_into_screen") {
+            const text = String(args.text ?? "");
+            if (!text) throw new Error("输入文字为空");
+            const hasCoords =
+              args.x !== undefined &&
+              args.y !== undefined &&
+              Number.isFinite(Number(args.x)) &&
+              Number.isFinite(Number(args.y));
+            payload = {
+              kind: "type",
+              text,
+              ...(hasCoords ? { x: Number(args.x), y: Number(args.y) } : {}),
+              ...(args.pressEnter !== undefined
+                ? { pressEnter: Boolean(args.pressEnter) }
+                : {}),
+              description: desc,
+            };
+          } else if (name === "press_shortcut_key") {
+            const key = String(args.key ?? "").trim().toUpperCase();
+            if (!key) throw new Error("快捷键名称为空");
+            payload = { kind: "key", key, description: desc };
+          } else {
+            payload = {
+              kind: "scroll",
+              x: Number(args.x ?? 500),
+              y: Number(args.y ?? 500),
+              direction: String(args.direction ?? "down") === "up" ? "up" : "down",
+              amount: args.amount !== undefined ? Number(args.amount) : 3,
+              description: desc,
+            };
+          }
+          const res = await executeLiveDesktopAction(payload);
+          sendLiveEvent({
+            event_type: "function_result",
+            call_id: callId,
+            name,
+            is_error: false,
+            result: {
+              ok: true,
+              executed: true,
+              kind: res.kind,
+              app: res.app || "",
+              windowTitle: res.windowTitle || "",
+              verifiedForeground: Boolean(res.verifiedForeground),
+              enterSent: Boolean(res.enterSent),
+              enterBlockedForChat: Boolean(res.enterBlockedForChat),
+              ...(res.note ? { note: res.note } : {}),
+            },
+          });
+        } catch (err) {
+          sendLiveEvent({
+            event_type: "function_result",
+            call_id: callId,
+            name,
+            is_error: true,
+            result: { ok: false, executed: false, error: (err as Error).message },
+          });
+        }
+        return;
+      }
+
       if (name === "propose_desktop_action") {
         const instruction = String(args.instruction ?? "").trim().slice(0, 400);
         if (!instruction) {
@@ -173,13 +310,13 @@ export function AssistantDesktopLiveStream({
             call_id: callId,
             name,
             is_error: true,
-            result: { error: "指令为空" },
+            result: { ok: false, executed: false, error: "指令为空" },
           });
           return;
         }
         try {
           const current = activeTaskRef.current;
-          if (current && ["WAITING", "RUNNING", "PAUSED", "NEEDS_USER"].includes(current.status)) {
+          if (current && ["WAITING", "RUNNING"].includes(current.status)) {
             await api(`/my-workspace/assistant/desktop/tasks/${current.id}/control`, "POST", {
               action: "steer",
               note: instruction,
@@ -194,13 +331,20 @@ export function AssistantDesktopLiveStream({
           } else {
             throw new Error("未找到已连接的电脑设备");
           }
+          wakeDesktopTaskPoll();
           if (onTaskChanged) void onTaskChanged();
           sendLiveEvent({
             event_type: "function_result",
             call_id: callId,
             name,
             is_error: false,
-            result: { ok: true, submitted: instruction },
+            result: {
+              ok: true,
+              executed: false,
+              queued: true,
+              submitted: instruction,
+              note: "已提交后台队列，尚未完成，请勿汇报已完成",
+            },
           });
         } catch (err) {
           sendLiveEvent({
@@ -208,7 +352,7 @@ export function AssistantDesktopLiveStream({
             call_id: callId,
             name,
             is_error: true,
-            result: { error: (err as Error).message },
+            result: { ok: false, executed: false, error: (err as Error).message },
           });
         }
       }

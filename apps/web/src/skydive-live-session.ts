@@ -60,12 +60,69 @@ export type SkydiveLiveSnapshot = {
   model: DesktopLiveStreamModel;
 };
 
+export type SkydiveLiveLaunchOutcome = {
+  label: string;
+  executed: boolean;
+  switched?: boolean;
+  pending?: boolean;
+  queued?: boolean;
+  guideOnly?: boolean;
+  verifiedWindow?: boolean;
+  verifiedForeground?: boolean;
+  windowTitle?: string;
+  note?: string;
+};
+
+export type SkydiveLiveDirectActionPayload =
+  | {
+      kind: "click";
+      x: number;
+      y: number;
+      button?: "left" | "double" | "right";
+      description: string;
+    }
+  | {
+      kind: "type";
+      text: string;
+      x?: number;
+      y?: number;
+      pressEnter?: boolean;
+      description: string;
+    }
+  | {
+      kind: "key";
+      key: string;
+      description: string;
+    }
+  | {
+      kind: "scroll";
+      x: number;
+      y: number;
+      direction: "up" | "down";
+      amount?: number;
+      description: string;
+    };
+
+export type SkydiveLiveDirectActionOutcome = {
+  executed: boolean;
+  kind: SkydiveLiveDirectActionPayload["kind"];
+  queued?: boolean;
+  guideOnly?: boolean;
+  app?: string;
+  windowTitle?: string;
+  verifiedForeground?: boolean;
+  enterSent?: boolean;
+  enterBlockedForChat?: boolean;
+  note?: string;
+};
+
 export interface SkydiveLiveSessionCallbacks {
   onChange: (snapshot: SkydiveLiveSnapshot) => void;
   onProposeAction: (instruction: string) => Promise<void>;
-  onLaunchApp?: (
-    app: DesktopLaunchableApp,
-  ) => Promise<{ label: string; switched?: boolean }>;
+  onLaunchApp?: (app: DesktopLaunchableApp) => Promise<SkydiveLiveLaunchOutcome>;
+  onDirectAction?: (
+    payload: SkydiveLiveDirectActionPayload,
+  ) => Promise<SkydiveLiveDirectActionOutcome>;
 }
 
 export interface SkydiveLiveStartOptions {
@@ -129,6 +186,7 @@ export class SkydiveLiveSession {
   private lastFrameFingerprint = "";
   private lastFramePushedAt = 0;
   private frameBusy = false;
+  private postActionFrameTimers = new Set<number>();
 
   constructor(callbacks: SkydiveLiveSessionCallbacks) {
     this.callbacks = callbacks;
@@ -303,6 +361,163 @@ export class SkydiveLiveSession {
     this.emit(false);
   }
 
+  private waitForTimer(delayMs: number): Promise<boolean> {
+    return new Promise((resolve) => {
+      if (this.closed || !this.ready) {
+        resolve(false);
+        return;
+      }
+      const timer = window.setTimeout(() => {
+        this.postActionFrameTimers.delete(timer);
+        resolve(!this.closed && this.ready);
+      }, delayMs);
+      this.postActionFrameTimers.add(timer);
+    });
+  }
+
+  private async refreshFrameAfterAction(
+    delayMs: number,
+    extraDelayMs?: number,
+  ): Promise<boolean> {
+    const alive = await this.waitForTimer(delayMs);
+    if (!alive) return false;
+    const pushed = await this.pushOneFrame(true);
+    if (extraDelayMs && extraDelayMs > 0 && !this.closed && this.ready) {
+      const timer = window.setTimeout(() => {
+        this.postActionFrameTimers.delete(timer);
+        if (!this.closed && this.ready) {
+          void this.pushOneFrame(true);
+        }
+      }, extraDelayMs);
+      this.postActionFrameTimers.add(timer);
+    }
+    return pushed;
+  }
+
+  private async emitLaunchOutcome(
+    callId: string,
+    name: string,
+    appKey: DesktopLaunchableApp,
+    res: SkydiveLiveLaunchOutcome,
+  ) {
+    if (res.executed) {
+      const frameUpdated = await this.refreshFrameAfterAction(350, 950);
+      this.appendCaption(
+        `launch-${callId}`,
+        "model",
+        res.switched ? `已切到「${res.label}」` : `已打开「${res.label}」`,
+        true,
+      );
+      this.pushHudNow(this.getSnapshot(), false);
+      this.sendJson({
+        event_type: "function_result",
+        call_id: callId,
+        name,
+        is_error: false,
+        result: {
+          ok: true,
+          executed: true,
+          launched: true,
+          switched: Boolean(res.switched),
+          verifiedWindow: res.verifiedWindow !== false,
+          verifiedForeground: Boolean(res.verifiedForeground),
+          windowTitle: res.windowTitle || "",
+          frameUpdated,
+          app: appKey,
+        },
+      });
+      return;
+    }
+    if (res.guideOnly) {
+      this.appendCaption(
+        `launch-${callId}`,
+        "model",
+        `引导模式未自动打开「${res.label}」，请亲自打开`,
+        true,
+      );
+      this.pushHudNow(this.getSnapshot(), false);
+      this.sendJson({
+        event_type: "function_result",
+        call_id: callId,
+        name,
+        is_error: false,
+        result: {
+          ok: true,
+          executed: false,
+          launched: false,
+          guideOnly: true,
+          app: appKey,
+          note: res.note || "当前为引导/预演模式，未打开应用，请提醒用户亲自打开",
+        },
+      });
+      return;
+    }
+    if (res.pending) {
+      const frameUpdated = await this.refreshFrameAfterAction(500, 1200);
+      this.appendCaption(
+        `launch-${callId}`,
+        "model",
+        `已发起启动「${res.label}」（待画面确认）`,
+        true,
+      );
+      this.pushHudNow(this.getSnapshot(), false);
+      this.sendJson({
+        event_type: "function_result",
+        call_id: callId,
+        name,
+        is_error: false,
+        result: {
+          ok: true,
+          executed: false,
+          launched: false,
+          pending: true,
+          verifiedWindow: false,
+          frameUpdated,
+          app: appKey,
+          note:
+            res.note ||
+            "已发起启动但暂未检测到窗口出现，请看新画面确认，切勿声称已打开",
+        },
+      });
+      return;
+    }
+    this.appendCaption(
+      `launch-${callId}`,
+      "model",
+      `已提交打开「${res.label}」任务（等待本机执行）`,
+      true,
+    );
+    this.pushHudNow(this.getSnapshot(), false);
+    this.sendJson({
+      event_type: "function_result",
+      call_id: callId,
+      name,
+      is_error: false,
+      result: {
+        ok: true,
+        executed: false,
+        launched: false,
+        queued: true,
+        app: appKey,
+        note: res.note || "尚未直接打开，已加入后台队列等待执行，请勿向用户汇报已打开",
+      },
+    });
+  }
+
+  private buildDirectActionCaption(
+    payload: SkydiveLiveDirectActionPayload,
+    res: SkydiveLiveDirectActionOutcome,
+  ): string {
+    const desc = payload.description.slice(0, 60);
+    if (payload.kind === "click") return `已点击：${desc}`;
+    if (payload.kind === "scroll") return `已滚动：${desc}`;
+    if (payload.kind === "key") return `已按快捷键：${desc}`;
+    if (res.enterBlockedForChat) {
+      return `已输入（聊天软件未自动回车发送）：${desc}`;
+    }
+    return `已输入：${desc}`;
+  }
+
   private async handleToolCall(msg: Record<string, unknown>) {
     const callId = typeof msg.call_id === "string" ? msg.call_id : "";
     const name = typeof msg.name === "string" ? msg.name : "";
@@ -345,7 +560,7 @@ export class SkydiveLiveSession {
           call_id: callId,
           name,
           is_error: true,
-          result: { error: (err as Error).message },
+          result: { ok: false, executed: false, error: (err as Error).message },
         });
       }
       return;
@@ -359,7 +574,7 @@ export class SkydiveLiveSession {
           call_id: callId,
           name,
           is_error: true,
-          result: { error: "不允许自动启动非白名单应用" },
+          result: { ok: false, executed: false, error: "不允许自动启动非白名单应用" },
         });
         return;
       }
@@ -369,31 +584,19 @@ export class SkydiveLiveSession {
           call_id: callId,
           name,
           is_error: true,
-          result: { error: "当前环境暂不支持秒开应用" },
+          result: { ok: false, executed: false, error: "当前环境暂不支持秒开应用" },
         });
         return;
       }
       try {
         const res = await this.callbacks.onLaunchApp(appKey);
-        this.appendCaption(
-          `launch-${callId}`,
-          "model",
-          res.switched ? `已切到「${res.label}」` : `已秒开「${res.label}」`,
-          true,
-        );
-        this.pushHudNow(this.getSnapshot(), false);
-        this.sendJson({
-          event_type: "function_result",
-          call_id: callId,
-          name,
-          is_error: false,
-          result: { ok: true, launched: true, switched: Boolean(res.switched), app: appKey },
-        });
+        await this.emitLaunchOutcome(callId, name, appKey, res);
       } catch (err) {
+        const errMsg = (err as Error).message;
         this.appendCaption(
           `launch-err-${callId}`,
           "model",
-          `暂无法打开该应用：${(err as Error).message}`,
+          `暂无法打开该应用：${errMsg}`,
           true,
         );
         this.pushHudNow(this.getSnapshot(), false);
@@ -402,7 +605,190 @@ export class SkydiveLiveSession {
           call_id: callId,
           name,
           is_error: true,
-          result: { error: (err as Error).message },
+          result: { ok: false, executed: false, error: errMsg },
+        });
+      }
+      return;
+    }
+
+    if (
+      name === "click_screen_area" ||
+      name === "type_into_screen" ||
+      name === "press_shortcut_key" ||
+      name === "scroll_screen"
+    ) {
+      if (!this.callbacks.onDirectAction) {
+        this.sendJson({
+          event_type: "function_result",
+          call_id: callId,
+          name,
+          is_error: true,
+          result: { ok: false, executed: false, error: "当前环境暂不支持直接操控电脑" },
+        });
+        return;
+      }
+      const desc = String(args.description ?? "").trim().slice(0, 120) || "执行界面操作";
+      let payload: SkydiveLiveDirectActionPayload;
+      if (name === "click_screen_area") {
+        const btnRaw = String(args.button ?? "left");
+        const button =
+          btnRaw === "double" || btnRaw === "right" ? btnRaw : "left";
+        payload = {
+          kind: "click",
+          x: Number(args.x ?? 500),
+          y: Number(args.y ?? 500),
+          button,
+          description: desc,
+        };
+      } else if (name === "type_into_screen") {
+        const text = String(args.text ?? "");
+        if (!text) {
+          this.sendJson({
+            event_type: "function_result",
+            call_id: callId,
+            name,
+            is_error: true,
+            result: { ok: false, executed: false, error: "输入文字为空" },
+          });
+          return;
+        }
+        const hasCoords =
+          args.x !== undefined &&
+          args.y !== undefined &&
+          Number.isFinite(Number(args.x)) &&
+          Number.isFinite(Number(args.y));
+        payload = {
+          kind: "type",
+          text,
+          ...(hasCoords ? { x: Number(args.x), y: Number(args.y) } : {}),
+          ...(args.pressEnter !== undefined
+            ? { pressEnter: Boolean(args.pressEnter) }
+            : {}),
+          description: desc,
+        };
+      } else if (name === "press_shortcut_key") {
+        const key = String(args.key ?? "").trim().toUpperCase();
+        if (!key) {
+          this.sendJson({
+            event_type: "function_result",
+            call_id: callId,
+            name,
+            is_error: true,
+            result: { ok: false, executed: false, error: "快捷键名称为空" },
+          });
+          return;
+        }
+        payload = {
+          kind: "key",
+          key,
+          description: desc,
+        };
+      } else {
+        const dir = String(args.direction ?? "down") === "up" ? "up" : "down";
+        payload = {
+          kind: "scroll",
+          x: Number(args.x ?? 500),
+          y: Number(args.y ?? 500),
+          direction: dir,
+          amount:
+            args.amount !== undefined
+              ? Math.max(1, Math.min(6, Math.round(Number(args.amount))))
+              : 3,
+          description: desc,
+        };
+      }
+
+      try {
+        const res = await this.callbacks.onDirectAction(payload);
+        if (res.executed) {
+          const frameUpdated = await this.refreshFrameAfterAction(240);
+          this.appendCaption(
+            `direct-${callId}`,
+            "model",
+            this.buildDirectActionCaption(payload, res),
+            true,
+          );
+          this.pushHudNow(this.getSnapshot(), false);
+          this.sendJson({
+            event_type: "function_result",
+            call_id: callId,
+            name,
+            is_error: false,
+            result: {
+              ok: true,
+              executed: true,
+              kind: res.kind,
+              app: res.app || "",
+              windowTitle: res.windowTitle || "",
+              verifiedForeground: Boolean(res.verifiedForeground),
+              enterSent: Boolean(res.enterSent),
+              enterBlockedForChat: Boolean(res.enterBlockedForChat),
+              frameUpdated,
+              ...(res.note ? { note: res.note } : {}),
+            },
+          });
+          return;
+        }
+        if (res.guideOnly) {
+          this.appendCaption(
+            `direct-${callId}`,
+            "model",
+            `引导模式未实际操作（仅画框提示）：${desc}`,
+            true,
+          );
+          this.pushHudNow(this.getSnapshot(), false);
+          this.sendJson({
+            event_type: "function_result",
+            call_id: callId,
+            name,
+            is_error: false,
+            result: {
+              ok: true,
+              executed: false,
+              guideOnly: true,
+              kind: res.kind,
+              note: res.note || "当前为引导/预演模式，未执行真实点击或输入",
+            },
+          });
+          return;
+        }
+        this.appendCaption(
+          `direct-${callId}`,
+          "model",
+          `已提交后台任务（尚未执行）：${desc}`,
+          true,
+        );
+        this.pushHudNow(this.getSnapshot(), false);
+        this.sendJson({
+          event_type: "function_result",
+          call_id: callId,
+          name,
+          is_error: false,
+          result: {
+            ok: true,
+            executed: false,
+            queued: true,
+            kind: res.kind,
+            note:
+              res.note ||
+              "已提交后台任务队列，尚未完成实际点击或输入，请勿汇报已完成",
+          },
+        });
+      } catch (err) {
+        const errMsg = (err as Error).message;
+        this.appendCaption(
+          `direct-err-${callId}`,
+          "model",
+          `未能执行「${desc}」：${errMsg}`,
+          true,
+        );
+        this.pushHudNow(this.getSnapshot(), false);
+        this.sendJson({
+          event_type: "function_result",
+          call_id: callId,
+          name,
+          is_error: true,
+          result: { ok: false, executed: false, error: errMsg },
         });
       }
       return;
@@ -416,7 +802,7 @@ export class SkydiveLiveSession {
           call_id: callId,
           name,
           is_error: true,
-          result: { error: "指令为空" },
+          result: { ok: false, executed: false, error: "指令为空" },
         });
         return;
       }
@@ -425,20 +811,7 @@ export class SkydiveLiveSession {
       if (pureApp && this.callbacks.onLaunchApp) {
         try {
           const res = await this.callbacks.onLaunchApp(pureApp);
-          this.appendCaption(
-            `launch-${callId}`,
-            "model",
-            res.switched ? `已切到「${res.label}」` : `已秒开「${res.label}」`,
-            true,
-          );
-          this.pushHudNow(this.getSnapshot(), false);
-          this.sendJson({
-            event_type: "function_result",
-            call_id: callId,
-            name,
-            is_error: false,
-            result: { ok: true, launched: true, switched: Boolean(res.switched), app: pureApp },
-          });
+          await this.emitLaunchOutcome(callId, name, pureApp, res);
           return;
         } catch {
           // 本机秒开失败时自动回退至常规任务队列
@@ -449,7 +822,7 @@ export class SkydiveLiveSession {
         this.appendCaption(
           `action-${callId}`,
           "model",
-          `已派发电脑指令：${instruction}`,
+          `已提交后台任务（等待执行）：${instruction}`,
           true,
         );
         this.pushHudNow(this.getSnapshot(), false);
@@ -458,13 +831,20 @@ export class SkydiveLiveSession {
           call_id: callId,
           name,
           is_error: false,
-          result: { ok: true, submitted: instruction },
+          result: {
+            ok: true,
+            executed: false,
+            queued: true,
+            submitted: instruction,
+            note: "指令已加入后台队列，尚未完成电脑操作，请告知用户已派发任务正在执行，切勿说已完成",
+          },
         });
       } catch (err) {
+        const errMsg = (err as Error).message;
         this.appendCaption(
           `action-err-${callId}`,
           "model",
-          `暂无法执行「${instruction}」：${(err as Error).message}`,
+          `暂无法执行「${instruction}」：${errMsg}`,
           true,
         );
         this.pushHudNow(this.getSnapshot(), false);
@@ -473,7 +853,7 @@ export class SkydiveLiveSession {
           call_id: callId,
           name,
           is_error: true,
-          result: { error: (err as Error).message },
+          result: { ok: false, executed: false, error: errMsg },
         });
       }
     }
@@ -558,15 +938,23 @@ export class SkydiveLiveSession {
     this.startKeepaliveLoop();
   }
 
-  private async pushOneFrame() {
-    if (this.closed || !this.ready || this.frameBusy || !canUseLiveStreamBridge()) {
-      return;
+  private async pushOneFrame(force = false): Promise<boolean> {
+    if (this.closed || !this.ready || !canUseLiveStreamBridge()) {
+      return false;
+    }
+    if (this.frameBusy) {
+      if (!force) return false;
+      for (let i = 0; i < 10 && this.frameBusy; i++) {
+        await new Promise((resolve) => window.setTimeout(resolve, 40));
+        if (this.closed || !this.ready) return false;
+      }
+      if (this.frameBusy) return false;
     }
     this.frameBusy = true;
     try {
       const frame = await captureLiveStreamFrame(960, 44000, undefined, false);
       if (this.closed || !this.ready || frame.busy || !frame.hasWindow || !frame.jpegBase64) {
-        return;
+        return false;
       }
       const nextWin = [frame.app, frame.title].filter(Boolean).join(" · ") || "当前窗口";
       if (nextWin !== this.watchingWindow) {
@@ -575,7 +963,11 @@ export class SkydiveLiveSession {
       }
       const fingerprint = computeLiveFrameFingerprint(frame);
       const nowMs = Date.now();
+      if (force) {
+        this.lastFrameFingerprint = "";
+      }
       if (
+        force ||
         shouldPushLiveVideoFrame({
           fingerprint,
           lastFingerprint: this.lastFrameFingerprint,
@@ -591,10 +983,13 @@ export class SkydiveLiveSession {
         if (sent) {
           this.lastFrameFingerprint = fingerprint;
           this.lastFramePushedAt = nowMs;
+          return true;
         }
       }
+      return false;
     } catch {
       /* 单帧抓屏失败不影响双向语音 */
+      return false;
     } finally {
       this.frameBusy = false;
     }
@@ -849,6 +1244,10 @@ export class SkydiveLiveSession {
       window.clearTimeout(this.hudSyncTimer);
       this.hudSyncTimer = null;
     }
+    for (const timer of this.postActionFrameTimers) {
+      window.clearTimeout(timer);
+    }
+    this.postActionFrameTimers.clear();
     this.pcmChunks = [];
     this.clearPlayback();
 

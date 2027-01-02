@@ -2,8 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Context } from "../../apps/api/src/core.js";
 import {
   createDesktopLiveStreamSession,
+  DEFAULT_LIVE_SYSTEM_INSTRUCTION,
   exchangeDesktopLiveWebRtcSdp,
   getDesktopLiveStreamStatus,
+  LIVE_SAFE_KEYS,
   revokeDesktopLiveStreamToken,
 } from "../../apps/api/src/modules/workspace/desktop-live-stream.js";
 import {
@@ -125,6 +127,10 @@ describe("Gemini Live v1beta desktop live stream", () => {
     expect(body.tools.map((t: { name: string }) => t.name)).toEqual([
       "highlight_screen_area",
       "launch_desktop_app",
+      "click_screen_area",
+      "type_into_screen",
+      "press_shortcut_key",
+      "scroll_screen",
       "propose_desktop_action",
     ]);
     expect(calls[1].url).toBe(
@@ -569,12 +575,24 @@ describe("Gemini Live v1beta desktop live stream", () => {
     expect(decls.map((d) => d.name)).toEqual([
       "highlight_screen_area",
       "launch_desktop_app",
+      "click_screen_area",
+      "type_into_screen",
+      "press_shortcut_key",
+      "scroll_screen",
       "propose_desktop_action",
     ]);
     expect(decls[0]?.parameters.type).toBe("OBJECT");
     expect(decls[0]?.parameters.properties.x?.type).toBe("INTEGER");
     expect(decls[1]?.parameters.properties.app?.type).toBe("STRING");
-    expect(decls[2]?.parameters.properties.instruction?.type).toBe("STRING");
+    expect(decls[2]?.parameters.properties.x?.type).toBe("INTEGER");
+    expect(decls[2]?.parameters.properties.y?.type).toBe("INTEGER");
+    expect(decls[3]?.parameters.properties.pressEnter?.type).toBe("BOOLEAN");
+    expect(decls[4]?.parameters.properties.key?.type).toBe("STRING");
+    expect(
+      (decls[4]?.parameters.properties.key as unknown as { enum?: string[] })?.enum,
+    ).toEqual([...LIVE_SAFE_KEYS]);
+    expect(decls[5]?.parameters.properties.amount?.type).toBe("INTEGER");
+    expect(decls[6]?.parameters.properties.instruction?.type).toBe("STRING");
   });
 
   it("decodeWsPayloadToUtf8 正确解码 Buffer、Buffer[]、ArrayBuffer 与 string", () => {
@@ -811,5 +829,19 @@ describe("Gemini Live v1beta desktop live stream", () => {
       controls: "c".repeat(11500),
     });
     expect(parsed.controls?.length).toBe(11500);
+  });
+
+  it("DEFAULT_LIVE_SYSTEM_INSTRUCTION 强制包含反虚假汇报与聊天软件禁止自动回车规则", () => {
+    expect(DEFAULT_LIVE_SYSTEM_INSTRUCTION).toContain("严禁虚假汇报");
+    expect(DEFAULT_LIVE_SYSTEM_INSTRUCTION).toContain("executed: true");
+    expect(DEFAULT_LIVE_SYSTEM_INSTRUCTION).toContain("queued: true");
+    expect(DEFAULT_LIVE_SYSTEM_INSTRUCTION).toContain("guideOnly: true");
+    expect(DEFAULT_LIVE_SYSTEM_INSTRUCTION).toContain("enterBlockedForChat: true");
+    expect(DEFAULT_LIVE_SYSTEM_INSTRUCTION).toContain("禁止替用户按回车发送消息");
+    expect(DEFAULT_LIVE_SYSTEM_INSTRUCTION).toContain("click_screen_area");
+    expect(DEFAULT_LIVE_SYSTEM_INSTRUCTION).toContain("type_into_screen");
+    expect(DEFAULT_LIVE_SYSTEM_INSTRUCTION).toContain("press_shortcut_key");
+    expect(DEFAULT_LIVE_SYSTEM_INSTRUCTION).toContain("scroll_screen");
+    expect(DEFAULT_LIVE_SYSTEM_INSTRUCTION).toContain("propose_desktop_action");
   });
 });

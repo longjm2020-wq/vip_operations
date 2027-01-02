@@ -61,6 +61,7 @@ declare global {
       liveQuickLaunch?: true;
       wakeTaskPoll?: true;
       liveFrameOcrToggle?: true;
+      liveDirectControl?: true;
       dynamicWindowTracking?: true;
       employeeAgents?: true;
       localSessionHub?: true;
@@ -1738,14 +1739,70 @@ export function canToggleLiveFrameOcr() {
   return isDesktopClient() && window.xutiDesktop?.liveFrameOcrToggle === true;
 }
 
+/** 当前桌面端是否支持实况副驾直接操控（点击/输入/按键/滚动，v1.24.6+）。 */
+export function canUseLiveDirectControl() {
+  return isDesktopClient() && window.xutiDesktop?.liveDirectControl === true;
+}
+
 export type LiveLaunchAppResult = {
   launched: boolean;
+  executed?: boolean;
+  pending?: boolean;
   switched?: boolean;
+  verifiedWindow?: boolean;
+  verifiedForeground?: boolean;
+  windowTitle?: string;
+  note?: string;
   app: string;
   label: string;
 };
 
-/** 通过本机受控白名单桥接直接打开或唤醒桌面应用（跳过云端队列与视觉模型）。 */
+export type LiveDirectActionPayload =
+  | {
+      kind: "click";
+      x: number;
+      y: number;
+      button?: "left" | "double" | "right";
+      description: string;
+    }
+  | {
+      kind: "type";
+      text: string;
+      x?: number;
+      y?: number;
+      pressEnter?: boolean;
+      description: string;
+    }
+  | {
+      kind: "key";
+      key: string;
+      description: string;
+    }
+  | {
+      kind: "scroll";
+      x: number;
+      y: number;
+      direction: "up" | "down";
+      amount?: number;
+      description: string;
+    };
+
+export type LiveDirectActionResult = {
+  executed: true;
+  kind: LiveDirectActionPayload["kind"];
+  app?: string;
+  windowTitle?: string;
+  verifiedForeground?: boolean;
+  x?: number;
+  y?: number;
+  charCount?: number;
+  enterSent?: boolean;
+  enterBlockedForChat?: boolean;
+  key?: string;
+  note?: string;
+};
+
+/** 通过本机受控白名单桥接直接打开或唤醒桌面应用并校验窗口（跳过云端队列与视觉模型）。 */
 export function launchDesktopAppDirect(
   app: DesktopLaunchableApp,
   signal?: AbortSignal,
@@ -1762,14 +1819,86 @@ export function launchDesktopAppDirect(
     bridge,
     { action: "live-launch-app", app },
     {
-      timeout: 8000,
+      timeout: 10000,
       timeoutMessage: "本机秒开应用超时",
       failureMessage: "未能在本机打开目标应用",
       valid: (v): v is LiveLaunchAppResult =>
         typeof v === "object" &&
         v !== null &&
-        (v as LiveLaunchAppResult).launched === true &&
+        typeof (v as LiveLaunchAppResult).launched === "boolean" &&
         typeof (v as LiveLaunchAppResult).label === "string",
+    },
+    signal,
+  );
+}
+
+/** 通过本机受控直控桥接执行单步点击/输入/按键/滚动（严格保留安全守卫与聊天禁回车）。 */
+export function executeLiveDesktopAction(
+  payload: LiveDirectActionPayload,
+  signal?: AbortSignal,
+) {
+  const bridge =
+    typeof window !== "undefined" ? window.chrome?.webview : undefined;
+  if (!canUseLiveDirectControl() || !bridge) {
+    return Promise.reject(new Error("请更新至小序桌面端 v1.24.6+ 后使用实况直接操控"));
+  }
+  const description = payload.description.trim().slice(0, 160);
+  let body: Record<string, unknown>;
+  if (payload.kind === "click") {
+    body = {
+      action: "live-desktop-action",
+      kind: "click",
+      x: Math.max(0, Math.min(1000, Math.round(payload.x))),
+      y: Math.max(0, Math.min(1000, Math.round(payload.y))),
+      button: payload.button || "left",
+      description,
+    };
+  } else if (payload.kind === "type") {
+    body = {
+      action: "live-desktop-action",
+      kind: "type",
+      text: payload.text,
+      ...(payload.x !== undefined && payload.y !== undefined
+        ? {
+            x: Math.max(0, Math.min(1000, Math.round(payload.x))),
+            y: Math.max(0, Math.min(1000, Math.round(payload.y))),
+          }
+        : {}),
+      ...(payload.pressEnter !== undefined
+        ? { pressEnter: Boolean(payload.pressEnter) }
+        : {}),
+      description,
+    };
+  } else if (payload.kind === "key") {
+    body = {
+      action: "live-desktop-action",
+      kind: "key",
+      key: payload.key,
+      description,
+    };
+  } else {
+    body = {
+      action: "live-desktop-action",
+      kind: "scroll",
+      x: Math.max(0, Math.min(1000, Math.round(payload.x))),
+      y: Math.max(0, Math.min(1000, Math.round(payload.y))),
+      direction: payload.direction,
+      amount: Math.max(1, Math.min(6, Math.round(payload.amount ?? 3))),
+      description,
+    };
+  }
+  return requestDesktopBridge<LiveDirectActionResult>(
+    bridge,
+    body,
+    {
+      timeout: 12000,
+      timeoutMessage: "实况直接操作超时",
+      failureMessage: "未能执行实况直接操作",
+      valid: (v): v is LiveDirectActionResult =>
+        typeof v === "object" &&
+        v !== null &&
+        (v as LiveDirectActionResult).executed === true &&
+        typeof (v as LiveDirectActionResult).kind === "string",
     },
     signal,
   );

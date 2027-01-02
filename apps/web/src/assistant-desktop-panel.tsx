@@ -631,7 +631,7 @@ export function AssistantDesktopPanel({
               ? skydiveLive.watchingWindow
                 ? `正在观看：${skydiveLive.watchingWindow}${skydiveLive.micAvailable ? " · 可直接说“帮我打开记事本”“点一下右上角按钮”" : "（未检测到麦克风，可用下方文字插话）"}`
                 : `已接通实时语音与画面流，可直接开口问或下指令（如“帮我打开记事本”“下一步点哪”）${skydiveLive.micAvailable ? "" : "（未检测到麦克风，可用下方文字插话）"}`
-              : "边听你说话、边实时看当前软件画面，直接在屏幕上画框指路或代你点击（如说“帮我打开记事本”）；双按 Esc 或动鼠标随时接管。"}
+              : "边听你说话、边实时看当前软件画面，可直接画框指路、秒开应用、点击界面与输入文字；按 Esc 随时急停。"}
           </p>
 
           {skydiveLive.active && (

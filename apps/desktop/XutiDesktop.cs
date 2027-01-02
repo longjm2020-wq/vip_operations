@@ -226,6 +226,8 @@ sealed class AssistantForm : Form {
     bool started, pairing, isolatedPreview;
     WindowChoice selected;
     bool polling, working, armed, closing, allowing;
+    bool liveDirectBusy;
+    volatile bool liveDirectCancelRequested;
     bool manualPauseSent, manualPausePending;
     bool explicitTakeoverOnly = true;
     string followApp="";
@@ -563,6 +565,9 @@ sealed class AssistantForm : Form {
                 BeginInvoke(new Action(async()=>await ExitAutomationByEscAsync()));
             });
             inputHook=new Native.Hook(null, () => {
+                if (liveDirectBusy) {
+                    liveDirectCancelRequested = true;
+                }
                 if (IsAutomationRunning || IsManualTakeover) {
                     LocalPause();
                     if (IsHandleCreated && !closing) {
@@ -575,7 +580,7 @@ sealed class AssistantForm : Form {
                         }));
                     }
                 }
-            }, () => IsAutomationRunning || IsManualTakeover || (ExternalAutomationActiveCheck != null && ExternalAutomationActiveCheck()));
+            }, () => IsAutomationRunning || IsManualTakeover || liveDirectBusy || (ExternalAutomationActiveCheck != null && ExternalAutomationActiveCheck()));
             EngineError="";
             stop.Text="退出 (Esc / "+StopShortcut+")";
             status.Text=Connected?"正在接收电脑任务。":"连接后等待网站发送任务。";
@@ -711,32 +716,37 @@ sealed class AssistantForm : Form {
             }));
         }
     }
-    public Dictionary<string, object> LiveLaunchWhitelistApp(string appKey) {
+    public async Task<Dictionary<string, object>> LiveLaunchWhitelistAppAsync(string appKey) {
         if (closing || !Connected || !Authorized || !EngineReady) {
             throw new InvalidOperationException("请先在桌面端允许并记住本机操作授权后再秒开应用。");
         }
         if (!Native.IsWhitelistApp(appKey)) {
             throw new InvalidOperationException("不允许自动启动非白名单应用。");
         }
-        string label = Native.WhitelistAppLabel(appKey);
-        if (Native.ActivateRunningWhitelistApp(Handle, appKey)) {
-            return new Dictionary<string, object> {
-                { "launched", true },
-                { "switched", true },
-                { "app", appKey },
-                { "label", label }
-            };
+        return await Native.LiveLaunchAndVerifyWhitelistAppAsync(Handle, appKey);
+    }
+    public async Task<Dictionary<string, object>> ExecuteLiveDirectActionAsync(Dictionary<string, object> payload) {
+        if (closing || !Connected || !Authorized || !EngineReady) {
+            throw new InvalidOperationException("请先在桌面端开启「允许并记住本机操作」授权后再直接操控电脑。");
         }
-        string resolvedTarget;
-        if (!Native.TryLaunchWhitelistApp(appKey, out resolvedTarget)) {
-            throw new InvalidOperationException("未在本机找到可启动的「" + label + "」，请先手动打开一次。");
+        if (working) {
+            throw new InvalidOperationException("当前有电脑任务正在执行，请等待完成或暂停后再操作。");
         }
-        return new Dictionary<string, object> {
-            { "launched", true },
-            { "switched", false },
-            { "app", appKey },
-            { "label", label }
-        };
+        if (liveDirectBusy) {
+            throw new InvalidOperationException("上一步直接操作尚未完成，请稍候。");
+        }
+        liveDirectBusy = true;
+        liveDirectCancelRequested = false;
+        try {
+            return await Native.ExecuteLiveDirectActionAsync(Handle, payload, () => {
+                if (closing || !Authorized || liveDirectCancelRequested) {
+                    throw new InvalidOperationException("实况直接操作已被你中断。");
+                }
+            });
+        } finally {
+            liveDirectBusy = false;
+            liveDirectCancelRequested = false;
+        }
     }
     public async Task RequestAuthorization(string expectedDeviceId) {
         if(!Connected || deviceId!=expectedDeviceId) throw new Exception("本机连接已变化，请重新选择电脑。");
@@ -2617,17 +2627,18 @@ static partial class Native {
         return GetClassName(h,name,name.Capacity)>0 && String.Equals(name.ToString(),"Notepad",StringComparison.OrdinalIgnoreCase)
             && IsSystemNotepad(process.MainModule.FileName);
     }
-    public static IEnumerable<WindowChoice> Windows(IntPtr own,bool notepadOnly=false) {
+    public static IEnumerable<WindowChoice> Windows(IntPtr own,bool notepadOnly=false,bool includeMinimized=false) {
         var result=new List<WindowChoice>();
+        bool allowMin=notepadOnly||includeMinimized;
         EnumWindows((h,p)=>{
-            try { bool minimized=IsIconic(h);if(h==own||!IsWindowVisible(h)||(!notepadOnly&&minimized))return true;
+            try { bool minimized=IsIconic(h);if(h==own||!IsWindowVisible(h)||(!allowMin&&minimized))return true;
                 string title=Title(h); if(String.IsNullOrWhiteSpace(title))return true;
                 RECT rect; if(!minimized&&(!GetWindowRect(h,out rect)||rect.Right-rect.Left<100||rect.Bottom-rect.Top<100))return true;
                 uint pid; GetWindowThreadProcessId(h,out pid); using(var process=Process.GetProcessById((int)pid)) {
                 if(notepadOnly && !IsNotepadWindow(h,process))return true;
                 if(BlockedApps.Contains(process.ProcessName)||(pid==Process.GetCurrentProcess().Id&&!BrowserWindows.ContainsKey(h)))return true;
                 var choice=new WindowChoice{Handle=h,Title=Cut(title,200).Trim(),App=Cut(process.ProcessName,80).Trim(),Pid=(int)pid,Started=process.StartTime.ToUniversalTime().Ticks};
-                ValidateWindow(choice,false,notepadOnly); result.Add(choice); }
+                ValidateWindow(choice,false,allowMin); result.Add(choice); }
             } catch { } return true;
         },IntPtr.Zero);
         return result;
@@ -3555,12 +3566,78 @@ static partial class Native {
     }
     public static bool ActivateRunningWhitelistApp(IntPtr own, string appKey) {
         if (!IsWhitelistApp(appKey)) return false;
-        var list = Windows(own, true);
+        var list = Windows(own, false, true);
         WindowChoice match = list.FirstOrDefault(w => !IsDesktopWindow(w) && MatchesApp(w, appKey));
         if (match == null) return false;
         if (IsIconic(match.Handle)) ShowWindowAsync(match.Handle, 9);
         SetForegroundWindow(match.Handle);
         return true;
+    }
+    /// <summary>实况副驾秒开白名单应用并真实校验窗口出现（未检测到窗口时绝不谎报 launched=true）。</summary>
+    public static async Task<Dictionary<string, object>> LiveLaunchAndVerifyWhitelistAppAsync(IntPtr own, string appKey) {
+        if (!IsWhitelistApp(appKey)) {
+            throw new InvalidOperationException("不允许自动启动非白名单应用。");
+        }
+        string label = WhitelistAppLabel(appKey);
+        WindowChoice match = Windows(own, false, true)
+            .FirstOrDefault(w => !IsDesktopWindow(w) && MatchesApp(w, appKey));
+        if (match != null) {
+            if (IsIconic(match.Handle)) ShowWindowAsync(match.Handle, 9);
+            SetForegroundWindow(match.Handle);
+            for (int i = 0; i < 10; i++) {
+                await Task.Delay(50);
+                if (IsForeground(match)) break;
+            }
+            if (IsForeground(match) || (IsWindow(match.Handle) && IsWindowVisible(match.Handle) && !IsIconic(match.Handle))) {
+                RefreshTitle(match);
+                return new Dictionary<string, object> {
+                    { "launched", true },
+                    { "executed", true },
+                    { "switched", true },
+                    { "verifiedWindow", true },
+                    { "verifiedForeground", IsForeground(match) },
+                    { "windowTitle", match.Title ?? "" },
+                    { "app", appKey },
+                    { "label", label }
+                };
+            }
+        }
+        string resolvedTarget;
+        if (!TryLaunchWhitelistApp(appKey, out resolvedTarget)) {
+            throw new InvalidOperationException("未在本机找到可启动的「" + label + "」，请先手动打开一次。");
+        }
+        for (int elapsed = 0; elapsed < 2500; elapsed += 150) {
+            await Task.Delay(150);
+            WindowChoice found = Windows(own, false, true)
+                .FirstOrDefault(w => !IsDesktopWindow(w) && MatchesApp(w, appKey));
+            if (found != null) {
+                if (IsIconic(found.Handle)) ShowWindowAsync(found.Handle, 9);
+                SetForegroundWindow(found.Handle);
+                await Task.Delay(120);
+                RefreshTitle(found);
+                return new Dictionary<string, object> {
+                    { "launched", true },
+                    { "executed", true },
+                    { "switched", false },
+                    { "verifiedWindow", true },
+                    { "verifiedForeground", IsForeground(found) },
+                    { "windowTitle", found.Title ?? "" },
+                    { "app", appKey },
+                    { "label", label }
+                };
+            }
+        }
+        return new Dictionary<string, object> {
+            { "launched", false },
+            { "executed", false },
+            { "pending", true },
+            { "switched", false },
+            { "verifiedWindow", false },
+            { "verifiedForeground", false },
+            { "app", appKey },
+            { "label", label },
+            { "note", "已向系统发起启动「" + label + "」，但暂未检测到窗口弹出，请查看屏幕确认或点击任务栏图标。" }
+        };
     }
     public static WindowChoice LaunchCandidate(IEnumerable<WindowChoice> windows,WindowChoice source,string appKey,Func<WindowChoice,bool> foreground) {
         var matching=windows.Where(w=>w.Handle!=source.Handle && !IsDesktopWindow(w) && MatchesApp(w,appKey)).ToList();
@@ -3729,12 +3806,267 @@ static partial class Native {
         }
         if(!new[]{"click","click_element","scroll","key","type","type_element","wait","switch_window","guide_highlight","launch_app","batch"}.Contains(kind))throw new Exception("不支持的电脑操作");
     }
+    sealed class SensitiveGuardException : Exception {
+        public SensitiveGuardException(string message) : base(message) {}
+    }
+    static readonly HashSet<string> LiveSafeKeys = new HashSet<string>(new[]{
+        "ENTER","TAB","SHIFT_TAB","ESC","BACKSPACE",
+        "LEFT","RIGHT","UP","DOWN","HOME","END","PAGEUP","PAGEDOWN",
+        "CTRL_A","CTRL_S","CTRL_Z"
+    }, StringComparer.Ordinal);
+    static readonly HashSet<string> ChatMessagingProcesses = new HashSet<string>(new[]{
+        "wechat","weixin","wxwork","qq","dingtalk","feishu","lark","tim","telegram","slack","discord"
+    }, StringComparer.OrdinalIgnoreCase);
+    static readonly Regex DangerousLiveText = new Regex("javascript:|data:text/html|(?im)^\\s*(powershell|pwsh|cmd(?:\\.exe)?|bash|wscript|cscript|mshta|curl|wget)(?:\\s|$)", RegexOptions.CultureInvariant);
+    /// <summary>校验是否为实况副驾允许直接发送的安全快捷键。</summary>
+    public static bool IsLiveSafeKey(string key) {
+        return !String.IsNullOrEmpty(key) && LiveSafeKeys.Contains(key) && Keys.ContainsKey(key);
+    }
+    /// <summary>识别即时通讯/聊天软件进程，禁止自动按回车发送消息。</summary>
+    public static bool IsChatMessagingProcess(string app) {
+        if (String.IsNullOrEmpty(app)) return false;
+        string proc = Regex.Replace(app.Trim(), @"\.exe$", "", RegexOptions.IgnoreCase);
+        return ChatMessagingProcesses.Contains(proc);
+    }
+    /// <summary>判断实况输入文本是否安全（长度、控制字符及脚本命令拦截）。</summary>
+    public static bool IsSafeLiveText(string value) {
+        if (String.IsNullOrEmpty(value) || value.Length > 3000) return false;
+        if (DangerousLiveText.IsMatch(value)) return false;
+        return !value.Any(c => Char.IsControl(c) && c != '\n' && c != '\r' && c != '\t');
+    }
+    static int LiveInt(Dictionary<string, object> a, string k, int min, int max) {
+        object value;
+        if (!a.TryGetValue(k, out value) || !ShellPolicy.IsFiniteNumber(value))
+            throw new Exception("操作坐标或数量无效");
+        int num = Convert.ToInt32(Math.Round(Convert.ToDouble(value)));
+        if (num < min || num > max) throw new Exception("操作坐标或数量无效");
+        return num;
+    }
     static void GuardElement(AutomationElement element) {
         for(int i=0;element!=null&&i<5;i++,element=TreeWalker.ControlViewWalker.GetParent(element)) {
-            if(element.Current.IsPassword)throw new Exception("密码输入需要你亲自处理");
+            if(element.Current.IsPassword)throw new SensitiveGuardException("密码输入需要你亲自处理");
             var type=element.Current.ControlType;
-            if((type==ControlType.Button||type==ControlType.MenuItem||type==ControlType.Hyperlink||type==ControlType.Edit)&&Sensitive.IsMatch(element.Current.Name))throw new Exception("此步骤需要你亲自处理");
+            if((type==ControlType.Button||type==ControlType.MenuItem||type==ControlType.Hyperlink||type==ControlType.Edit)&&Sensitive.IsMatch(element.Current.Name))throw new SensitiveGuardException("此步骤需要你亲自处理");
         }
+    }
+    /// <summary>检查坐标点控件是否敏感；仅忽略无障碍 COM 瞬态异常，绝不吞掉 SensitiveGuardException。</summary>
+    static void GuardPointElementSafe(int x, int y) {
+        AutomationElement el = null;
+        try { el = AutomationElement.FromPoint(new System.Windows.Point(x, y)); }
+        catch (COMException) { return; }
+        catch (ElementNotAvailableException) { return; }
+        if (el == null) return;
+        try { GuardElement(el); }
+        catch (SensitiveGuardException) { throw; }
+        catch (ElementNotAvailableException) {}
+        catch (COMException) {}
+    }
+    /// <summary>检查当前焦点控件是否敏感；仅忽略无障碍 COM 瞬态异常，绝不吞掉 SensitiveGuardException。</summary>
+    static void GuardFocusedElementSafe() {
+        AutomationElement el = null;
+        try { el = AutomationElement.FocusedElement; }
+        catch (COMException) { return; }
+        catch (ElementNotAvailableException) { return; }
+        if (el == null) return;
+        try { GuardElement(el); }
+        catch (SensitiveGuardException) { throw; }
+        catch (ElementNotAvailableException) {}
+        catch (COMException) {}
+    }
+    static Rectangle LiveTargetSurfaceBounds(WindowChoice target) {
+        IntPtr surface = IsDesktopWindow(target) && IsDesktopHostWindow(target.Handle) ? DesktopListHost(target.Handle, target.Pid) : target.Handle;
+        RECT r;
+        if (!GetWindowRect(surface, out r) || r.Right - r.Left < 100 || r.Bottom - r.Top < 100)
+            throw new InvalidOperationException("目标窗口尺寸过小或不可用，无法执行实况操作。");
+        return Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom);
+    }
+    static async Task EnsureLiveTargetForegroundOnceAsync(WindowChoice target, Action check) {
+        if (IsForeground(target)) return;
+        if (IsIconic(target.Handle)) ShowWindowAsync(target.Handle, 9);
+        SetForegroundWindow(target.Handle);
+        await Task.Delay(150);
+        check();
+        ValidateWindow(target, false);
+    }
+    static async Task<Point> PrepareLivePointTargetAsync(WindowChoice target, int nx, int ny, Action check) {
+        Rectangle bounds = LiveTargetSurfaceBounds(target);
+        int px = bounds.Left + (int)Math.Round(nx * Math.Max(1, bounds.Width - 1) / 1000.0);
+        int py = bounds.Top + (int)Math.Round(ny * Math.Max(1, bounds.Height - 1) / 1000.0);
+        if (!IsForeground(target) || !MatchesTargetWindow(GetAncestor(WindowFromPoint(new POINT(px, py)), 2), target)) {
+            await EnsureLiveTargetForegroundOnceAsync(target, check);
+            bounds = LiveTargetSurfaceBounds(target);
+            px = bounds.Left + (int)Math.Round(nx * Math.Max(1, bounds.Width - 1) / 1000.0);
+            py = bounds.Top + (int)Math.Round(ny * Math.Max(1, bounds.Height - 1) / 1000.0);
+            if (!MatchesTargetWindow(GetAncestor(WindowFromPoint(new POINT(px, py)), 2), target)) {
+                throw new InvalidOperationException("目标位置被其他窗口遮挡，未能完成操作，请先切到目标软件窗口。");
+            }
+        }
+        return new Point(px, py);
+    }
+    /// <summary>在严格保留安全守卫、防遮挡与聊天禁回车的前提下，直接执行实况副驾单步点击/输入/按键/滚动。</summary>
+    public static async Task<Dictionary<string, object>> ExecuteLiveDirectActionAsync(IntPtr own, Dictionary<string, object> payload, Action check) {
+        check();
+        CheckInputDesktop("实况操作");
+        WindowChoice target = LiveTargetWindow(own);
+        if (target == null) {
+            throw new InvalidOperationException("当前没有可操作的目标外部窗口，请先打开或切到需要操作的软件。");
+        }
+        ValidateWindow(target, false);
+        string kind = S(payload, "kind");
+        string description = S(payload, "description");
+        if (kind == "click" || kind == "scroll") {
+            int nx = LiveInt(payload, "x", 0, 1000);
+            int ny = LiveInt(payload, "y", 0, 1000);
+            string button = payload.ContainsKey("button") ? S(payload, "button") : "left";
+            string direction = payload.ContainsKey("direction") ? S(payload, "direction") : "down";
+            int amount = payload.ContainsKey("amount") ? LiveInt(payload, "amount", 1, 6) : 3;
+            if (kind == "click" && button != "left" && button != "right" && button != "double")
+                throw new InvalidOperationException("点击类型无效。");
+            if (kind == "scroll" && direction != "up" && direction != "down")
+                throw new InvalidOperationException("滚动方向无效。");
+            Point pt = await PrepareLivePointTargetAsync(target, nx, ny, check);
+            GuardPointElementSafe(pt.X, pt.Y);
+            check();
+            string visualEffect = kind == "scroll" ? "scroll" : button;
+            DesktopGuideOverlay.ShowCursorTarget(pt, visualEffect, description);
+            await MoveCursorSmoothlyAsync(pt.X, pt.Y, check);
+            check();
+            if (!MatchesTargetWindow(GetAncestor(WindowFromPoint(new POINT(pt.X, pt.Y)), 2), target)) {
+                throw new InvalidOperationException("目标位置在操作前被其他窗口遮挡，已取消操作。");
+            }
+            var screen = SystemInformation.VirtualScreen;
+            var move = new INPUT { type = 0, data = new UNION { mouse = new MOUSE { dx = AbsolutePixel(pt.X, screen.Left, screen.Width), dy = AbsolutePixel(pt.Y, screen.Top, screen.Height), flags = 0xC001 } } };
+            DesktopGuideOverlay.ShowClickRipple(pt, visualEffect, description);
+            if (kind == "scroll") {
+                Send(move, Mouse(0x0800, unchecked((uint)((direction == "up" ? 120 : -120) * amount))));
+            } else {
+                bool right = button == "right";
+                Send(move, Mouse(right ? 0x0008u : 0x0002u), Mouse(right ? 0x0010u : 0x0004u));
+                if (button == "double") {
+                    await Task.Delay(80);
+                    check();
+                    if (!MatchesTargetWindow(GetAncestor(WindowFromPoint(new POINT(pt.X, pt.Y)), 2), target)) {
+                        throw new InvalidOperationException("已发送第一次单击，但窗口随后被遮挡，请核对结果。");
+                    }
+                    Send(move, Mouse(0x0002u), Mouse(0x0004u));
+                }
+            }
+            RefreshTitle(target);
+            return new Dictionary<string, object> {
+                { "executed", true },
+                { "kind", kind },
+                { "app", target.App ?? "" },
+                { "windowTitle", target.Title ?? "" },
+                { "verifiedForeground", IsForeground(target) },
+                { "x", nx },
+                { "y", ny }
+            };
+        }
+        if (kind == "type") {
+            string text = S(payload, "text");
+            if (!IsSafeLiveText(text)) {
+                throw new InvalidOperationException("此输入内容包含风险命令或不支持的字符，需要你亲自操作。");
+            }
+            bool hasX = payload.ContainsKey("x");
+            bool hasY = payload.ContainsKey("y");
+            if (hasX != hasY) {
+                throw new InvalidOperationException("输入坐标 x 和 y 必须同时提供。");
+            }
+            if (hasX && hasY) {
+                int nx = LiveInt(payload, "x", 0, 1000);
+                int ny = LiveInt(payload, "y", 0, 1000);
+                Point pt = await PrepareLivePointTargetAsync(target, nx, ny, check);
+                GuardPointElementSafe(pt.X, pt.Y);
+                check();
+                DesktopGuideOverlay.ShowCursorTarget(pt, "left", description);
+                await MoveCursorSmoothlyAsync(pt.X, pt.Y, check);
+                check();
+                if (!MatchesTargetWindow(GetAncestor(WindowFromPoint(new POINT(pt.X, pt.Y)), 2), target)) {
+                    throw new InvalidOperationException("输入框被其他窗口遮挡，未能聚焦输入。");
+                }
+                var screen = SystemInformation.VirtualScreen;
+                var move = new INPUT { type = 0, data = new UNION { mouse = new MOUSE { dx = AbsolutePixel(pt.X, screen.Left, screen.Width), dy = AbsolutePixel(pt.Y, screen.Top, screen.Height), flags = 0xC001 } } };
+                DesktopGuideOverlay.ShowClickRipple(pt, "left", description);
+                Send(move, Mouse(0x0002u), Mouse(0x0004u));
+                await Task.Delay(100);
+                check();
+            } else {
+                await EnsureLiveTargetForegroundOnceAsync(target, check);
+                if (!IsForeground(target)) {
+                    throw new InvalidOperationException("目标窗口未能切换到前台，未发送文字，请先点击目标窗口。");
+                }
+            }
+            ValidateWindow(target, true);
+            GuardFocusedElementSafe();
+            check();
+            for (int offset = 0; offset < text.Length;) {
+                check();
+                ValidateWindow(target, true);
+                GuardFocusedElementSafe();
+                int count = UnicodeChunkLength(text, offset);
+                var inputs = new INPUT[count * 2];
+                for (int j = 0; j < count; j++) {
+                    char ch = text[offset + j];
+                    inputs[j * 2] = new INPUT { type = 1, data = new UNION { key = new KEY { scan = ch, flags = 4 } } };
+                    inputs[j * 2 + 1] = new INPUT { type = 1, data = new UNION { key = new KEY { scan = ch, flags = 6 } } };
+                }
+                check();
+                Send(inputs);
+                offset += count;
+                await Task.Delay(2);
+            }
+            bool pressEnter = payload.ContainsKey("pressEnter") && payload["pressEnter"] is bool && (bool)payload["pressEnter"];
+            bool isChat = IsChatMessagingProcess(target.App);
+            bool enterBlockedForChat = false;
+            bool enterSent = false;
+            if (pressEnter) {
+                if (isChat) {
+                    enterBlockedForChat = true;
+                } else {
+                    await Task.Delay(40);
+                    check();
+                    ValidateWindow(target, true);
+                    SendChord(Keys["ENTER"]);
+                    enterSent = true;
+                }
+            }
+            RefreshTitle(target);
+            return new Dictionary<string, object> {
+                { "executed", true },
+                { "kind", "type" },
+                { "app", target.App ?? "" },
+                { "windowTitle", target.Title ?? "" },
+                { "verifiedForeground", IsForeground(target) },
+                { "charCount", text.Length },
+                { "enterSent", enterSent },
+                { "enterBlockedForChat", enterBlockedForChat },
+                { "note", enterBlockedForChat ? "文字已输入，但聊天软件禁止自动按回车发送，请亲自确认发送。" : "" }
+            };
+        }
+        if (kind == "key") {
+            string key = S(payload, "key");
+            if (!IsLiveSafeKey(key)) {
+                throw new InvalidOperationException("此快捷键不在实况副驾安全白名单内，需要你亲自操作。");
+            }
+            if (key == "ENTER" && IsChatMessagingProcess(target.App)) {
+                throw new InvalidOperationException("聊天软件禁止自动按回车发送消息，请亲自按回车确认发送。");
+            }
+            await EnsureLiveTargetForegroundOnceAsync(target, check);
+            ValidateWindow(target, true);
+            GuardFocusedElementSafe();
+            check();
+            SendChord(Keys[key]);
+            RefreshTitle(target);
+            return new Dictionary<string, object> {
+                { "executed", true },
+                { "kind", "key" },
+                { "key", key },
+                { "app", target.App ?? "" },
+                { "windowTitle", target.Title ?? "" },
+                { "verifiedForeground", IsForeground(target) }
+            };
+        }
+        throw new InvalidOperationException("不支持的实况直接操作类型。");
     }
     static void Send(params INPUT[] input) { if(SendInput((uint)input.Length,input,Marshal.SizeOf(typeof(INPUT)))!=input.Length)throw new Exception("应用拒绝输入，请检查窗口权限并自行操作；不要提升助手权限"); }
     static INPUT K(ushort key,uint flags) { return new INPUT{type=1,data=new UNION{key=new KEY{vk=key,flags=flags}}}; }
@@ -4143,6 +4475,8 @@ static partial class Native {
             bool blocked=false;try{StopKey.SelectShortcut(m=>false);}catch{blocked=true;}if(!blocked)throw new Exception("Executor started without a stop shortcut");
             if(!IsSystemNotepad(Path.Combine(Environment.SystemDirectory,"notepad.exe"))||IsSystemNotepad(Path.Combine(Path.GetTempPath(),"notepad.exe")))throw new Exception("Notepad identity check failed");
             if(!IsMediaNativeAction("media_play_pause")||!IsMediaNativeAction("media_next")||!IsMediaNativeAction("volume_mute")||!IsMediaNativeAction("volume_up")||!IsMediaNativeAction("volume_down")||IsMediaNativeAction("powershell"))throw new Exception("Media native action whitelist check failed");
+            if(!IsLiveSafeKey("ENTER")||!IsLiveSafeKey("CTRL_A")||IsLiveSafeKey("COPY")||IsLiveSafeKey("PASTE")||IsLiveSafeKey("CTRL_SHIFT_N")||IsLiveSafeKey("WIN_R"))throw new Exception("Live safe key whitelist check failed");
+            if(!IsChatMessagingProcess("WeChat")||!IsChatMessagingProcess("Weixin.exe")||!IsChatMessagingProcess("WXWork")||IsChatMessagingProcess("notepad")||IsChatMessagingProcess("chrome"))throw new Exception("Chat messaging process classification failed");
             if(UnicodeChunkLength("1234567\U0001F6009",0)!=7 || UnicodeChunkLength("abcdefghijk",0)!=8 || UnicodeChunkLength("abcdefghijk",8)!=3)throw new Exception("Unicode input batch split a surrogate pair or exceeded its safe limit");
             foreach(int message in new[]{0x0200,0x0202,0x0205,0x0208,0x020C})if(MouseInputReason(message,0)!=null)throw new Exception("Mouse movement/release incorrectly took over");
             foreach(int message in new[]{0x0201,0x0204,0x0207,0x020B,0x020A,0x020E}) {

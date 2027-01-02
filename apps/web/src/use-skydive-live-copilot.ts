@@ -14,14 +14,18 @@ import {
 } from "../../../packages/contracts/src/assistant-desktop";
 import { api } from "./api";
 import {
+  canUseLiveDirectControl,
   canUseLiveQuickLaunch,
   canUseLiveStreamBridge,
+  executeLiveDesktopAction,
   launchDesktopAppDirect,
+  showLiveGuideHighlight,
   wakeDesktopTaskPoll,
 } from "./desktop-client";
 import { unwrapLiveStreamEnvelope } from "./desktop-live-stream-helpers";
 import {
   SkydiveLiveSession,
+  type SkydiveLiveDirectActionPayload,
   type SkydiveLiveSnapshot,
 } from "./skydive-live-session";
 
@@ -99,20 +103,35 @@ export function useSkydiveLiveCopilot(params: {
         },
         onLaunchApp: async (app: DesktopLaunchableApp) => {
           const latest = latestRef.current;
+          const label = desktopLaunchableAppLabels[app];
+          if (
+            latest.executionMode === "dry_run" ||
+            latest.executionMode === "guide"
+          ) {
+            return {
+              label,
+              executed: false,
+              guideOnly: true,
+              note: "当前为引导/预演模式，未自动打开应用，请亲自打开",
+            };
+          }
           const active = latest.activeTask;
           const hasBlockingTask = Boolean(
             active && ["WAITING", "RUNNING"].includes(active.status),
           );
-          if (
-            !hasBlockingTask &&
-            latest.executionMode !== "dry_run" &&
-            latest.executionMode !== "guide" &&
-            canUseLiveQuickLaunch()
-          ) {
+          if (!hasBlockingTask && canUseLiveQuickLaunch()) {
             const direct = await launchDesktopAppDirect(app);
-            return { label: direct.label, switched: direct.switched };
+            return {
+              label: direct.label,
+              executed: direct.launched,
+              switched: direct.switched,
+              pending: direct.pending,
+              verifiedWindow: direct.verifiedWindow,
+              verifiedForeground: direct.verifiedForeground,
+              windowTitle: direct.windowTitle,
+              note: direct.note,
+            };
           }
-          const label = desktopLaunchableAppLabels[app];
           if (hasBlockingTask && active) {
             await api(
               `/my-workspace/assistant/desktop/tasks/${active.id}/control`,
@@ -121,7 +140,12 @@ export function useSkydiveLiveCopilot(params: {
             );
             wakeDesktopTaskPoll();
             void latest.onTaskChanged().catch(() => {});
-            return { label };
+            return {
+              label,
+              executed: false,
+              queued: true,
+              note: "尚未直接打开，已提交后台任务队列等待本机执行",
+            };
           }
           if (latest.targetDeviceId) {
             await api("/my-workspace/assistant/desktop/tasks", "POST", {
@@ -132,17 +156,97 @@ export function useSkydiveLiveCopilot(params: {
             });
             wakeDesktopTaskPoll();
             void latest.onTaskChanged().catch(() => {});
-            return { label };
+            return {
+              label,
+              executed: false,
+              queued: true,
+              note: "尚未直接打开，已提交后台任务队列等待本机执行",
+            };
           }
           throw new Error("未找到已连接且已授权的电脑设备");
+        },
+        onDirectAction: async (payload: SkydiveLiveDirectActionPayload) => {
+          const latest = latestRef.current;
+          if (
+            latest.executionMode === "dry_run" ||
+            latest.executionMode === "guide"
+          ) {
+            const hasCoords =
+              (payload.kind === "click" || payload.kind === "scroll") ||
+              (payload.kind === "type" &&
+                payload.x !== undefined &&
+                payload.y !== undefined);
+            if (hasCoords && canUseLiveStreamBridge()) {
+              await showLiveGuideHighlight({
+                x: payload.x!,
+                y: payload.y!,
+                w: 120,
+                h: 52,
+                label: payload.description.slice(0, 20),
+                stepHint: "当前为引导/预演模式，请亲自在此处操作",
+              }).catch(() => {});
+            }
+            return {
+              executed: false,
+              kind: payload.kind,
+              guideOnly: true,
+              note: "当前为引导/预演模式，仅画框提示未执行真实键鼠操作",
+            };
+          }
+          const active = latest.activeTask;
+          const hasBlockingTask = Boolean(
+            active && ["WAITING", "RUNNING"].includes(active.status),
+          );
+          if (!hasBlockingTask && canUseLiveDirectControl()) {
+            const res = await executeLiveDesktopAction(payload);
+            return {
+              executed: true,
+              kind: payload.kind,
+              app: res.app,
+              windowTitle: res.windowTitle,
+              verifiedForeground: res.verifiedForeground,
+              enterSent: res.enterSent,
+              enterBlockedForChat: res.enterBlockedForChat,
+              note: res.note,
+            };
+          }
+          const fallbackInstruction =
+            payload.kind === "type"
+              ? `输入「${payload.text.slice(0, 120)}」（${payload.description}）`
+              : payload.kind === "key"
+                ? `按下快捷键 ${payload.key}（${payload.description}）`
+                : payload.kind === "scroll"
+                  ? `在画面${payload.direction === "up" ? "向上" : "向下"}滚动（${payload.description}）`
+                  : payload.description;
+          if (hasBlockingTask && active) {
+            await api(
+              `/my-workspace/assistant/desktop/tasks/${active.id}/control`,
+              "POST",
+              { action: "steer", note: fallbackInstruction, source: "voice" },
+            );
+          } else if (latest.targetDeviceId) {
+            await api("/my-workspace/assistant/desktop/tasks", "POST", {
+              deviceId: latest.targetDeviceId,
+              requestId: crypto.randomUUID(),
+              instruction: fallbackInstruction,
+              executionMode: latest.executionMode,
+            });
+          } else {
+            throw new Error("当前桌面端需更新至 v1.24.6+ 且已授权连接后再执行直接操作");
+          }
+          wakeDesktopTaskPoll();
+          void latest.onTaskChanged().catch(() => {});
+          return {
+            executed: false,
+            kind: payload.kind,
+            queued: true,
+            note: "当前桌面端暂未开启直控或已有任务运行，已转交后台队列等待执行，尚未完成实际操作",
+          };
         },
         onProposeAction: async (instruction) => {
           const latest = latestRef.current;
           const active = latest.activeTask;
-          if (
-            active &&
-            ["WAITING", "RUNNING", "PAUSED", "NEEDS_USER"].includes(active.status)
-          ) {
+          if (active && ["WAITING", "RUNNING"].includes(active.status)) {
             await api(
               `/my-workspace/assistant/desktop/tasks/${active.id}/control`,
               "POST",
