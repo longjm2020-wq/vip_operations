@@ -536,11 +536,10 @@ export function AssistantDesktopPanel({
             padding: "12px 14px",
             borderRadius: 12,
             border: skydiveLive.active
-              ? "1px solid rgba(16, 185, 129, 0.48)"
-              : "1px solid rgba(56, 189, 248, 0.28)",
-            background: skydiveLive.active
-              ? "rgba(6, 44, 38, 0.42)"
-              : "rgba(12, 24, 48, 0.52)",
+              ? "1px solid color-mix(in srgb, var(--app-accent-border) 56%, var(--app-glass-border-strong))"
+              : "1px solid var(--app-glass-border)",
+            background: "var(--app-glass-surface)",
+            boxShadow: "inset 0 1px 0 var(--app-glass-highlight)",
             display: "flex",
             flexDirection: "column",
             gap: 8,
@@ -727,13 +726,13 @@ export function AssistantDesktopPanel({
                   style={{
                     padding: "8px 10px",
                     borderRadius: 8,
-                    background: "rgba(2, 6, 23, 0.55)",
-                    border: "1px solid rgba(56, 189, 248, 0.18)",
+                    background: "var(--app-glass-muted)",
+                    border: "1px solid var(--app-glass-border)",
                     fontSize: 12,
-                    lineHeight: 1.55,
+                    lineHeight: 1.6,
                     display: "flex",
                     flexDirection: "column",
-                    gap: 2,
+                    gap: 3,
                   }}
                 >
                   {skydiveLive.captions.map((cap) => (
@@ -741,7 +740,9 @@ export function AssistantDesktopPanel({
                       <span
                         style={{
                           color:
-                            cap.source === "user" ? "#93c5fd" : "#6ee7b7",
+                            cap.source === "user"
+                              ? "var(--app-secondary)"
+                              : "var(--app-accent)",
                           marginRight: 6,
                           fontWeight: 500,
                         }}

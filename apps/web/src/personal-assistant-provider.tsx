@@ -1812,6 +1812,13 @@ export function PersonalAssistantProvider({
     executionMode: desktopExecutionMode,
     onTaskChanged: () => desktop.refetch(),
   });
+  const [skydiveHudAnswer, setSkydiveHudAnswer] = useState<{
+    key: string;
+    text: string;
+  } | null>(null);
+  const clearSkydiveHudAnswer = useCallback(() => {
+    setSkydiveHudAnswer(null);
+  }, []);
   const voiceCopilotRef = useRef({
     text,
     voice,
@@ -1843,6 +1850,18 @@ export function PersonalAssistantProvider({
     if (!allowed || !nativeDesktop) return;
     return subscribeSkydiveHudEvent((ev) => {
       const latest = voiceCopilotRef.current;
+      if (ev.kind === "answer") {
+        const ansText = (ev.text || "").trim();
+        if (!ansText) {
+          setSkydiveHudAnswer(null);
+        } else {
+          setSkydiveHudAnswer({
+            key: `hud-answer-${Date.now()}`,
+            text: ansText,
+          });
+        }
+        return;
+      }
       if (ev.kind === "speak") {
         const speakText = (ev.text || "").trim();
         if (
@@ -6628,6 +6647,9 @@ export function PersonalAssistantProvider({
             previous.filter((event) => event.id !== id),
           ),
         setDraftSchedule,
+        skydiveLive,
+        skydiveHudAnswer,
+        clearSkydiveHudAnswer,
         workbench: allowed
           ? {
               toolsOpen: workspaceToolsOpen,

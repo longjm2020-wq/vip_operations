@@ -146,7 +146,7 @@ export interface SkydiveLiveStartOptions {
   minimizeHost?: boolean;
 }
 
-const MAX_CAPTIONS = 3;
+const MAX_CAPTIONS = 8;
 const PCM_MERGE_FRAMES = 3; // 3 * 20ms = 60ms，降低语音上行分包延迟
 const HUD_SYNC_THROTTLE_MS = 250;
 const MIC_LEVEL_THROTTLE_MS = 120;

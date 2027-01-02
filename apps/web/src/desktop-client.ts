@@ -1362,6 +1362,7 @@ export function syncSkydiveHudLiveState(payload: {
   windowTitle?: string;
   caption?: string;
   minimizeHost?: boolean;
+  lyricsOnHome?: boolean;
 }) {
   const bridge = window.chrome?.webview;
   if (!canUseSkydiveLiveHud() || !bridge) {
@@ -1370,6 +1371,10 @@ export function syncSkydiveHudLiveState(payload: {
     }
     return Promise.resolve({ shown: false });
   }
+  const lyricsOnHome =
+    payload.lyricsOnHome ??
+    (typeof document !== "undefined" &&
+      document.querySelector('[data-home-live-lyrics="active"]') !== null);
   return requestDesktopBridge<{ shown?: boolean; liveActive?: boolean }>(
     bridge,
     {
@@ -1385,6 +1390,7 @@ export function syncSkydiveHudLiveState(payload: {
       ...(payload.minimizeHost !== undefined
         ? { minimizeHost: payload.minimizeHost }
         : {}),
+      ...(lyricsOnHome ? { lyricsOnHome: true } : {}),
     },
     {
       timeout: 5000,
@@ -1431,11 +1437,11 @@ export function hideSkydiveHud() {
 }
 
 export type SkydiveHudEvent = {
-  kind: "voice" | "speak" | "new-task";
+  kind: "voice" | "speak" | "new-task" | "answer";
   text?: string;
 };
 
-/** 监听来自桌面端实况悬浮胶囊的语音唤醒、播报与派单事件。 */
+/** 监听来自桌面端实况悬浮胶囊的语音唤醒、播报、看屏答复同步与派单事件。 */
 export function subscribeSkydiveHudEvent(handler: (ev: SkydiveHudEvent) => void) {
   const bridge =
     typeof window !== "undefined" ? window.chrome?.webview : undefined;
@@ -1452,7 +1458,10 @@ export function subscribeSkydiveHudEvent(handler: (ev: SkydiveHudEvent) => void)
     if (
       raw?.channel === "xuti-desktop" &&
       raw.eventType === "copilot-hud-event" &&
-      (raw.kind === "voice" || raw.kind === "speak" || raw.kind === "new-task")
+      (raw.kind === "voice" ||
+        raw.kind === "speak" ||
+        raw.kind === "new-task" ||
+        raw.kind === "answer")
     ) {
       handler({ kind: raw.kind, text: raw.text });
     }

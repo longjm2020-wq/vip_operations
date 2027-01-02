@@ -5,6 +5,7 @@ import type { AgentFile } from "../../../packages/contracts/src/assistant-agent"
 import type { WorkspaceSchedule } from "../../../packages/contracts/src/personal-workspace";
 import type { AssistantVoiceStatus } from "../../../packages/contracts/src/assistant-voice";
 import type { useGptVoice, VoiceState } from "./use-gpt-voice";
+import type { SkydiveLiveCopilotController } from "./use-skydive-live-copilot";
 
 export type AssistantSection =
   | "chat"
@@ -75,6 +76,10 @@ export type AssistantHubState = {
   pendingSchedules: WorkspaceSchedule[];
   consumeSchedule: (id: string) => void;
   setDraftSchedule: (value: WorkspaceSchedule[] | null) => void;
+  /** 实况副驾全局控制器与看屏问答回执（供工作台首页滚动歌词舞台与设备面板共享）。 */
+  skydiveLive?: SkydiveLiveCopilotController;
+  skydiveHudAnswer?: { key: string; text: string } | null;
+  clearSkydiveHudAnswer?: () => void;
   workbench?: {
     toolsOpen: boolean;
     chatOpen: boolean;

@@ -1,0 +1,273 @@
+/* 工作台首页实况副驾：逐句上浮渐显、向上渐隐退出的沉浸滚动歌词舞台 */
+.workspace-live-lyrics {
+  position: absolute;
+  left: 50%;
+  bottom: 86px;
+  transform: translateX(-50%);
+  z-index: 16;
+  width: min(720px, calc(100% - 48px));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+  user-select: none;
+  animation: wll-stage-enter 360ms var(--app-ease, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+
+@keyframes wll-stage-enter {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+}
+
+/* 离开待命欢迎页或展开详情弹窗时柔和退让，不与其他视图冲突 */
+.workspace-stage-backdrop-layer[data-hide-voice="true"] .workspace-live-lyrics,
+.personal-workspace:has(.welcome-cards-stage.has-expanded) .workspace-live-lyrics {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    opacity 200ms ease,
+    visibility 200ms ease;
+}
+
+/* 歌词滚动激活期间，背景漂浮功能小卡轻微压暗让出中央阅读对比度 */
+.personal-workspace:has(.workspace-live-lyrics.has-lyrics)
+  .welcome-cards-stage:not(.has-expanded)
+  .welcome-card-anchor {
+  opacity: 0.42;
+}
+
+.wll-header {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px 4px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--app-glass-border, rgba(255, 255, 255, 0.07));
+  background: rgba(14, 18, 27, 0.58);
+  backdrop-filter: blur(14px) saturate(135%);
+  -webkit-backdrop-filter: blur(14px) saturate(135%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  pointer-events: auto;
+}
+
+.wll-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--app-secondary, #98a4b8);
+}
+
+.wll-phase {
+  color: var(--app-text, #f2f5fb);
+  font-weight: 500;
+}
+
+.wll-window {
+  color: var(--app-subtle, #6e7a90);
+  max-width: 210px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wll-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #4ee2a2;
+  flex-shrink: 0;
+  animation: wll-dot-breathe 2s ease-in-out infinite;
+}
+
+.workspace-live-lyrics[data-phase="speaking"] .wll-dot,
+.workspace-live-lyrics[data-phase="answer"] .wll-dot {
+  background: var(--app-accent, #4e8df5);
+}
+
+.workspace-live-lyrics[data-phase="connecting"] .wll-dot,
+.workspace-live-lyrics[data-phase="thinking"] .wll-dot {
+  background: var(--app-warning, #ffce64);
+}
+
+@keyframes wll-dot-breathe {
+  0%,
+  100% {
+    opacity: 0.55;
+    transform: scale(0.88);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.16);
+  }
+}
+
+.wll-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: 2px;
+  padding-left: 6px;
+  border-left: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.wll-icon-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--app-secondary, #98a4b8);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition:
+    color 150ms var(--app-ease, cubic-bezier(0.22, 1, 0.36, 1)),
+    background-color 150ms var(--app-ease, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+.wll-icon-btn:hover {
+  color: var(--app-text, #f2f5fb);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.wll-icon-btn.is-danger:hover {
+  color: var(--app-danger, #ff8c9c);
+  background: rgba(255, 140, 156, 0.14);
+}
+
+.wll-icon-btn:focus-visible {
+  outline: 1px solid var(--app-accent, #4e8df5);
+  outline-offset: 1px;
+}
+
+/* 歌词滚筒视窗：上下边缘羽化渐隐遮罩，纯 transform + opacity 60fps 丝滑推演 */
+.wll-viewport {
+  position: relative;
+  width: 100%;
+  height: 128px;
+  overflow: hidden;
+  pointer-events: none;
+  -webkit-mask-image: linear-gradient(
+    180deg,
+    transparent 0%,
+    rgba(0, 0, 0, 0.86) 22%,
+    #000 42%,
+    #000 72%,
+    rgba(0, 0, 0, 0.75) 86%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    180deg,
+    transparent 0%,
+    rgba(0, 0, 0, 0.86) 22%,
+    #000 42%,
+    #000 72%,
+    rgba(0, 0, 0, 0.75) 86%,
+    transparent 100%
+  );
+}
+
+.wll-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 52%;
+  margin: 0;
+  padding: 0 16px;
+  text-align: center;
+  font-size: clamp(16px, 1.45vw, 19.5px);
+  font-weight: 500;
+  line-height: 1.55;
+  letter-spacing: 0.01em;
+  line-break: strict;
+  text-wrap: balance;
+  color: var(--app-text, #f2f5fb);
+  text-shadow:
+    0 2px 18px rgba(4, 8, 18, 0.82),
+    0 1px 3px rgba(2, 5, 12, 0.9);
+  will-change: transform, opacity;
+  transition:
+    transform 520ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 520ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 420ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: wll-line-rise-in 500ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes wll-line-rise-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, calc(-50% + 28px), 0) scale(0.95);
+  }
+}
+
+/* 当前正在讲述的焦点歌词行 */
+.wll-line[data-offset="0"] {
+  opacity: 1;
+  color: var(--app-text, #f2f5fb);
+  transform: translate3d(0, -50%, 0) scale(1);
+}
+
+/* 刚讲完的上一句：柔和上移并降为次级半透明 */
+.wll-line[data-offset="-1"] {
+  opacity: 0.38;
+  color: var(--app-secondary, #98a4b8);
+  transform: translate3d(0, calc(-50% - 38px), 0) scale(0.93);
+}
+
+/* 更早的句子：继续上滚穿过顶部羽化区彻底渐隐退出 */
+.wll-line[data-offset="-2"] {
+  opacity: 0;
+  color: var(--app-subtle, #6e7a90);
+  transform: translate3d(0, calc(-50% - 72px), 0) scale(0.88);
+}
+
+/* 队列中即将升起的下一句：在底部微透预热 */
+.wll-line[data-offset="1"] {
+  opacity: 0.25;
+  color: var(--app-secondary, #98a4b8);
+  transform: translate3d(0, calc(-50% + 38px), 0) scale(0.94);
+}
+
+.wll-line[data-offset="2"] {
+  opacity: 0;
+  color: var(--app-subtle, #6e7a90);
+  transform: translate3d(0, calc(-50% + 70px), 0) scale(0.9);
+}
+
+@media (max-width: 900px) {
+  .workspace-live-lyrics {
+    bottom: 74px;
+    width: calc(100% - 24px);
+  }
+  .wll-viewport {
+    height: 112px;
+  }
+  .wll-line {
+    font-size: 15px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wll-line,
+  .workspace-live-lyrics {
+    animation: none;
+    transition-duration: 160ms;
+  }
+  .wll-dot {
+    animation: none;
+  }
+}

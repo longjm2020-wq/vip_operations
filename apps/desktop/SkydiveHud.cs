@@ -1,9 +1,10 @@
-// .NET Framework 4.8 / C# 5 — 小序自研实况副驾置顶悬浮胶囊
-// 特性：独立 STA UI 线程、无边框暗夜圆角、不抢焦点、WDA_EXCLUDEFROMCAPTURE 对截屏隐身、
-// 随时「看屏问」+ 屏幕激光指点、随时插话纠偏（steer）、模式秒切、语音播报开关、高危确认/答疑双态底栏。
+// .NET Framework 4.8 / C# 5 — 小序自研实况副驾置顶悬浮胶囊（XUTI 暗夜静谧玻璃设计规范）
+// 特性：独立 STA UI 线程、DWM 原生抗锯齿圆角（Win10 平滑回退）、不抢焦点、WDA_EXCLUDEFROMCAPTURE 对截屏隐身、
+// 随时「看屏问」+ 屏幕激光指点、随时插话纠偏（steer）、模式秒切、语音播报开关、高危确认/字幕轻槽与首页歌词主从接力。
 using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Text;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -23,14 +24,311 @@ sealed class SkydiveHudState {
     public int SteerCount = 0;
 }
 
+/// <summary>对齐 XUTI 工作台 theme.css 的暗夜墨黑中性阶梯与语义令牌。</summary>
+static class HudTheme {
+    // 表面阶梯（Graphite / Dark Ink Neutral Ramp）
+    public static readonly Color BgTop = Color.FromArgb(18, 21, 28);
+    public static readonly Color BgBottom = Color.FromArgb(12, 14, 19);
+    public static readonly Color Surface = Color.FromArgb(23, 26, 34);
+    public static readonly Color SurfaceHover = Color.FromArgb(32, 37, 48);
+    public static readonly Color SurfaceActive = Color.FromArgb(40, 46, 60);
+    public static readonly Color AlertSurface = Color.FromArgb(20, 24, 33);
+    public static readonly Color WarnSurface = Color.FromArgb(36, 27, 15);
+
+    // 静谧发丝描边
+    public static readonly Color Hairline = Color.FromArgb(24, 255, 255, 255);
+    public static readonly Color HairlineStrong = Color.FromArgb(42, 255, 255, 255);
+    public static readonly Color TopHighlight = Color.FromArgb(18, 255, 255, 255);
+
+    // 三级文字角色
+    public static readonly Color TextPrimary = Color.FromArgb(242, 245, 251);
+    public static readonly Color TextSecondary = Color.FromArgb(152, 164, 184);
+    public static readonly Color TextMuted = Color.FromArgb(110, 122, 144);
+
+    // 单一品牌强调色（#2F70E3 / #4E8DF5）
+    public static readonly Color Accent = Color.FromArgb(78, 141, 245);
+    public static readonly Color AccentFill = Color.FromArgb(47, 112, 227);
+    public static readonly Color AccentFillHover = Color.FromArgb(62, 126, 240);
+    public static readonly Color AccentFillActive = Color.FromArgb(35, 92, 198);
+    public static readonly Color AccentSoftBg = Color.FromArgb(23, 36, 62);
+    public static readonly Color AccentSoftHover = Color.FromArgb(30, 47, 80);
+    public static readonly Color AccentSoftBorder = Color.FromArgb(78, 78, 141, 245);
+    public static readonly Color AccentSoftText = Color.FromArgb(148, 190, 252);
+
+    // 克制语义色（仅用于状态光点与停止/高危确认）
+    public static readonly Color SemanticGreen = Color.FromArgb(78, 226, 162);
+    public static readonly Color SemanticAmber = Color.FromArgb(255, 206, 100);
+    public static readonly Color SemanticDanger = Color.FromArgb(255, 140, 156);
+
+    public static readonly Color DangerSoftBg = Color.FromArgb(42, 22, 30);
+    public static readonly Color DangerSoftHover = Color.FromArgb(56, 28, 39);
+    public static readonly Color DangerSoftBorder = Color.FromArgb(76, 255, 140, 156);
+
+    public static readonly Color WarnSoftBg = Color.FromArgb(54, 39, 18);
+    public static readonly Color WarnSoftHover = Color.FromArgb(68, 49, 22);
+    public static readonly Color WarnSoftBorder = Color.FromArgb(88, 255, 206, 100);
+
+    public static GraphicsPath RoundRect(RectangleF rect, float radius) {
+        var path = new GraphicsPath();
+        if (radius <= 0.5f || rect.Width <= 1f || rect.Height <= 1f) {
+            path.AddRectangle(rect);
+            return path;
+        }
+        float d = Math.Min(radius * 2f, Math.Min(rect.Width, rect.Height));
+        path.AddArc(rect.X, rect.Y, d, d, 180f, 90f);
+        path.AddArc(rect.Right - d, rect.Y, d, d, 270f, 90f);
+        path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0f, 90f);
+        path.AddArc(rect.X, rect.Bottom - d, d, d, 90f, 90f);
+        path.CloseFigure();
+        return path;
+    }
+
+    public static bool TryApplyNativeRoundCorners(IntPtr hWnd) {
+        try {
+            int pref = 2; // DWMWCP_ROUND
+            int hr = DwmSetWindowAttribute(hWnd, 33, ref pref, sizeof(int));
+            return hr == 0;
+        } catch {
+            return false;
+        }
+    }
+
+    [DllImport("dwmapi.dll")]
+    static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+}
+
+enum HudButtonVariant {
+    Ghost,
+    Subtle,
+    Tinted,
+    Primary,
+    DangerSoft,
+    WarningSoft
+}
+
+/// <summary>自绘抗锯齿圆角按钮（消除原生 WinForms 直角尖框与裁区锯齿）。</summary>
+sealed class HudPillControl : Control {
+    HudButtonVariant variant = HudButtonVariant.Ghost;
+    int cornerRadius = 8;
+    bool hovered;
+    bool pressed;
+
+    public HudButtonVariant Variant {
+        get { return variant; }
+        set {
+            if (variant != value) {
+                variant = value;
+                Invalidate();
+            }
+        }
+    }
+
+    public int CornerRadius {
+        get { return cornerRadius; }
+        set {
+            cornerRadius = Math.Max(4, value);
+            Invalidate();
+        }
+    }
+
+    public HudPillControl() {
+        SetStyle(
+            ControlStyles.AllPaintingInWmPaint |
+            ControlStyles.OptimizedDoubleBuffer |
+            ControlStyles.ResizeRedraw |
+            ControlStyles.SupportsTransparentBackColor |
+            ControlStyles.UserPaint,
+            true
+        );
+        SetStyle(ControlStyles.Selectable, false);
+        BackColor = Color.Transparent;
+        Cursor = Cursors.Hand;
+        TabStop = false;
+        Font = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Regular);
+    }
+
+    protected override void OnTextChanged(EventArgs e) {
+        base.OnTextChanged(e);
+        Invalidate();
+    }
+
+    protected override void OnEnabledChanged(EventArgs e) {
+        base.OnEnabledChanged(e);
+        Cursor = Enabled ? Cursors.Hand : Cursors.Default;
+        Invalidate();
+    }
+
+    protected override void OnMouseEnter(EventArgs e) {
+        base.OnMouseEnter(e);
+        hovered = true;
+        Invalidate();
+    }
+
+    protected override void OnMouseLeave(EventArgs e) {
+        base.OnMouseLeave(e);
+        hovered = false;
+        pressed = false;
+        Invalidate();
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e) {
+        base.OnMouseDown(e);
+        if (e.Button == MouseButtons.Left && Enabled) {
+            pressed = true;
+            Invalidate();
+        }
+    }
+
+    protected override void OnMouseUp(MouseEventArgs e) {
+        bool wasPressed = pressed;
+        pressed = false;
+        Invalidate();
+        base.OnMouseUp(e);
+        if (wasPressed && e.Button == MouseButtons.Left && Enabled && ClientRectangle.Contains(e.Location)) {
+            base.OnClick(EventArgs.Empty);
+        }
+    }
+
+    protected override void OnClick(EventArgs e) {
+        // 由 OnMouseUp 在控件边界内精确触发一次，避免双击/拖出误触
+    }
+
+    public void PerformProgrammaticClick() {
+        if (Enabled) base.OnClick(EventArgs.Empty);
+    }
+
+    protected override void OnPaint(PaintEventArgs e) {
+        Graphics g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+
+        Color fill = Color.Transparent;
+        Color border = Color.Transparent;
+        Color fg = HudTheme.TextSecondary;
+        bool topShine = false;
+
+        switch (variant) {
+            case HudButtonVariant.Ghost:
+                fill = pressed ? HudTheme.SurfaceActive : (hovered ? HudTheme.SurfaceHover : Color.Transparent);
+                border = hovered ? HudTheme.HairlineStrong : Color.Transparent;
+                fg = hovered ? HudTheme.TextPrimary : HudTheme.TextSecondary;
+                break;
+            case HudButtonVariant.Subtle:
+                fill = pressed ? HudTheme.SurfaceActive : (hovered ? HudTheme.SurfaceHover : HudTheme.Surface);
+                border = hovered ? HudTheme.HairlineStrong : HudTheme.Hairline;
+                fg = hovered ? HudTheme.TextPrimary : Color.FromArgb(208, 217, 232);
+                break;
+            case HudButtonVariant.Tinted:
+                fill = pressed ? HudTheme.AccentSoftBg : (hovered ? HudTheme.AccentSoftHover : HudTheme.AccentSoftBg);
+                border = HudTheme.AccentSoftBorder;
+                fg = HudTheme.AccentSoftText;
+                break;
+            case HudButtonVariant.Primary:
+                fill = pressed ? HudTheme.AccentFillActive : (hovered ? HudTheme.AccentFillHover : HudTheme.AccentFill);
+                border = Color.FromArgb(50, 255, 255, 255);
+                fg = Color.White;
+                topShine = true;
+                break;
+            case HudButtonVariant.DangerSoft:
+                fill = pressed ? HudTheme.DangerSoftBg : (hovered ? HudTheme.DangerSoftHover : HudTheme.DangerSoftBg);
+                border = HudTheme.DangerSoftBorder;
+                fg = HudTheme.SemanticDanger;
+                break;
+            case HudButtonVariant.WarningSoft:
+                fill = pressed ? HudTheme.WarnSoftBg : (hovered ? HudTheme.WarnSoftHover : HudTheme.WarnSoftBg);
+                border = HudTheme.WarnSoftBorder;
+                fg = HudTheme.SemanticAmber;
+                break;
+        }
+
+        if (!Enabled) {
+            fill = Color.FromArgb(16, 255, 255, 255);
+            border = Color.FromArgb(14, 255, 255, 255);
+            fg = Color.FromArgb(95, 110, 122, 144);
+            topShine = false;
+        }
+
+        RectangleF box = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+        using (GraphicsPath path = HudTheme.RoundRect(box, cornerRadius)) {
+            if (fill.A > 0) {
+                using (var br = new SolidBrush(fill)) {
+                    g.FillPath(br, path);
+                }
+            }
+            if (topShine) {
+                using (var penShine = new Pen(Color.FromArgb(38, 255, 255, 255), 1f)) {
+                    g.DrawLine(penShine, cornerRadius, 1.2f, Width - cornerRadius, 1.2f);
+                }
+            }
+            if (border.A > 0) {
+                using (var pen = new Pen(border, 1f)) {
+                    g.DrawPath(pen, path);
+                }
+            }
+        }
+
+        TextRenderer.DrawText(
+            g,
+            Text ?? "",
+            Font,
+            new Rectangle(0, 0, Width, Height),
+            fg,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding
+        );
+    }
+}
+
+/// <summary>无闪烁双缓冲圆角底栏容器。</summary>
+sealed class HudAlertStrip : Panel {
+    public Color FillColor = HudTheme.AlertSurface;
+    public Color BorderColor = HudTheme.Hairline;
+    public Color AccentBarColor = HudTheme.Accent;
+
+    public HudAlertStrip() {
+        SetStyle(
+            ControlStyles.AllPaintingInWmPaint |
+            ControlStyles.OptimizedDoubleBuffer |
+            ControlStyles.ResizeRedraw |
+            ControlStyles.SupportsTransparentBackColor |
+            ControlStyles.UserPaint,
+            true
+        );
+        BackColor = Color.Transparent;
+    }
+
+    protected override void OnPaint(PaintEventArgs e) {
+        Graphics g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        RectangleF box = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+        using (GraphicsPath path = HudTheme.RoundRect(box, 8f)) {
+            using (var br = new SolidBrush(FillColor)) {
+                g.FillPath(br, path);
+            }
+            using (var pen = new Pen(BorderColor, 1f)) {
+                g.DrawPath(pen, path);
+            }
+        }
+        if (AccentBarColor.A > 0) {
+            RectangleF bar = new RectangleF(7f, 8f, 2.6f, Math.Max(8f, Height - 16f));
+            using (GraphicsPath barPath = HudTheme.RoundRect(bar, 1.3f))
+            using (var barBrush = new SolidBrush(AccentBarColor)) {
+                g.FillPath(barBrush, barPath);
+            }
+        }
+    }
+}
+
 /// <summary>无边框置顶小序实况副驾悬浮胶囊窗体。</summary>
 sealed class SkydiveHudForm : Form {
     const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
     const int WM_NCLBUTTONDOWN = 0x00A1;
     const int HTCAPTION = 0x0002;
-    const int BaseHeight = 96;
-    const int AlertHeight = 140;
-    const int HudWidth = 584;
+    const int BaseHeight = 92;
+    const int AlertHeight = 134;
+    const int HudWidth = 560;
+    const int OuterRadius = 16;
+
+    static readonly Rectangle InputSlotRect = new Rectangle(14, 48, 324, 32);
 
     [DllImport("user32.dll")]
     static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
@@ -53,26 +351,28 @@ sealed class SkydiveHudForm : Form {
     readonly System.Windows.Forms.Timer pulseTimer;
     readonly Label stageLabel;
     readonly Label metaLabel;
-    readonly Button modeButton;
-    readonly Button speakButton;
-    readonly Button pauseButton;
-    readonly Button stopButton;
-    readonly Button closeButton;
+    readonly HudPillControl modeButton;
+    readonly HudPillControl speakButton;
+    readonly HudPillControl pauseButton;
+    readonly HudPillControl stopButton;
+    readonly HudPillControl closeButton;
     readonly TextBox steerInput;
-    readonly Button peekButton;
-    readonly Button sendButton;
-    readonly Button voiceButton;
-    readonly Panel alertBar;
+    readonly HudPillControl peekButton;
+    readonly HudPillControl sendButton;
+    readonly HudPillControl voiceButton;
+    readonly HudAlertStrip alertBar;
     readonly Label alertLabel;
-    readonly Button alertResumeBtn;
-    readonly Button alertGuideBtn;
-    readonly Button alertStopBtn;
-    readonly Button alertClearBtn;
+    readonly HudPillControl alertResumeBtn;
+    readonly HudPillControl alertGuideBtn;
+    readonly HudPillControl alertStopBtn;
+    readonly HudPillControl alertClearBtn;
 
     SkydiveHudState currentState = new SkydiveHudState();
+    bool nativeRoundCorners;
     bool pulseUp = true;
-    int pulseAlpha = 140;
+    int pulseAlpha = 150;
     bool speakEnabled = false;
+    bool inputFocused = false;
     string lastSpokenStage = "";
     string lastSpokenStatus = "";
     string answerBanner = "";
@@ -87,6 +387,7 @@ sealed class SkydiveHudForm : Form {
     Action<string> onControl;
     Action onVoice;
     Action<string> onSpeak;
+    Action<string> onAnswerChanged;
 
     protected override bool ShowWithoutActivation { get { return true; } }
 
@@ -100,13 +401,20 @@ sealed class SkydiveHudForm : Form {
     }
 
     public SkydiveHudForm() {
+        SetStyle(
+            ControlStyles.AllPaintingInWmPaint |
+            ControlStyles.OptimizedDoubleBuffer |
+            ControlStyles.ResizeRedraw |
+            ControlStyles.UserPaint,
+            true
+        );
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.Manual;
         ShowInTaskbar = false;
         TopMost = true;
         DoubleBuffered = true;
-        BackColor = Color.FromArgb(11, 18, 36);
-        ForeColor = Color.FromArgb(241, 245, 249);
+        BackColor = HudTheme.BgBottom;
+        ForeColor = HudTheme.TextPrimary;
         Width = HudWidth;
         Height = BaseHeight;
         Font = new Font("Microsoft YaHei UI", 9f, FontStyle.Regular);
@@ -117,67 +425,79 @@ sealed class SkydiveHudForm : Form {
 
         stageLabel = new Label {
             Left = 34,
-            Top = 10,
-            Width = 252,
-            Height = 20,
+            Top = 9,
+            Width = 368,
+            Height = 18,
             AutoEllipsis = true,
-            ForeColor = Color.FromArgb(248, 250, 252),
+            ForeColor = HudTheme.TextPrimary,
             BackColor = Color.Transparent,
-            Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold),
+            Font = new Font("Microsoft YaHei UI", 9.2f, FontStyle.Bold),
             Text = "小序实况副驾就绪"
         };
         metaLabel = new Label {
             Left = 34,
-            Top = 30,
-            Width = 252,
-            Height = 16,
+            Top = 27,
+            Width = 368,
+            Height = 15,
             AutoEllipsis = true,
-            ForeColor = Color.FromArgb(148, 163, 184),
+            ForeColor = HudTheme.TextMuted,
             BackColor = Color.Transparent,
-            Font = new Font("Microsoft YaHei UI", 8f, FontStyle.Regular),
-            Text = "看屏问、插话纠偏或按 Ctrl+Shift+Space 说话"
+            Font = new Font("Microsoft YaHei UI", 7.8f, FontStyle.Regular),
+            Text = "看屏提问、插话纠偏，或按 Ctrl+Shift+Space 语音沟通"
         };
 
-        modeButton = MakePillButton(294, 14, 54, 24, "驾驶", Color.FromArgb(30, 58, 138), Color.FromArgb(191, 219, 254));
+        modeButton = MakePill(410, 12, 52, 24, "驾驶", HudButtonVariant.Tinted, 6, 8f, false);
         modeButton.Click += delegate {
             string next = SkydiveHud.NextMode(currentState.ExecutionMode);
             if (onSetMode != null) onSetMode(next);
         };
 
-        speakButton = MakePillButton(354, 14, 50, 24, "静音", Color.FromArgb(30, 41, 59), Color.FromArgb(203, 213, 225));
+        speakButton = MakePill(468, 12, 48, 24, "静音", HudButtonVariant.Subtle, 6, 8f, false);
         speakButton.Click += delegate {
             speakEnabled = !speakEnabled;
             speakButton.Text = speakEnabled ? "播报" : "静音";
-            speakButton.BackColor = speakEnabled ? Color.FromArgb(14, 116, 144) : Color.FromArgb(30, 41, 59);
-            speakButton.ForeColor = speakEnabled ? Color.White : Color.FromArgb(203, 213, 225);
+            speakButton.Variant = speakEnabled ? HudButtonVariant.Tinted : HudButtonVariant.Subtle;
         };
 
-        pauseButton = MakePillButton(410, 14, 50, 24, "暂停", Color.FromArgb(30, 41, 59), Color.FromArgb(226, 232, 240));
+        pauseButton = MakePill(398, 12, 48, 24, "暂停", HudButtonVariant.Subtle, 6, 8f, false);
+        pauseButton.Visible = false;
         pauseButton.Click += delegate {
             string st = currentState.Status;
             string cmd = (st == "PAUSED" || st == "NEEDS_USER") ? "resume" : "pause";
             if (onControl != null) onControl(cmd);
         };
 
-        stopButton = MakePillButton(466, 14, 72, 24, "退出 Esc", Color.FromArgb(127, 29, 29), Color.FromArgb(254, 202, 202));
+        stopButton = MakePill(452, 12, 64, 24, "退出 Esc", HudButtonVariant.DangerSoft, 6, 8f, false);
+        stopButton.Visible = false;
         stopButton.Click += delegate {
             if (onControl != null) onControl("stop");
         };
 
-        closeButton = MakePillButton(544, 14, 26, 24, "×", Color.FromArgb(30, 41, 59), Color.FromArgb(148, 163, 184));
+        closeButton = MakePill(522, 12, 24, 24, "×", HudButtonVariant.Ghost, 6, 10f, false);
         closeButton.Click += delegate {
             Hide();
         };
 
         steerInput = new TextBox {
-            Left = 14,
-            Top = 54,
-            Width = 340,
-            Height = 28,
-            BorderStyle = BorderStyle.FixedSingle,
-            BackColor = Color.FromArgb(18, 28, 52),
-            ForeColor = Color.FromArgb(248, 250, 252),
-            Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Regular)
+            Left = InputSlotRect.Left + 10,
+            Top = InputSlotRect.Top + 7,
+            Width = InputSlotRect.Width - 20,
+            BorderStyle = BorderStyle.None,
+            BackColor = HudTheme.Surface,
+            ForeColor = HudTheme.TextPrimary,
+            Font = new Font("Microsoft YaHei UI", 9f, FontStyle.Regular)
+        };
+        steerInput.GotFocus += delegate {
+            inputFocused = true;
+            Invalidate(Rectangle.Inflate(InputSlotRect, 3, 3));
+        };
+        steerInput.LostFocus += delegate {
+            inputFocused = false;
+            Invalidate(Rectangle.Inflate(InputSlotRect, 3, 3));
+        };
+        steerInput.TextChanged += delegate {
+            bool hasText = steerInput.Text != null && steerInput.Text.Trim().Length > 0;
+            sendButton.Variant = hasText ? HudButtonVariant.Tinted : HudButtonVariant.Subtle;
         };
         steerInput.KeyDown += delegate(object sender, KeyEventArgs e) {
             if (e.KeyCode == Keys.Enter) {
@@ -190,49 +510,51 @@ sealed class SkydiveHudForm : Form {
             }
         };
 
-        peekButton = MakePillButton(362, 53, 66, 28, "看屏问", Color.FromArgb(14, 116, 144), Color.White);
+        peekButton = MakePill(346, 48, 62, 32, "看屏问", HudButtonVariant.Subtle, 8, 8.5f, false);
         peekButton.Click += delegate { SubmitPeekAsk(); };
 
-        sendButton = MakePillButton(434, 53, 64, 28, "纠偏", Color.FromArgb(37, 99, 235), Color.White);
+        sendButton = MakePill(414, 48, 54, 32, "纠偏", HudButtonVariant.Subtle, 8, 8.5f, false);
         sendButton.Click += delegate { SubmitSteer(); };
 
-        voiceButton = MakePillButton(504, 53, 66, 28, "实况语音", Color.FromArgb(15, 118, 110), Color.White);
+        voiceButton = MakePill(474, 48, 72, 32, "实况语音", HudButtonVariant.Primary, 8, 8.5f, true);
         voiceButton.Click += delegate {
             if (onVoice != null) onVoice();
         };
 
-        alertBar = new Panel {
-            Left = 12,
-            Top = 90,
-            Width = HudWidth - 24,
-            Height = 40,
-            BackColor = Color.FromArgb(69, 26, 3),
+        alertBar = new HudAlertStrip {
+            Left = 14,
+            Top = 88,
+            Width = HudWidth - 28,
+            Height = 34,
             Visible = false
         };
         alertLabel = new Label {
-            Left = 10,
-            Top = 4,
-            Width = HudWidth - 24 - 280,
-            Height = 32,
+            Left = 16,
+            Top = 5,
+            Width = HudWidth - 28 - 84,
+            Height = 24,
+            TextAlign = ContentAlignment.MiddleLeft,
             AutoEllipsis = true,
-            ForeColor = Color.FromArgb(253, 230, 138),
+            ForeColor = Color.FromArgb(216, 226, 243),
             BackColor = Color.Transparent,
-            Font = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Bold),
-            Text = "需确认或人工处理"
+            Font = new Font("Microsoft YaHei UI", 8.4f, FontStyle.Regular),
+            Text = ""
         };
-        alertResumeBtn = MakePillButton(284, 8, 100, 24, "已处理 · 继续", Color.FromArgb(180, 83, 9), Color.White);
+        alertResumeBtn = MakePill(274, 5, 96, 24, "已处理 · 继续", HudButtonVariant.WarningSoft, 6, 8f, true);
         alertResumeBtn.Click += delegate { if (onControl != null) onControl("resume"); };
-        alertGuideBtn = MakePillButton(390, 8, 96, 24, "切画圈引导", Color.FromArgb(6, 95, 70), Color.White);
+        alertGuideBtn = MakePill(376, 5, 88, 24, "切画圈引导", HudButtonVariant.Subtle, 6, 8f, false);
         alertGuideBtn.Click += delegate { if (onSetMode != null) onSetMode("guide"); };
-        alertStopBtn = MakePillButton(492, 8, 60, 24, "停止", Color.FromArgb(153, 27, 27), Color.White);
+        alertStopBtn = MakePill(470, 5, 54, 24, "停止", HudButtonVariant.DangerSoft, 6, 8f, false);
         alertStopBtn.Click += delegate { if (onControl != null) onControl("stop"); };
-        alertClearBtn = MakePillButton(470, 8, 82, 24, "清除标注", Color.FromArgb(30, 64, 175), Color.White);
+        alertClearBtn = MakePill(462, 5, 62, 24, "清除标注", HudButtonVariant.Ghost, 6, 8f, false);
         alertClearBtn.Visible = false;
         alertClearBtn.Click += delegate {
+            bool hadAnswer = answerBanner.Length > 0;
             answerBanner = "";
             liveCaption = "";
             DesktopGuideOverlay.Clear();
             RefreshAlertBar();
+            if (hadAnswer && onAnswerChanged != null) onAnswerChanged("");
         };
 
         alertBar.Controls.Add(alertLabel);
@@ -257,41 +579,81 @@ sealed class SkydiveHudForm : Form {
         MouseDown += StartDrag;
         stageLabel.MouseDown += StartDrag;
         metaLabel.MouseDown += StartDrag;
+        alertBar.MouseDown += StartDrag;
+        alertLabel.MouseDown += StartDrag;
 
-        pulseTimer = new System.Windows.Forms.Timer { Interval = 80 };
+        pulseTimer = new System.Windows.Forms.Timer { Interval = 85 };
         pulseTimer.Tick += delegate {
             if (!Visible) return;
             if (pulseUp) {
-                pulseAlpha += 12;
-                if (pulseAlpha >= 250) { pulseAlpha = 250; pulseUp = false; }
+                pulseAlpha += 10;
+                if (pulseAlpha >= 245) { pulseAlpha = 245; pulseUp = false; }
             } else {
-                pulseAlpha -= 12;
-                if (pulseAlpha <= 90) { pulseAlpha = 90; pulseUp = true; }
+                pulseAlpha -= 10;
+                if (pulseAlpha <= 105) { pulseAlpha = 105; pulseUp = true; }
             }
-            Invalidate(new Rectangle(10, 12, 24, 24));
+            Invalidate(new Rectangle(10, 10, 24, 28));
         };
     }
 
-    static Button MakePillButton(int left, int top, int width, int height, string text, Color back, Color fore) {
-        var btn = new Button {
+    static HudPillControl MakePill(
+        int left,
+        int top,
+        int width,
+        int height,
+        string text,
+        HudButtonVariant variant,
+        int radius,
+        float fontSize,
+        bool bold
+    ) {
+        return new HudPillControl {
             Left = left,
             Top = top,
             Width = width,
             Height = height,
             Text = text,
-            FlatStyle = FlatStyle.Flat,
-            BackColor = back,
-            ForeColor = fore,
-            Cursor = Cursors.Hand,
-            TabStop = false,
-            Font = new Font("Microsoft YaHei UI", 8.2f, FontStyle.Bold)
+            Variant = variant,
+            CornerRadius = radius,
+            Font = new Font("Microsoft YaHei UI", fontSize, bold ? FontStyle.Bold : FontStyle.Regular)
         };
-        btn.FlatAppearance.BorderSize = 0;
-        return btn;
+    }
+
+    void AlignInputVertically() {
+        int prefH = steerInput.PreferredHeight;
+        if (prefH > 10 && prefH < InputSlotRect.Height) {
+            steerInput.Top = InputSlotRect.Top + (InputSlotRect.Height - prefH) / 2;
+        }
+    }
+
+    void LayoutTopToolbar(bool hasActiveTask) {
+        if (hasActiveTask) {
+            pauseButton.Visible = true;
+            stopButton.Visible = true;
+            closeButton.Left = 522;
+            stopButton.Left = 452;
+            pauseButton.Left = 398;
+            speakButton.Left = 344;
+            modeButton.Left = 286;
+            stageLabel.Width = 244;
+            metaLabel.Width = 244;
+        } else {
+            pauseButton.Visible = false;
+            stopButton.Visible = false;
+            closeButton.Left = 522;
+            speakButton.Left = 468;
+            modeButton.Left = 410;
+            stageLabel.Width = 368;
+            metaLabel.Width = 368;
+        }
     }
 
     void StartDrag(object sender, MouseEventArgs e) {
         if (e.Button == MouseButtons.Left) {
+            if (InputSlotRect.Contains(e.Location) && sender == this) {
+                steerInput.Focus();
+                return;
+            }
             ReleaseCapture();
             SendMessage(Handle, WM_NCLBUTTONDOWN, HTCAPTION, 0);
         }
@@ -321,7 +683,8 @@ sealed class SkydiveHudForm : Form {
         Action<string> modeHandler,
         Action<string> controlHandler,
         Action voiceHandler,
-        Action<string> speakHandler
+        Action<string> speakHandler,
+        Action<string> answerChangedHandler
     ) {
         onSteer = steerHandler;
         onPeekAsk = peekAskHandler;
@@ -329,18 +692,22 @@ sealed class SkydiveHudForm : Form {
         onControl = controlHandler;
         onVoice = voiceHandler;
         onSpeak = speakHandler;
+        onAnswerChanged = answerChangedHandler;
     }
 
     protected override void OnHandleCreated(EventArgs e) {
         base.OnHandleCreated(e);
+        AlignInputVertically();
+        nativeRoundCorners = HudTheme.TryApplyNativeRoundCorners(Handle);
         ApplyRoundRegion();
         try { SetWindowDisplayAffinity(Handle, WDA_EXCLUDEFROMCAPTURE); } catch { }
-        try { SendMessageW(steerInput.Handle, 0x1501, new IntPtr(1), "输入问题点「看屏问」，或 Enter 实时纠偏 / 派单"); } catch { }
+        try { SendMessageW(steerInput.Handle, 0x1501, new IntPtr(1), "输入问题点「看屏问」，或按 Enter 派单 / 纠偏"); } catch { }
     }
 
     void ApplyRoundRegion() {
+        if (nativeRoundCorners) return;
         try {
-            IntPtr rgn = CreateRoundRectRgn(0, 0, Width + 1, Height + 1, 18, 18);
+            IntPtr rgn = CreateRoundRectRgn(0, 0, Width + 1, Height + 1, OuterRadius * 2, OuterRadius * 2);
             if (rgn != IntPtr.Zero) SetWindowRgn(Handle, rgn, true);
         } catch { }
     }
@@ -357,7 +724,11 @@ sealed class SkydiveHudForm : Form {
         answerBanner = SkydiveHud.NormalizeSteerText(text);
         if (!Visible) Show();
         RefreshAlertBar();
-        if (speakEnabled && onSpeak != null && answerBanner.Length > 0 && !answerBanner.StartsWith("正在看屏", StringComparison.Ordinal)) {
+        bool isPendingHint = answerBanner.StartsWith("正在看屏", StringComparison.Ordinal);
+        if (!isPendingHint && answerBanner.Length > 0 && onAnswerChanged != null) {
+            onAnswerChanged(answerBanner);
+        }
+        if (speakEnabled && onSpeak != null && answerBanner.Length > 0 && !isPendingHint) {
             string toSpeak = answerBanner.Length > 80 ? answerBanner.Substring(0, 80) : answerBanner;
             onSpeak(toSpeak);
         }
@@ -375,19 +746,17 @@ sealed class SkydiveHudForm : Form {
 
         if (liveActive) {
             bool connecting = String.Equals(livePhase, "connecting", StringComparison.OrdinalIgnoreCase);
-            voiceButton.Text = connecting ? "连接中" : "结束实况";
-            voiceButton.BackColor = connecting ? Color.FromArgb(180, 83, 9) : Color.FromArgb(185, 28, 28);
-            voiceButton.ForeColor = Color.White;
+            voiceButton.Text = connecting ? "连接中…" : "结束实况";
+            voiceButton.Variant = connecting ? HudButtonVariant.WarningSoft : HudButtonVariant.DangerSoft;
             if (!Visible) Show();
             if (!pulseTimer.Enabled) pulseTimer.Start();
         } else {
             voiceButton.Text = "实况语音";
-            voiceButton.BackColor = Color.FromArgb(15, 118, 110);
-            voiceButton.ForeColor = Color.White;
+            voiceButton.Variant = HudButtonVariant.Primary;
         }
 
         ApplyState(currentState, false);
-        Invalidate(new Rectangle(10, 12, 24, 24));
+        Invalidate(new Rectangle(10, 10, 24, 28));
     }
 
     void RefreshAlertBar() {
@@ -399,24 +768,30 @@ sealed class SkydiveHudForm : Form {
 
         if (needsAlert) {
             alertBar.Visible = true;
-            alertBar.BackColor = Color.FromArgb(69, 26, 3);
-            alertLabel.ForeColor = Color.FromArgb(253, 230, 138);
-            alertLabel.Width = HudWidth - 24 - 280;
-            alertLabel.Text = String.IsNullOrEmpty(currentState.Stage) ? "检测到需确认步骤，请处理后继续" : currentState.Stage;
+            alertBar.FillColor = HudTheme.WarnSurface;
+            alertBar.BorderColor = HudTheme.WarnSoftBorder;
+            alertBar.AccentBarColor = HudTheme.SemanticAmber;
+            alertLabel.ForeColor = HudTheme.SemanticAmber;
+            alertLabel.Width = HudWidth - 28 - 266;
+            alertLabel.Text = String.IsNullOrEmpty(currentState.Stage) ? "检测到需确认步骤，请亲自处理后继续" : currentState.Stage;
             alertResumeBtn.Visible = true;
             alertGuideBtn.Visible = true;
             alertStopBtn.Visible = true;
             alertClearBtn.Visible = false;
+            alertBar.Invalidate();
         } else if (hasAnswer) {
             alertBar.Visible = true;
-            alertBar.BackColor = Color.FromArgb(14, 34, 62);
-            alertLabel.ForeColor = Color.FromArgb(186, 230, 253);
-            alertLabel.Width = HudWidth - 24 - 102;
+            alertBar.FillColor = HudTheme.AlertSurface;
+            alertBar.BorderColor = HudTheme.Hairline;
+            alertBar.AccentBarColor = HudTheme.Accent;
+            alertLabel.ForeColor = Color.FromArgb(222, 231, 245);
+            alertLabel.Width = HudWidth - 28 - 86;
             alertLabel.Text = displayText;
             alertResumeBtn.Visible = false;
             alertGuideBtn.Visible = false;
             alertStopBtn.Visible = false;
             alertClearBtn.Visible = true;
+            alertBar.Invalidate();
         } else {
             alertBar.Visible = false;
         }
@@ -425,6 +800,7 @@ sealed class SkydiveHudForm : Form {
         if (Height != targetH) {
             Height = targetH;
             ApplyRoundRegion();
+            Invalidate();
         }
     }
 
@@ -433,6 +809,8 @@ sealed class SkydiveHudForm : Form {
         string st = currentState.Status ?? "";
         bool hasTask = currentState.TaskId != null && currentState.TaskId.Length > 0;
         bool active = hasTask && (st == "WAITING" || st == "RUNNING" || st == "PAUSED" || st == "NEEDS_USER");
+
+        LayoutTopToolbar(active);
 
         string stageText = currentState.Stage ?? "";
         if (!active && liveActive) {
@@ -446,15 +824,16 @@ sealed class SkydiveHudForm : Form {
         }
         stageLabel.Text = stageText;
 
+        int maxWinChars = active ? 16 : 26;
         string winLabel = (!active && liveActive && liveWindowTitle.Length > 0) ? liveWindowTitle : (currentState.WindowTitle ?? "");
-        if (winLabel.Length > 18) winLabel = winLabel.Substring(0, 18) + "…";
+        if (winLabel.Length > maxWinChars) winLabel = winLabel.Substring(0, maxWinChars) + "…";
         string meta;
         if (!active && liveActive) {
-            meta = (winLabel.Length > 0 ? "正在看：" + winLabel : "正在监听麦克风与当前窗口") + " · 随时插话或点结束";
+            meta = (winLabel.Length > 0 ? "正在看：" + winLabel : "实时监听麦克风与当前窗口") + " · 随时开口插话";
         } else if (hasTask) {
             meta = String.Format("第 {0} 步", currentState.Step) + (winLabel.Length > 0 ? " · " + winLabel : "") + (currentState.SteerCount > 0 ? String.Format(" · 已纠偏 {0}", currentState.SteerCount) : "");
         } else {
-            meta = "看屏问、插话纠偏或按 Ctrl+Shift+Space 说话";
+            meta = "看屏提问、插话纠偏，或按 Ctrl+Shift+Space 语音沟通";
         }
         metaLabel.Text = meta;
 
@@ -463,10 +842,8 @@ sealed class SkydiveHudForm : Form {
         pauseButton.Enabled = active;
         stopButton.Enabled = active;
 
-        if (active && st == "RUNNING") {
-            // 新任务开始执行时不再遮挡高危提示
-        }
         RefreshAlertBar();
+        Invalidate();
 
         if (autoReveal && active && !Visible) {
             Show();
@@ -483,27 +860,78 @@ sealed class SkydiveHudForm : Form {
         base.OnPaint(e);
         Graphics g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        using (var borderPen = new Pen(Color.FromArgb(140, 56, 189, 248), 1.5f)) {
-            g.DrawRectangle(borderPen, 0, 0, Width - 1, Height - 1);
+
+        // 1. 深空墨黑微阶梯底色
+        using (var bg = new LinearGradientBrush(
+            new Rectangle(0, 0, Width, Math.Max(1, Height)),
+            HudTheme.BgTop,
+            HudTheme.BgBottom,
+            LinearGradientMode.Vertical
+        )) {
+            g.FillRectangle(bg, 0, 0, Width, Height);
         }
-        Color dotColor;
+
+        // 2. 圆角输入槽表面与聚焦态描边
+        RectangleF inputBox = new RectangleF(InputSlotRect.X + 0.5f, InputSlotRect.Y + 0.5f, InputSlotRect.Width - 1f, InputSlotRect.Height - 1f);
+        using (GraphicsPath inputPath = HudTheme.RoundRect(inputBox, 8f)) {
+            using (var inputFill = new SolidBrush(HudTheme.Surface)) {
+                g.FillPath(inputFill, inputPath);
+            }
+            Color slotBorder = inputFocused
+                ? Color.FromArgb(175, HudTheme.Accent)
+                : HudTheme.HairlineStrong;
+            using (var inputPen = new Pen(slotBorder, 1f)) {
+                g.DrawPath(inputPen, inputPath);
+            }
+        }
+
+        // 3. 窗体静谧 1px 发丝内描边与顶部微高光
         string st = currentState.Status ?? "";
         bool hasTask = currentState.TaskId != null && currentState.TaskId.Length > 0;
-        bool activeTask = hasTask && (st == "WAITING" || st == "RUNNING" || st == "PAUSED" || st == "NEEDS_USER");
-        if (activeTask && st == "RUNNING") dotColor = Color.FromArgb(pulseAlpha, 56, 189, 248);
-        else if (activeTask && st == "WAITING") dotColor = Color.FromArgb(pulseAlpha, 96, 165, 250);
-        else if (activeTask && (st == "NEEDS_USER" || st == "PAUSED")) dotColor = Color.FromArgb(245, 158, 11);
-        else if (liveActive) {
-            if (String.Equals(livePhase, "speaking", StringComparison.OrdinalIgnoreCase)) dotColor = Color.FromArgb(pulseAlpha, 56, 189, 248);
-            else if (String.Equals(livePhase, "connecting", StringComparison.OrdinalIgnoreCase)) dotColor = Color.FromArgb(pulseAlpha, 245, 158, 11);
-            else dotColor = Color.FromArgb(pulseAlpha, 16, 185, 129);
+        bool needsUser = hasTask && st == "NEEDS_USER";
+        Color shellBorder = needsUser
+            ? Color.FromArgb(115, HudTheme.SemanticAmber)
+            : Color.FromArgb(28, 255, 255, 255);
+        float shellRadius = nativeRoundCorners ? 8f : OuterRadius;
+        RectangleF shellBox = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+        using (GraphicsPath shellPath = HudTheme.RoundRect(shellBox, shellRadius))
+        using (var borderPen = new Pen(shellBorder, 1f)) {
+            g.DrawPath(borderPen, shellPath);
         }
-        else if (st == "DONE") dotColor = Color.FromArgb(34, 197, 94);
-        else if (st == "FAILED" || st == "CANCELED") dotColor = Color.FromArgb(239, 68, 68);
-        else dotColor = Color.FromArgb(148, 163, 184);
+        using (var topShinePen = new Pen(HudTheme.TopHighlight, 1f)) {
+            g.DrawLine(topShinePen, 16, 1, Width - 16, 1);
+        }
 
-        using (var dotBrush = new SolidBrush(dotColor)) {
-            g.FillEllipse(dotBrush, 14, 16, 12, 12);
+        // 4. 左侧语义呼吸光点（8px 核心 + 16px 柔晕）
+        Color dotBase;
+        bool pulsing = false;
+        bool activeTask = hasTask && (st == "WAITING" || st == "RUNNING" || st == "PAUSED" || st == "NEEDS_USER");
+        if (activeTask && (st == "RUNNING" || st == "WAITING")) {
+            dotBase = HudTheme.Accent;
+            pulsing = true;
+        } else if (activeTask && (st == "NEEDS_USER" || st == "PAUSED")) {
+            dotBase = HudTheme.SemanticAmber;
+        } else if (liveActive) {
+            pulsing = true;
+            if (String.Equals(livePhase, "speaking", StringComparison.OrdinalIgnoreCase)) dotBase = HudTheme.Accent;
+            else if (String.Equals(livePhase, "connecting", StringComparison.OrdinalIgnoreCase) ||
+                     String.Equals(livePhase, "thinking", StringComparison.OrdinalIgnoreCase)) dotBase = HudTheme.SemanticAmber;
+            else dotBase = HudTheme.SemanticGreen;
+        } else if (st == "DONE") {
+            dotBase = HudTheme.SemanticGreen;
+        } else if (st == "FAILED" || st == "CANCELED") {
+            dotBase = HudTheme.SemanticDanger;
+        } else {
+            dotBase = HudTheme.TextMuted;
+        }
+
+        int coreAlpha = pulsing ? pulseAlpha : 220;
+        int haloAlpha = pulsing ? Math.Max(18, pulseAlpha / 5) : 24;
+        using (var haloBrush = new SolidBrush(Color.FromArgb(haloAlpha, dotBase))) {
+            g.FillEllipse(haloBrush, 14f, 16f, 16f, 16f);
+        }
+        using (var dotBrush = new SolidBrush(Color.FromArgb(coreAlpha, dotBase))) {
+            g.FillEllipse(dotBrush, 18f, 20f, 8f, 8f);
         }
     }
 
@@ -540,6 +968,16 @@ static class SkydiveHud {
     static Action savedVoice;
     static Action<string> savedSpeak;
 
+    /// <summary>当看屏问答产生新答复或用户点击清除标注时通知宿主同步至工作台首页歌词舞台。</summary>
+    public static event Action<string> AnswerChanged;
+
+    static void NotifyAnswerChanged(string text) {
+        Action<string> handler = AnswerChanged;
+        if (handler != null) {
+            try { handler(text ?? ""); } catch { }
+        }
+    }
+
     static void RefreshBoundsCache() {
         try {
             if (hudForm != null && !hudForm.IsDisposed && hudForm.IsHandleCreated) {
@@ -561,7 +999,7 @@ static class SkydiveHud {
                 try {
                     Application.EnableVisualStyles();
                     hudForm = new SkydiveHudForm();
-                    hudForm.BindHandlers(savedSteer, savedPeekAsk, savedMode, savedControl, savedVoice, savedSpeak);
+                    hudForm.BindHandlers(savedSteer, savedPeekAsk, savedMode, savedControl, savedVoice, savedSpeak, NotifyAnswerChanged);
                     hudForm.LocationChanged += delegate { RefreshBoundsCache(); };
                     hudForm.SizeChanged += delegate { RefreshBoundsCache(); };
                     hudForm.VisibleChanged += delegate { RefreshBoundsCache(); };
@@ -597,7 +1035,7 @@ static class SkydiveHud {
         if (hudForm != null && hudForm.IsHandleCreated && !hudForm.IsDisposed) {
             try {
                 hudForm.BeginInvoke(new Action(delegate() {
-                    hudForm.BindHandlers(onSteer, onPeekAsk, onSetMode, onControl, onVoice, onSpeak);
+                    hudForm.BindHandlers(onSteer, onPeekAsk, onSetMode, onControl, onVoice, onSpeak, NotifyAnswerChanged);
                 }));
             } catch { }
         }
@@ -795,11 +1233,11 @@ static class SkydiveHud {
     }
 }
 
-/// <summary>主屏顶部正中置顶的 AI 桌面运行状态条：不抢焦点、对截屏隐身、支持显式人工接管与 Esc 退出提示。</summary>
+/// <summary>主屏顶部正中置顶的 AI 桌面运行状态条：对齐 XUTI 暗夜静谧规范，不抢焦点、对截屏隐身、支持人工接管与 Esc 退出提示。</summary>
 sealed class AiAutomationBannerForm : Form {
     const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
     const int BannerHeight = 40;
-    const int BannerWidth = 612;
+    const int BannerWidth = 604;
 
     [DllImport("user32.dll")]
     static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
@@ -812,15 +1250,16 @@ sealed class AiAutomationBannerForm : Form {
 
     readonly System.Windows.Forms.Timer pulseTimer;
     readonly Label statusLabel;
-    readonly Button takeoverButton;
-    readonly Button resumeButton;
-    readonly Button exitButton;
+    readonly HudPillControl takeoverButton;
+    readonly HudPillControl resumeButton;
+    readonly HudPillControl exitButton;
 
     Action onTakeover;
     Action onResume;
     Action onExit;
     bool takenOver;
     bool childSession;
+    bool nativeRoundCorners;
     bool pulseUp = true;
     int pulseAlpha = 180;
 
@@ -836,14 +1275,21 @@ sealed class AiAutomationBannerForm : Form {
     }
 
     public AiAutomationBannerForm() {
+        SetStyle(
+            ControlStyles.AllPaintingInWmPaint |
+            ControlStyles.OptimizedDoubleBuffer |
+            ControlStyles.ResizeRedraw |
+            ControlStyles.UserPaint,
+            true
+        );
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.Manual;
         ShowInTaskbar = false;
         TopMost = true;
         DoubleBuffered = true;
-        BackColor = Color.FromArgb(11, 18, 36);
-        ForeColor = Color.FromArgb(248, 250, 252);
-        Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold);
+        BackColor = HudTheme.BgBottom;
+        ForeColor = HudTheme.TextPrimary;
+        Font = new Font("Microsoft YaHei UI", 9.2f, FontStyle.Regular);
 
         Rectangle area = Screen.PrimaryScreen != null ? Screen.PrimaryScreen.WorkingArea : new Rectangle(0, 0, 1280, 720);
         Width = Math.Min(BannerWidth, Math.Max(360, area.Width - 24));
@@ -851,27 +1297,54 @@ sealed class AiAutomationBannerForm : Form {
         RepositionTopCenter();
 
         statusLabel = new Label {
-            Left = 32,
+            Left = 34,
             Top = 8,
             Width = Width - 140,
             Height = 24,
             TextAlign = ContentAlignment.MiddleLeft,
             AutoEllipsis = true,
-            ForeColor = Color.FromArgb(248, 250, 252),
+            ForeColor = HudTheme.TextPrimary,
             BackColor = Color.Transparent,
-            Font = new Font("Microsoft YaHei UI", 9.2f, FontStyle.Bold),
+            Font = new Font("Microsoft YaHei UI", 9f, FontStyle.Bold),
             Text = AiAutomationBanner.BuildBannerText(false, false)
         };
 
-        takeoverButton = MakePillButton(Width - 96, 7, 82, 26, "人工接管", Color.FromArgb(37, 99, 235), Color.White);
+        takeoverButton = new HudPillControl {
+            Left = Width - 94,
+            Top = 7,
+            Width = 82,
+            Height = 26,
+            Text = "人工接管",
+            Variant = HudButtonVariant.Primary,
+            CornerRadius = 7,
+            Font = new Font("Microsoft YaHei UI", 8.4f, FontStyle.Bold)
+        };
         takeoverButton.Click += delegate { if (onTakeover != null) onTakeover(); };
 
-        resumeButton = MakePillButton(Width - 154, 7, 78, 26, "交回 AI", Color.FromArgb(13, 148, 136), Color.White);
-        resumeButton.Visible = false;
+        resumeButton = new HudPillControl {
+            Left = Width - 152,
+            Top = 7,
+            Width = 78,
+            Height = 26,
+            Text = "交回 AI",
+            Variant = HudButtonVariant.Tinted,
+            CornerRadius = 7,
+            Visible = false,
+            Font = new Font("Microsoft YaHei UI", 8.4f, FontStyle.Bold)
+        };
         resumeButton.Click += delegate { if (onResume != null) onResume(); };
 
-        exitButton = MakePillButton(Width - 70, 7, 56, 26, "退出", Color.FromArgb(153, 27, 27), Color.FromArgb(254, 226, 226));
-        exitButton.Visible = false;
+        exitButton = new HudPillControl {
+            Left = Width - 68,
+            Top = 7,
+            Width = 56,
+            Height = 26,
+            Text = "退出",
+            Variant = HudButtonVariant.DangerSoft,
+            CornerRadius = 7,
+            Visible = false,
+            Font = new Font("Microsoft YaHei UI", 8.4f, FontStyle.Regular)
+        };
         exitButton.Click += delegate { if (onExit != null) onExit(); };
 
         Controls.Add(statusLabel);
@@ -883,48 +1356,29 @@ sealed class AiAutomationBannerForm : Form {
         pulseTimer.Tick += delegate {
             if (!Visible) return;
             if (pulseUp) {
-                pulseAlpha += 14;
-                if (pulseAlpha >= 255) { pulseAlpha = 255; pulseUp = false; }
+                pulseAlpha += 12;
+                if (pulseAlpha >= 250) { pulseAlpha = 250; pulseUp = false; }
             } else {
-                pulseAlpha -= 14;
+                pulseAlpha -= 12;
                 if (pulseAlpha <= 115) { pulseAlpha = 115; pulseUp = true; }
             }
             Invalidate(new Rectangle(0, 0, 32, Height));
         };
     }
 
-    static Button MakePillButton(int left, int top, int width, int height, string text, Color bg, Color fg) {
-        var btn = new Button {
-            Left = left,
-            Top = top,
-            Width = width,
-            Height = height,
-            Text = text,
-            FlatStyle = FlatStyle.Flat,
-            BackColor = bg,
-            ForeColor = fg,
-            Cursor = Cursors.Hand,
-            TabStop = false,
-            Font = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Bold)
-        };
-        btn.FlatAppearance.BorderSize = 0;
-        btn.HandleCreated += delegate {
-            try {
-                IntPtr rgn = CreateRoundRectRgn(0, 0, btn.Width, btn.Height, 12, 12);
-                SetWindowRgn(btn.Handle, rgn, true);
-            } catch { }
-        };
-        return btn;
-    }
-
     void ApplyChromeAndExcludeCapture() {
         try {
             SetWindowDisplayAffinity(Handle, WDA_EXCLUDEFROMCAPTURE);
         } catch { }
-        try {
-            IntPtr rgn = CreateRoundRectRgn(0, 0, Width, Height, 18, 18);
-            SetWindowRgn(Handle, rgn, true);
-        } catch { }
+        if (!nativeRoundCorners) {
+            nativeRoundCorners = HudTheme.TryApplyNativeRoundCorners(Handle);
+        }
+        if (!nativeRoundCorners) {
+            try {
+                IntPtr rgn = CreateRoundRectRgn(0, 0, Width + 1, Height + 1, 20, 20);
+                if (rgn != IntPtr.Zero) SetWindowRgn(Handle, rgn, true);
+            } catch { }
+        }
     }
 
     void RepositionTopCenter() {
@@ -932,10 +1386,10 @@ sealed class AiAutomationBannerForm : Form {
         int targetW = Math.Min(BannerWidth, Math.Max(360, area.Width - 24));
         if (Width != targetW) {
             Width = targetW;
-            if (takeoverButton != null) takeoverButton.Left = Width - 96;
-            if (resumeButton != null) resumeButton.Left = Width - 154;
-            if (exitButton != null) exitButton.Left = Width - 70;
-            if (statusLabel != null) statusLabel.Width = takenOver ? Math.Max(120, Width - 198) : Math.Max(120, Width - 140);
+            if (takeoverButton != null) takeoverButton.Left = Width - 94;
+            if (resumeButton != null) resumeButton.Left = Width - 152;
+            if (exitButton != null) exitButton.Left = Width - 68;
+            if (statusLabel != null) statusLabel.Width = takenOver ? Math.Max(120, Width - 196) : Math.Max(120, Width - 138);
             ApplyChromeAndExcludeCapture();
         }
         Left = area.Left + (area.Width - Width) / 2;
@@ -965,7 +1419,7 @@ sealed class AiAutomationBannerForm : Form {
         takeoverButton.Visible = !takenOver;
         resumeButton.Visible = takenOver;
         exitButton.Visible = takenOver;
-        statusLabel.Width = takenOver ? Math.Max(120, Width - 198) : Math.Max(120, Width - 140);
+        statusLabel.Width = takenOver ? Math.Max(120, Width - 196) : Math.Max(120, Width - 138);
         if (visible) {
             RepositionTopCenter();
             if (!Visible) Show();
@@ -982,26 +1436,26 @@ sealed class AiAutomationBannerForm : Form {
         base.OnPaint(e);
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        Color accent = takenOver ? Color.FromArgb(245, 158, 11) : Color.FromArgb(56, 189, 248);
-        using (var bg = new LinearGradientBrush(new Rectangle(0, 0, Width, Height),
-            Color.FromArgb(14, 24, 48), Color.FromArgb(9, 15, 32), LinearGradientMode.Horizontal)) {
+        Color accent = takenOver ? HudTheme.SemanticAmber : HudTheme.Accent;
+        using (var bg = new LinearGradientBrush(
+            new Rectangle(0, 0, Width, Math.Max(1, Height)),
+            HudTheme.BgTop,
+            HudTheme.BgBottom,
+            LinearGradientMode.Vertical
+        )) {
             g.FillRectangle(bg, 0, 0, Width, Height);
         }
-        using (var borderPen = new Pen(Color.FromArgb(takenOver ? 170 : 140, accent), 1.5f))
-        using (var path = new GraphicsPath()) {
-            int d = 18;
-            path.AddArc(1, 1, d, d, 180, 90);
-            path.AddArc(Width - d - 2, 1, d, d, 270, 90);
-            path.AddArc(Width - d - 2, Height - d - 2, d, d, 0, 90);
-            path.AddArc(1, Height - d - 2, d, d, 90, 90);
-            path.CloseFigure();
+        Color borderCol = takenOver ? Color.FromArgb(110, HudTheme.SemanticAmber) : Color.FromArgb(28, 255, 255, 255);
+        float rad = nativeRoundCorners ? 8f : 10f;
+        using (var borderPen = new Pen(borderCol, 1f))
+        using (var path = HudTheme.RoundRect(new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f), rad)) {
             g.DrawPath(borderPen, path);
         }
-        using (var haloBrush = new SolidBrush(Color.FromArgb(Math.Max(30, pulseAlpha / 3), accent))) {
-            g.FillEllipse(haloBrush, 10, 12, 16, 16);
+        using (var haloBrush = new SolidBrush(Color.FromArgb(Math.Max(22, pulseAlpha / 4), accent))) {
+            g.FillEllipse(haloBrush, 10f, 12f, 16f, 16f);
         }
         using (var dotBrush = new SolidBrush(Color.FromArgb(pulseAlpha, accent))) {
-            g.FillEllipse(dotBrush, 13, 15, 10, 10);
+            g.FillEllipse(dotBrush, 14f, 16f, 8f, 8f);
         }
     }
 

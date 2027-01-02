@@ -1400,6 +1400,7 @@ sealed class DesktopShell : Form {
         assistant.SkydiveVoiceRequested+=()=>Reply(navigation,new{channel="xuti-desktop",eventType="copilot-hud-event",kind="voice"});
         assistant.SkydiveSpeakRequested+=(speakText)=>Reply(navigation,new{channel="xuti-desktop",eventType="copilot-hud-event",kind="speak",text=speakText});
         assistant.SkydiveNewInstructionRequested+=(instr)=>Reply(navigation,new{channel="xuti-desktop",eventType="copilot-hud-event",kind="new-task",text=instr});
+        SkydiveHud.AnswerChanged+=(ans)=>Reply(navigation,new{channel="xuti-desktop",eventType="copilot-hud-event",kind="answer",text=ans??""});
         assistant.PlanSubmitted+=WakeSubscriptionBridge;
         Shown+=async(s,e)=>{assistant.Show();assistant.StartEngine();StartVoiceCopilotHotKey();await Initialize();};
         Shown+=async(s,e)=>{updateTimer.Start();localSessions.StartKeepaliveScheduler();await CheckForReleaseAsync(false);};
@@ -2244,7 +2245,9 @@ sealed class DesktopShell : Form {
                 string liveWinTitle=data.ContainsKey("windowTitle")?AssistantForm.S(data,"windowTitle"):"";
                 string liveCaption=data.ContainsKey("caption")?(string)data["caption"]:null;
                 bool minimizeHost=data.ContainsKey("minimizeHost")&&(bool)data["minimizeHost"];
-                SkydiveHud.SetLiveState(liveActive,livePhase,liveWinTitle,liveCaption);
+                bool lyricsOnHome=data.ContainsKey("lyricsOnHome")&&(bool)data["lyricsOnHome"];
+                bool hostShowingHomeLyrics=lyricsOnHome && Visible && WindowState!=FormWindowState.Minimized;
+                SkydiveHud.SetLiveState(liveActive,livePhase,liveWinTitle,hostShowingHomeLyrics?"":liveCaption);
                 if(liveActive) {
                     SkydiveHud.Show(false);
                     if(minimizeHost && !IsolatedWindows.Child && !IsolatedWindows.Guest && WindowState!=FormWindowState.Minimized) {

@@ -56,6 +56,7 @@ import { WorkspaceImageReveal } from "./workspace-image-reveal";
 import { useWorkspaceScenePresence } from "./workspace-scene-presence";
 import { WorkspacePanelLink } from "./workspace-panel-link";
 import { WorkspaceDashboard } from "./workspace-dashboard";
+import { WorkspaceLiveLyrics } from "./workspace-live-lyrics";
 import { AssistantHubContext } from "./assistant-hub-context";
 import "./workspace-world.css";
 
@@ -536,6 +537,12 @@ export function PersonalWorkspacePage() {
           hidden={
             sceneCovered ||
             panelOpen ||
+            (hub?.workbench ? hub.workbench.activeStage !== "ambient" : false)
+          }
+        />
+        <WorkspaceLiveLyrics
+          hidden={
+            sceneCovered ||
             (hub?.workbench ? hub.workbench.activeStage !== "ambient" : false)
           }
         />
