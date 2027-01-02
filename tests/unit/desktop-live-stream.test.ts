@@ -111,10 +111,7 @@ describe("Gemini Live v1beta desktop live stream", () => {
     const body = JSON.parse(String(calls[0].init?.body));
     expect(body.store).toBe(false);
     expect(body.model).toBe("gemini-live-1");
-    expect(body.audio_config).toEqual({
-      input_stream: "audio/pcm;rate=16000",
-      vad_mode: "auto",
-    });
+    expect(body).not.toHaveProperty("audio_config");
     expect(String(body.system_instruction)).toContain("propose_desktop_action");
     expect(body.generation_config.thinking_level).toBe("low");
     expect(Array.isArray(body.generation_config.speech_config)).toBe(true);
@@ -148,6 +145,7 @@ describe("Gemini Live v1beta desktop live stream", () => {
       model: "gemini-live-duplex-1",
     });
     const genCfg = capturedBody?.generation_config as { thinking_level: string };
+    expect(capturedBody).not.toHaveProperty("audio_config");
     expect(genCfg.thinking_level).toBe("medium");
     expect(genCfg.thinking_level).not.toBe("minimal");
   });
@@ -288,6 +286,44 @@ describe("Gemini Live v1beta desktop live stream", () => {
     const logLine = String(warnSpy.mock.calls[0]?.[0] ?? "");
     expect(logLine).not.toContain("AIzaSy-invalid-secret-key-999");
     expect(logLine).toContain("PERMISSION_DENIED");
+    expect(logLine).toContain("[REDACTED_KEY]");
+  });
+
+  it("上游返回 400 时提示请求参数不被接受并脱敏新版 AQ. 密钥", async () => {
+    const fakeNewKey = "AQ.Ab8RN6FakeSecretKeyForUnitTest1234567890";
+    process.env.GEMINI_API_KEY = fakeNewKey;
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    globalThis.fetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            error: {
+              status: "invalid_request",
+              message: `Unknown parameter 'audio_config' for key ${fakeNewKey}`,
+            },
+          }),
+          { status: 400, headers: { "Content-Type": "application/json" } },
+        ),
+    ) as typeof fetch;
+
+    await expect(
+      createDesktopLiveStreamSession(mockActorContext, {
+        model: "gemini-live-1",
+      }),
+    ).rejects.toSatisfy((err: unknown) => {
+      const e = err as { status?: number; response?: { error?: { message?: string } }; message?: string };
+      const msg = e.response?.error?.message || e.message || "";
+      return (
+        e.status === 502 &&
+        msg.includes("请求参数不被接受（HTTP 400）") &&
+        !JSON.stringify(e).includes(fakeNewKey)
+      );
+    });
+
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    const logLine = String(warnSpy.mock.calls[0]?.[0] ?? "");
+    expect(logLine).not.toContain(fakeNewKey);
+    expect(logLine).toContain("invalid_request");
     expect(logLine).toContain("[REDACTED_KEY]");
   });
 

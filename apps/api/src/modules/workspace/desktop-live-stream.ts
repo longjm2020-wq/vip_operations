@@ -150,6 +150,7 @@ function normalizeTokenSegment(rawToken: string): string {
 export function sanitizeUpstreamText(raw: string): string {
   return raw
     .replace(/AIza[A-Za-z0-9_-]+/g, "[REDACTED_KEY]")
+    .replace(/AQ\.[A-Za-z0-9._-]+/g, "[REDACTED_KEY]")
     .replace(/auth_tokens\/[^\s"'&]+/g, "auth_tokens/[REDACTED]")
     .replace(/Bearer\s+[^\s"']+/gi, "Bearer [REDACTED]")
     .replace(/\s+/g, " ")
@@ -187,6 +188,9 @@ async function readSafeUpstreamError(resp: Response): Promise<{
 
 /** 按 HTTP 状态码生成清晰的中文错误提示。 */
 function formatUpstreamFailureMessage(action: string, status: number): string {
+  if (status === 400) {
+    return `Gemini Live ${action}请求参数不被接受（HTTP 400），请检查实时会话配置后重试。`;
+  }
   if (status === 401 || status === 403) {
     return `Gemini Live 鉴权失败（HTTP ${status}），请检查服务端 GEMINI_API_KEY 是否有效且具备 Gemini Live API 权限。`;
   }
@@ -225,15 +229,12 @@ export async function createDesktopLiveStreamSession(
       "Content-Type": "application/json",
       "x-goog-api-key": cred.apiKey,
     },
+    // 官方 v1beta/interactions 顶层不接受 audio_config（传入会返回 HTTP 400 Unknown parameter）
     body: JSON.stringify({
       model,
       store: false,
       system_instruction: systemInstruction,
       tools: buildSafeLiveTools(),
-      audio_config: {
-        input_stream: "audio/pcm;rate=16000",
-        vad_mode: "auto",
-      },
       generation_config: {
         thinking_level: thinkingLevel,
         speech_config: [{ voice, language }],
