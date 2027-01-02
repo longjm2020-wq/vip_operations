@@ -1,15 +1,15 @@
-/* 工作台首页实况副驾：逐句上浮渐显、向上渐隐退出的沉浸滚动歌词舞台 */
+/* 工作台首页实况副驾：纯净深空舞台中央逐句上浮渐显、向上渐隐退出的沉浸滚动歌词舞台 */
 .workspace-live-lyrics {
   position: absolute;
   left: 50%;
-  bottom: 86px;
-  transform: translateX(-50%);
+  top: 47%;
+  transform: translate(-50%, -50%);
   z-index: 16;
-  width: min(720px, calc(100% - 48px));
+  width: min(780px, calc(100% - 56px));
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
+  gap: 14px;
   pointer-events: none;
   user-select: none;
   animation: wll-stage-enter 360ms var(--app-ease, cubic-bezier(0.22, 1, 0.36, 1)) both;
@@ -18,17 +18,16 @@
 @keyframes wll-stage-enter {
   from {
     opacity: 0;
-    transform: translateX(-50%) translateY(10px);
+    transform: translate(-50%, calc(-50% + 12px));
   }
   to {
     opacity: 1;
-    transform: translateX(-50%) translateY(0);
+    transform: translate(-50%, -50%);
   }
 }
 
-/* 离开待命欢迎页或展开详情弹窗时柔和退让，不与其他视图冲突 */
-.workspace-stage-backdrop-layer[data-hide-voice="true"] .workspace-live-lyrics,
-.personal-workspace:has(.welcome-cards-stage.has-expanded) .workspace-live-lyrics {
+/* 离开待命欢迎页时柔和退让 */
+.workspace-stage-backdrop-layer[data-hide-voice="true"] .workspace-live-lyrics {
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
@@ -37,21 +36,22 @@
     visibility 200ms ease;
 }
 
-/* 歌词滚动激活期间，背景漂浮功能小卡轻微压暗让出中央阅读对比度 */
-.personal-workspace:has(.workspace-live-lyrics.has-lyrics)
-  .welcome-cards-stage:not(.has-expanded)
-  .welcome-card-anchor {
-  opacity: 0.42;
+/* 实时语音/歌词余韵期间彻底隐藏背景欢迎语与漂浮功能小卡，保持深空舞台干净纯粹 */
+.personal-workspace:has(.workspace-live-lyrics) .welcome-cards-stage,
+.personal-workspace:has(.companion-voice) .welcome-cards-stage {
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
 }
 
 .wll-header {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 10px 4px 11px;
+  padding: 5px 11px 5px 12px;
   border-radius: 999px;
   border: 1px solid var(--app-glass-border, rgba(255, 255, 255, 0.07));
-  background: rgba(14, 18, 27, 0.58);
+  background: rgba(14, 18, 27, 0.56);
   backdrop-filter: blur(14px) saturate(135%);
   -webkit-backdrop-filter: blur(14px) saturate(135%);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
@@ -74,7 +74,7 @@
 
 .wll-window {
   color: var(--app-subtle, #6e7a90);
-  max-width: 210px;
+  max-width: 240px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -154,29 +154,29 @@
   outline-offset: 1px;
 }
 
-/* 歌词滚筒视窗：上下边缘羽化渐隐遮罩，纯 transform + opacity 60fps 丝滑推演 */
+/* 歌词滚筒视窗：上下边缘宽幅羽化渐隐遮罩，纯 transform + opacity 60fps 丝滑推演 */
 .wll-viewport {
   position: relative;
   width: 100%;
-  height: 128px;
+  height: 216px;
   overflow: hidden;
   pointer-events: none;
   -webkit-mask-image: linear-gradient(
     180deg,
     transparent 0%,
-    rgba(0, 0, 0, 0.86) 22%,
-    #000 42%,
-    #000 72%,
-    rgba(0, 0, 0, 0.75) 86%,
+    rgba(0, 0, 0, 0.72) 20%,
+    #000 40%,
+    #000 66%,
+    rgba(0, 0, 0, 0.68) 84%,
     transparent 100%
   );
   mask-image: linear-gradient(
     180deg,
     transparent 0%,
-    rgba(0, 0, 0, 0.86) 22%,
-    #000 42%,
-    #000 72%,
-    rgba(0, 0, 0, 0.75) 86%,
+    rgba(0, 0, 0, 0.72) 20%,
+    #000 40%,
+    #000 66%,
+    rgba(0, 0, 0, 0.68) 84%,
     transparent 100%
   );
 }
@@ -185,32 +185,32 @@
   position: absolute;
   left: 0;
   right: 0;
-  top: 52%;
+  top: 50%;
   margin: 0;
-  padding: 0 16px;
+  padding: 0 20px;
   text-align: center;
-  font-size: clamp(16px, 1.45vw, 19.5px);
+  font-size: clamp(18px, 1.7vw, 22.5px);
   font-weight: 500;
   line-height: 1.55;
-  letter-spacing: 0.01em;
+  letter-spacing: 0.015em;
   line-break: strict;
   text-wrap: balance;
   color: var(--app-text, #f2f5fb);
   text-shadow:
-    0 2px 18px rgba(4, 8, 18, 0.82),
-    0 1px 3px rgba(2, 5, 12, 0.9);
+    0 2px 22px rgba(4, 8, 18, 0.85),
+    0 1px 4px rgba(2, 5, 12, 0.92);
   will-change: transform, opacity;
   transition:
-    transform 520ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 520ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 540ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 540ms cubic-bezier(0.22, 1, 0.36, 1),
     color 420ms cubic-bezier(0.22, 1, 0.36, 1);
-  animation: wll-line-rise-in 500ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: wll-line-rise-in 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 @keyframes wll-line-rise-in {
   from {
     opacity: 0;
-    transform: translate3d(0, calc(-50% + 28px), 0) scale(0.95);
+    transform: translate3d(0, calc(-50% + 34px), 0) scale(0.95);
   }
 }
 
@@ -225,39 +225,39 @@
 .wll-line[data-offset="-1"] {
   opacity: 0.38;
   color: var(--app-secondary, #98a4b8);
-  transform: translate3d(0, calc(-50% - 38px), 0) scale(0.93);
+  transform: translate3d(0, calc(-50% - 48px), 0) scale(0.93);
 }
 
 /* 更早的句子：继续上滚穿过顶部羽化区彻底渐隐退出 */
 .wll-line[data-offset="-2"] {
   opacity: 0;
   color: var(--app-subtle, #6e7a90);
-  transform: translate3d(0, calc(-50% - 72px), 0) scale(0.88);
+  transform: translate3d(0, calc(-50% - 92px), 0) scale(0.87);
 }
 
 /* 队列中即将升起的下一句：在底部微透预热 */
 .wll-line[data-offset="1"] {
-  opacity: 0.25;
+  opacity: 0.24;
   color: var(--app-secondary, #98a4b8);
-  transform: translate3d(0, calc(-50% + 38px), 0) scale(0.94);
+  transform: translate3d(0, calc(-50% + 48px), 0) scale(0.94);
 }
 
 .wll-line[data-offset="2"] {
   opacity: 0;
   color: var(--app-subtle, #6e7a90);
-  transform: translate3d(0, calc(-50% + 70px), 0) scale(0.9);
+  transform: translate3d(0, calc(-50% + 90px), 0) scale(0.88);
 }
 
 @media (max-width: 900px) {
   .workspace-live-lyrics {
-    bottom: 74px;
-    width: calc(100% - 24px);
+    top: 46%;
+    width: calc(100% - 28px);
   }
   .wll-viewport {
-    height: 112px;
+    height: 176px;
   }
   .wll-line {
-    font-size: 15px;
+    font-size: 16px;
   }
 }
 

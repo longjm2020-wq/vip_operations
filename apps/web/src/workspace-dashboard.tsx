@@ -166,6 +166,14 @@ export function WorkspaceDashboard({ hidden = false }: { hidden?: boolean }) {
 
   const parallelSteps = data?.kpi.parallelSteps ?? 0;
   const hasTopPulse = runningTasks.length > 0 || freshPending.length > 0;
+  // 实况副驾或工作台实时语音通话期间隐藏轮播欢迎标题与漂浮功能卡片，保持舞台纯净不杂乱
+  const voiceImmersionActive = Boolean(
+    hub?.skydiveLive?.active ||
+      hub?.skydiveHudAnswer?.text ||
+      hub?.gptVoice?.active ||
+      hub?.voiceVisible ||
+      hub?.voiceState,
+  );
 
   const runningPopoverContent = (
     <div className="wd-pop-list">
@@ -278,7 +286,7 @@ export function WorkspaceDashboard({ hidden = false }: { hidden?: boolean }) {
 
   return (
     <>
-      <WorkspaceWelcomeCards hidden={hidden} />
+      <WorkspaceWelcomeCards hidden={hidden || voiceImmersionActive} />
       {hasTopPulse && (
         <div
           className="workspace-dashboard-stage"
