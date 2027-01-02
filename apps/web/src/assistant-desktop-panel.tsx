@@ -16,11 +16,8 @@ import {
 import type { SkydiveLiveCopilotController } from "./use-skydive-live-copilot";
 import { api } from "./api";
 import {
-  canUseSkydiveHud,
   desktopClientRequest,
-  hideSkydiveHud,
   isDesktopClient,
-  showSkydiveHud,
   wakeDesktopTaskPoll,
   type DesktopClientState,
 } from "./desktop-client";
@@ -157,7 +154,6 @@ export function AssistantDesktopPanel({
   const [lastSubmittedTaskId, setLastSubmittedTaskId] = useState("");
 
   const native = isDesktopClient();
-  const hudAvailable = canUseSkydiveHud();
   const installedVersion = native ? window.xutiDesktop?.version : undefined;
   const { data: latestVersion } = useQuery({
     queryKey: ["desktop-release-latest"],
@@ -528,7 +524,7 @@ export function AssistantDesktopPanel({
         />
       )}
 
-      {/* 实况副驾（Skydive）：一键开启实时语音看屏 + 屏幕透明画框指路 + 隐身悬浮胶囊 */}
+      {/* 实况副驾（Skydive）：默认走本机包月订阅号，不消耗 GEMINI_API_KEY */}
       {skydiveLive && (native || skydiveLive.configured) && (
         <section
           className="assistant-desktop-section"
@@ -561,7 +557,7 @@ export function AssistantDesktopPanel({
                 }}
               />
               <strong style={{ fontSize: 13.5 }}>
-                实况副驾 · {skydiveLive.active && skydiveLive.channel==="turn" ? "按需看屏" : "实时语音看屏"}
+                实况副驾 · {skydiveLive.active && skydiveLive.channel==="turn" ? "按需看屏" : skydiveLive.active ? "实时语音看屏" : "语音看屏"}
               </strong>
               {skydiveLive.active ? (
                 <Tag
@@ -583,11 +579,8 @@ export function AssistantDesktopPanel({
                         : skydiveLive.muted ? "已静音" : skydiveLive.micAvailable ? "正在听你说话" : "文字模式"}
                 </Tag>
               ) : (
-                <Tag
-                  color={skydiveLive.configured ? "cyan" : "default"}
-                  style={{ margin: 0 }}
-                >
-                  {skydiveLive.configured ? "Gemini Live 已配置 · 待连接" : "Gemini Live 未就绪"}
+                <Tag color="blue" style={{ margin: 0 }}>
+                  默认走包月订阅路由
                 </Tag>
               )}
             </Space>
@@ -632,7 +625,7 @@ export function AssistantDesktopPanel({
               ? skydiveLive.watchingWindow
                 ? `正在观看：${skydiveLive.watchingWindow}${skydiveLive.micAvailable ? " · 可直接说“帮我打开记事本”“点一下右上角按钮”" : "（未检测到麦克风，可用下方文字插话）"}`
                 : `已接通实时语音与画面流，可直接开口问或下指令（如“帮我打开记事本”“下一步点哪”）${skydiveLive.micAvailable ? "" : "（未检测到麦克风，可用下方文字插话）"}`
-              : "智能接续优先使用 Gemini Live 实时语音与看屏，配额受限时切换按需副驾。按需模式将每句语音交给工作台听写，必要时发送当前窗口单帧给电脑识屏模型，按实际调用计费。"}
+              : "默认使用本机包月订阅号进行看屏答疑、屏幕画框指路与联网查询（不消耗 GEMINI_API_KEY），小序回复将在工作台首页以滚动歌词实时呈现。"}
           </p>
 
           {skydiveLive.active && (
@@ -683,19 +676,15 @@ export function AssistantDesktopPanel({
 
           {!skydiveLive.active && (
             <Space size={8} wrap>
-              <Button type={skydiveLive.configured?"primary":"default"} icon={<EyeOutlined />}
-                disabled={!skydiveLive.canTurn || !skydiveLive.configured || !!busy}
-                onClick={()=>void skydiveLive.start({minimizeHost:true,route:"auto"})}>
-                开启实况副驾 · 智能接续
-              </Button>
-              <Button type={skydiveLive.configured?"default":"primary"}
+              <Button
+                type="primary"
+                icon={<EyeOutlined />}
                 disabled={!skydiveLive.canTurn || !!busy}
-                onClick={()=>void skydiveLive.start({minimizeHost:true,route:"turn"})}>
-                按需副驾
-              </Button>
-              <Button disabled={!skydiveLive.canTurn || !!busy}
-                onClick={()=>void skydiveLive.start({minimizeHost:false,route:skydiveLive.configured?"auto":"turn"})}>
-                开启并留在本页
+                onClick={() =>
+                  void skydiveLive.start({ minimizeHost: false, route: "turn" })
+                }
+              >
+                开启实况副驾
               </Button>
             </Space>
           )}
@@ -819,27 +808,6 @@ export function AssistantDesktopPanel({
               <Tag style={{ margin: 0 }}>未连接可用电脑</Tag>
             )}
           </Space>
-          {hudAvailable && (
-            <Space size={6}>
-              <Button
-                size="small"
-                onClick={() => {
-                  try {
-                    void showSkydiveHud().catch((e: Error) =>
-                      message.error(e.message),
-                    );
-                  } catch (e) {
-                    message.error((e as Error).message);
-                  }
-                }}
-              >
-                打开桌面悬浮条
-              </Button>
-              <Button size="small" type="text" onClick={() => void hideSkydiveHud()}>
-                隐藏
-              </Button>
-            </Space>
-          )}
         </div>
 
         {/* 真指令输入框：回车直达本机 C# 引擎 */}

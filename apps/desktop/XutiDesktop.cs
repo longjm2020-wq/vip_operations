@@ -427,8 +427,9 @@ sealed class AssistantForm : Form {
             WindowTitle = task != null ? S(task, "window") : "",
             SteerCount = ReadSteerCount(task)
         };
-        bool shouldReveal = autoReveal && HasActiveDesktopTask();
+        bool shouldReveal = false;
         SkydiveHud.Update(hudState, shouldReveal);
+        SkydiveHud.Hide();
     }
     async Task HandleHudSteer(string note) {
         if (String.IsNullOrEmpty(note) || closing) return;

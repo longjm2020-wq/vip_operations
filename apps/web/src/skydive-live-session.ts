@@ -22,8 +22,8 @@ import { api } from "./api.js";
 import {
   canUseLiveStreamBridge,
   captureLiveStreamFrame,
+  hideSkydiveHud,
   showLiveGuideHighlight,
-  syncSkydiveHudLiveState,
 } from "./desktop-client.js";
 import {
   livePoint,
@@ -167,7 +167,7 @@ function computePcm16Level(buffer: ArrayBuffer): number {
 }
 
 export class SkydiveLiveSession {
-  private route: CopilotRoute = "live";
+  private route: CopilotRoute = "turn";
   private deviceId?: string;
   private latestReceipt = "";
   private turns?: TurnSession;
@@ -241,23 +241,13 @@ export class SkydiveLiveSession {
     this.scheduleHudSync(snap, immediateHud);
   }
 
-  private latestCaptionText(): string {
-    const last = this.captions[this.captions.length - 1];
-    if (!last) return "";
-    const prefix = last.source === "user" ? "你：" : "小序：";
-    return (prefix + last.text).slice(0, 180);
-  }
-
   private pushHudNow(snap: SkydiveLiveSnapshot, minimizeHost = false) {
-    if (!canUseLiveStreamBridge() || (this.closed && snap.active)) return;
+    void minimizeHost;
+    if (!canUseLiveStreamBridge()) return;
     this.lastHudSyncAt = Date.now();
-    void syncSkydiveHudLiveState({
-      active: snap.active,
-      phase: snap.phase,
-      windowTitle: snap.watchingWindow,
-      caption: snap.active ? this.latestCaptionText() : "",
-      ...(minimizeHost ? { minimizeHost: true } : {}),
-    }).catch(() => {});
+    if (!snap.active) {
+      void hideSkydiveHud().catch(() => {});
+    }
   }
 
   private scheduleHudSync(snap: SkydiveLiveSnapshot, immediate: boolean) {
@@ -1337,7 +1327,7 @@ export class SkydiveLiveSession {
   }
 
   async start(options: SkydiveLiveStartOptions = {}) {
-    this.route = options.route ?? "live";
+    this.route = options.route ?? "turn";
     this.deviceId = options.deviceId;
     this.model = options.model || "gemini-live-1";
     this.minimizeOnReady = Boolean(options.minimizeHost);
@@ -1637,13 +1627,15 @@ export class SkydiveLiveSession {
     this.ready = true;
     this.phase = "listening";
     this.captureNode?.port.postMessage({ active: !this.muted });
-    this.captions = [
-      {
-        key: "turn",
-        source: "model",
-        text: notice || "按需副驾已开启。可看屏提问，或说“小序执行”再下指令。",
-      },
-    ];
+    this.captions = notice
+      ? [
+          {
+            key: "turn",
+            source: "model",
+            text: notice,
+          },
+        ]
+      : [];
     this.emit(true);
     if (this.minimizeOnReady && !this.hasMinimized && this.micAvailable) {
       this.hasMinimized = true;

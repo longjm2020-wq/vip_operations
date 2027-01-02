@@ -4,9 +4,11 @@ import type { LiveStreamFrame } from "./desktop-client.js";
 export type CopilotRoute = "auto" | "live" | "turn";
 
 export function isLiveQuota(message: string) {
+  const trimmed = message.trim();
   return (
-    message.trim() === "429" ||
-    /exceeded (?:your )?(?:current )?quota|quota (?:exceeded|exhausted)|resource_exhausted|rate.limit exceeded|HTTP 429|配额(?:已用完|不足|耗尽)/i.test(
+    trimmed === "429" ||
+    trimmed === "402" ||
+    /exceeded (?:your )?(?:current )?quota|quota (?:exceeded|exhausted)|resource_exhausted|rate.limit exceeded|payment_required|prepayment credits are depleted|HTTP 429|HTTP 402|配额(?:已用完|不足|耗尽)|余额(?:已用完|不足|耗尽)/i.test(
       message,
     )
   );

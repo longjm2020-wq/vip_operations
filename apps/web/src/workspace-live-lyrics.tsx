@@ -12,11 +12,6 @@ import {
 } from "../../../packages/contracts/src/assistant-desktop";
 import { useAssistantHub } from "./assistant-hub-context";
 import {
-  canUseSkydiveHud,
-  hideSkydiveHud,
-  showSkydiveHud,
-} from "./desktop-client";
-import {
   computeLyricStepDurationMs,
   extractModelLyricEntries,
 } from "./workspace-live-lyrics-model";
@@ -27,7 +22,7 @@ const IDLE_FADE_AFTER_STOP_MS = 7500;
 
 /**
  * 工作台首页实况副驾：
- * 1. 顶部居中吸顶极简状态胶囊（与左上角待处理胶囊平齐），右侧小齿轮点击才展开操控设置面板；
+ * 1. 顶部居中吸顶极简状态胶囊（单一胶囊，彻底告别冗余外部浮窗），点击小齿轮按需展开精简操控面板；
  * 2. 舞台正中央纯粹无遮挡的「逐句上浮渐显、向上渐隐退出」滚动歌词视窗。
  */
 export function WorkspaceLiveLyrics({ hidden = false }: { hidden?: boolean }) {
@@ -48,7 +43,6 @@ export function WorkspaceLiveLyrics({ hidden = false }: { hidden?: boolean }) {
   const [lingering, setLingering] = useState(false);
   const [gearOpen, setGearOpen] = useState(false);
   const [steerText, setSteerText] = useState("");
-  const [externalHudPinned, setExternalHudPinned] = useState(false);
 
   const capsuleWrapRef = useRef<HTMLDivElement>(null);
   const lastStepAtRef = useRef<number>(0);
@@ -85,11 +79,10 @@ export function WorkspaceLiveLyrics({ hidden = false }: { hidden?: boolean }) {
   useEffect(() => {
     if (!liveActive) {
       setGearOpen(false);
-      setExternalHudPinned(false);
     }
   }, [liveActive]);
 
-  // 管理实况结束或单次「看屏问」播完后的柔和余韵退场
+  // 管理实况结束或单次看屏解答播完后的柔和余韵退场
   useEffect(() => {
     if (lingerTimerRef.current !== null) {
       window.clearTimeout(lingerTimerRef.current);
@@ -218,7 +211,7 @@ export function WorkspaceLiveLyrics({ hidden = false }: { hidden?: boolean }) {
       data-home-live-lyrics="active"
       aria-label="小序实况副驾舞台"
     >
-      {/* 1. 顶部居中吸顶胶囊 + 小齿轮点击展开操控面板 */}
+      {/* 1. 顶部居中吸顶极简胶囊 + 小齿轮点击展开面板 */}
       <div
         ref={capsuleWrapRef}
         className={`wll-top-dock${gearOpen ? " is-open" : ""}`}
@@ -307,26 +300,6 @@ export function WorkspaceLiveLyrics({ hidden = false }: { hidden?: boolean }) {
               </div>
             </div>
 
-            <div className="wll-gear-row">
-              <span className="wll-gear-label">当前通道</span>
-              <div className="wll-channel-meta">
-                <span>
-                  {live.channel === "turn"
-                    ? "按需副驾（听写 + 按需识屏）"
-                    : "Gemini Live 实时语音看屏"}
-                </span>
-                {!live.muted && live.micAvailable && (
-                  <span className="wll-mic-meter" aria-label="收音电平">
-                    <i
-                      style={{
-                        width: `${Math.round(Math.max(6, Math.min(1, live.micLevel) * 100))}%`,
-                      }}
-                    />
-                  </span>
-                )}
-              </div>
-            </div>
-
             {canSendText && (
               <div className="wll-steer-box">
                 <input
@@ -341,7 +314,7 @@ export function WorkspaceLiveLyrics({ hidden = false }: { hidden?: boolean }) {
                   }}
                   placeholder={
                     live.channel === "turn"
-                      ? "输入看屏问题，或「执行：打开记事本」"
+                      ? "输入看屏问题、联网查询，或「执行：打开记事本」"
                       : "输入文字实时插话、纠偏或派单（回车发送）"
                   }
                   aria-label="实况文字插话或纠偏"
@@ -357,34 +330,11 @@ export function WorkspaceLiveLyrics({ hidden = false }: { hidden?: boolean }) {
                 </button>
               </div>
             )}
-
-            {canUseSkydiveHud() && (
-              <div className="wll-gear-foot">
-                <span className="wll-gear-hint">
-                  最小化工作台时桌面顶部会自动浮现迷你胶囊
-                </span>
-                <button
-                  type="button"
-                  className="wll-hud-toggle"
-                  onClick={() => {
-                    if (externalHudPinned) {
-                      setExternalHudPinned(false);
-                      void hideSkydiveHud();
-                    } else {
-                      setExternalHudPinned(true);
-                      void showSkydiveHud().catch(() => {});
-                    }
-                  }}
-                >
-                  {externalHudPinned ? "收起外部浮窗" : "唤出外部浮窗"}
-                </button>
-              </div>
-            )}
           </div>
         )}
       </div>
 
-      {/* 2. 舞台中央纯净逐句滚动歌词视窗 */}
+      {/* 2. 舞台中央纯粹无遮挡的滚动歌词视窗 */}
       {hasLyrics && (
         <div className="wll-center-stage" aria-live="polite">
           <div className="wll-viewport">

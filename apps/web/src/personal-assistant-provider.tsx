@@ -1895,7 +1895,7 @@ export function PersonalAssistantProvider({
           return;
         }
         if (latest.skydiveLive.canStart) {
-          void latest.skydiveLive.start({ minimizeHost: false });
+          void latest.skydiveLive.start({ minimizeHost: false, route: "turn" });
           return;
         }
         const activeTask = latest.activeDesktopTask;
@@ -1949,7 +1949,7 @@ export function PersonalAssistantProvider({
         return;
       }
       if (payload.inHud && latest.skydiveLive.canStart && !latest.activeDesktopTask) {
-        void latest.skydiveLive.start({ minimizeHost: false });
+        void latest.skydiveLive.start({ minimizeHost: false, route: "turn" });
         message.info("正在启动副驾（再按 Ctrl+Shift+Space 结束）");
         return;
       }

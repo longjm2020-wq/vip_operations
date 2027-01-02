@@ -74,7 +74,7 @@ export function useSkydiveLiveCopilot(params: {
     useState<SkydiveLiveSnapshot>(INITIAL_SNAPSHOT);
   const sessionRef = useRef<SkydiveLiveSession | null>(null);
   const [taskId, trackTask] = useState("");
-  const preferredRoute = useRef<CopilotRoute>("live");
+  const preferredRoute = useRef<CopilotRoute>("turn");
   const dispatching = useRef(false);
   const latestRef = useRef(params);
   latestRef.current = params;
@@ -97,7 +97,7 @@ export function useSkydiveLiveCopilot(params: {
 
   const configured = Boolean(statusQuery.data?.configured);
   const canTurn = params.enabled && hasBridge && !!params.targetDeviceId;
-  const canStart = canTurn && (configured || preferredRoute.current === "turn");
+  const canStart = canTurn;
 
   const stop = useCallback(() => {
     const current = sessionRef.current;
@@ -357,14 +357,14 @@ export function useSkydiveLiveCopilot(params: {
         model,
         route,
         deviceId,
-        minimizeHost: options?.minimizeHost ?? true,
+        minimizeHost: options?.minimizeHost ?? false,
       });
     },
     [model, hasBridge],
   );
 
   useEffect(() => {
-    preferredRoute.current = "live";
+    preferredRoute.current = "turn";
     trackTask("");
     return () => stop();
   }, [stop, params.targetDeviceId, params.userId, params.enabled]);

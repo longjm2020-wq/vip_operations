@@ -19,6 +19,7 @@ vi.mock("../../apps/web/src/api", () => ({ api: mocks.api }));
 vi.mock("../../apps/web/src/desktop-client", () => ({
   canUseLiveStreamBridge: () => true,
   captureLiveStreamFrame: mocks.capture,
+  hideSkydiveHud: mocks.hud,
   showLiveGuideHighlight: mocks.guide,
   syncSkydiveHudLiveState: mocks.hud,
 }));
@@ -96,6 +97,9 @@ it("识别配额错误，不把所有 1011 或登录异常归类为配额不足"
     ),
   ).toBe(true);
   expect(isLiveQuota("RESOURCE_EXHAUSTED")).toBe(true);
+  expect(
+    isLiveQuota("智能服务 Live 会话创建失败（HTTP 402），请检查 API Key 与模型配额。"),
+  ).toBe(true);
   expect(isLiveQuota("1011: backend unavailable")).toBe(false);
   expect(isLiveQuota("HTTP 403，请检查 API 配额或权限")).toBe(false);
 });

@@ -13,7 +13,6 @@ import {
 import { desktopExplorerIntent } from "../../../packages/contracts/src/assistant-execution";
 import { desktopEntryIntent, desktopFolderAttachmentTargetPolicy } from "../../../packages/contracts/src/desktop-folder-creation";
 import { api } from "./api";
-import { canUseSkydiveHud, showSkydiveHud } from "./desktop-client";
 import { desktopReceiverProblem } from "./desktop-setup";
 
 export const isActiveDesktopTask = (task: DesktopTask) =>
@@ -370,21 +369,6 @@ export function AssistantDesktopTaskCard({
                 {desktopExecutionModeLabels[mode]}
               </Button>
             ))}
-            {canUseSkydiveHud() && (
-              <Button
-                size="small"
-                type="link"
-                onClick={() => {
-                  try {
-                    void showSkydiveHud().catch((e: Error) => setError(e.message));
-                  } catch (e) {
-                    setError((e as Error).message);
-                  }
-                }}
-              >
-                唤出悬浮条
-              </Button>
-            )}
           </Space>
           {recentSteers.length > 0 && (
             <Space size={4} wrap>
