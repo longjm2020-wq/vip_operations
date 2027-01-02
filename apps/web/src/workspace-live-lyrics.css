@@ -1,29 +1,10 @@
-/* 工作台首页实况副驾：纯净深空舞台中央逐句上浮渐显、向上渐隐退出的沉浸滚动歌词舞台 */
+/* 工作台首页实况副驾：顶部居中吸顶胶囊（小齿轮点击展开操控面板）+ 舞台中央逐句渐显/渐隐滚动歌词 */
 .workspace-live-lyrics {
   position: absolute;
-  left: 50%;
-  top: 47%;
-  transform: translate(-50%, -50%);
+  inset: 0;
   z-index: 16;
-  width: min(780px, calc(100% - 56px));
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 14px;
   pointer-events: none;
   user-select: none;
-  animation: wll-stage-enter 360ms var(--app-ease, cubic-bezier(0.22, 1, 0.36, 1)) both;
-}
-
-@keyframes wll-stage-enter {
-  from {
-    opacity: 0;
-    transform: translate(-50%, calc(-50% + 12px));
-  }
-  to {
-    opacity: 1;
-    transform: translate(-50%, -50%);
-  }
 }
 
 /* 离开待命欢迎页时柔和退让 */
@@ -44,17 +25,47 @@
   pointer-events: none !important;
 }
 
+/* 顶部居中吸顶槽位（与左上角待处理胶囊 14px 顶距严格对齐） */
+.wll-top-dock {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 26;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 40px);
+  pointer-events: none;
+  animation: wll-top-enter 280ms var(--app-ease, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+
+@keyframes wll-top-enter {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(-8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+}
+
 .wll-header {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 5px 11px 5px 12px;
+  height: 30px;
+  padding: 0 8px 0 12px;
   border-radius: 999px;
-  border: 1px solid var(--app-glass-border, rgba(255, 255, 255, 0.07));
-  background: rgba(14, 18, 27, 0.56);
-  backdrop-filter: blur(14px) saturate(135%);
-  -webkit-backdrop-filter: blur(14px) saturate(135%);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--app-glass-border, rgba(255, 255, 255, 0.08));
+  background: rgba(14, 18, 28, 0.68);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 8px 24px rgba(2, 6, 18, 0.28);
   pointer-events: auto;
 }
 
@@ -63,8 +74,9 @@
   align-items: center;
   gap: 7px;
   font-size: 12px;
-  line-height: 1.4;
+  line-height: 1;
   color: var(--app-secondary, #98a4b8);
+  white-space: nowrap;
 }
 
 .wll-phase {
@@ -74,7 +86,7 @@
 
 .wll-window {
   color: var(--app-subtle, #6e7a90);
-  max-width: 240px;
+  max-width: 220px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -132,16 +144,22 @@
   border-radius: 6px;
   background: transparent;
   color: var(--app-secondary, #98a4b8);
-  font-size: 11.5px;
+  font-size: 12px;
   cursor: pointer;
   transition:
     color 150ms var(--app-ease, cubic-bezier(0.22, 1, 0.36, 1)),
     background-color 150ms var(--app-ease, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
-.wll-icon-btn:hover {
+.wll-icon-btn:hover,
+.wll-icon-btn.is-active {
   color: var(--app-text, #f2f5fb);
-  background: rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.wll-icon-btn.is-active {
+  color: var(--app-accent, #4e8df5);
+  background: var(--app-accent-soft, rgba(47, 112, 227, 0.22));
 }
 
 .wll-icon-btn.is-danger:hover {
@@ -154,11 +172,216 @@
   outline-offset: 1px;
 }
 
-/* 歌词滚筒视窗：上下边缘宽幅羽化渐隐遮罩，纯 transform + opacity 60fps 丝滑推演 */
+/* 点击小齿轮才展开的暗夜磨砂设置与操控面板 */
+.wll-gear-popover {
+  width: min(384px, calc(100vw - 32px));
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--app-glass-border-strong, rgba(255, 255, 255, 0.11));
+  background: linear-gradient(180deg, rgba(18, 24, 38, 0.88) 0%, rgba(12, 16, 26, 0.92) 100%);
+  backdrop-filter: blur(22px) saturate(148%);
+  -webkit-backdrop-filter: blur(22px) saturate(148%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 18px 44px rgba(2, 6, 18, 0.56);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  pointer-events: auto;
+  user-select: text;
+  animation: wll-popover-in 180ms var(--app-ease, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+
+@keyframes wll-popover-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.wll-gear-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.wll-gear-label {
+  font-size: 12px;
+  color: var(--app-secondary, #98a4b8);
+  flex-shrink: 0;
+}
+
+.wll-mode-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.wll-mode-chip {
+  appearance: none;
+  height: 24px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--app-secondary, #98a4b8);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition:
+    color 140ms ease,
+    background-color 140ms ease;
+}
+
+.wll-mode-chip:hover {
+  color: var(--app-text, #f2f5fb);
+}
+
+.wll-mode-chip.is-selected {
+  color: var(--app-text, #f2f5fb);
+  font-weight: 500;
+  background: var(--app-accent-soft, rgba(47, 112, 227, 0.24));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.wll-channel-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--app-text, #f2f5fb);
+}
+
+.wll-mic-meter {
+  width: 48px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.wll-mic-meter > i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: #4ee2a2;
+  transition: width 90ms linear;
+}
+
+.wll-steer-box {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 4px 0 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(10, 13, 20, 0.65);
+  transition: border-color 150ms ease;
+}
+
+.wll-steer-box:focus-within {
+  border-color: var(--app-accent-border, #2f70e3);
+}
+
+.wll-steer-box > input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--app-text, #f2f5fb);
+  font: inherit;
+  font-size: 12px;
+}
+
+.wll-steer-box > input::placeholder {
+  color: var(--app-subtle, #6e7a90);
+}
+
+.wll-steer-send {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: var(--app-accent-fill, #2f70e3);
+  color: #fff;
+  font-size: 11px;
+  cursor: pointer;
+  transition: opacity 140ms ease, background-color 140ms ease;
+}
+
+.wll-steer-send:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.wll-steer-send:not(:disabled):hover {
+  background: var(--app-accent-fill-hover, #2560cc);
+}
+
+.wll-gear-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.wll-gear-hint {
+  font-size: 11px;
+  color: var(--app-subtle, #6e7a90);
+}
+
+.wll-hud-toggle {
+  appearance: none;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--app-secondary, #98a4b8);
+  font: inherit;
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 140ms ease, border-color 140ms ease;
+}
+
+.wll-hud-toggle:hover {
+  color: var(--app-text, #f2f5fb);
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+/* 舞台中央纯粹无遮挡的滚动歌词视窗 */
+.wll-center-stage {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: min(780px, calc(100% - 56px));
+  pointer-events: none;
+}
+
 .wll-viewport {
   position: relative;
   width: 100%;
-  height: 216px;
+  height: 220px;
   overflow: hidden;
   pointer-events: none;
   -webkit-mask-image: linear-gradient(
@@ -189,7 +412,7 @@
   margin: 0;
   padding: 0 20px;
   text-align: center;
-  font-size: clamp(18px, 1.7vw, 22.5px);
+  font-size: clamp(18px, 1.75vw, 23px);
   font-weight: 500;
   line-height: 1.55;
   letter-spacing: 0.015em;
@@ -214,28 +437,24 @@
   }
 }
 
-/* 当前正在讲述的焦点歌词行 */
 .wll-line[data-offset="0"] {
   opacity: 1;
   color: var(--app-text, #f2f5fb);
   transform: translate3d(0, -50%, 0) scale(1);
 }
 
-/* 刚讲完的上一句：柔和上移并降为次级半透明 */
 .wll-line[data-offset="-1"] {
   opacity: 0.38;
   color: var(--app-secondary, #98a4b8);
   transform: translate3d(0, calc(-50% - 48px), 0) scale(0.93);
 }
 
-/* 更早的句子：继续上滚穿过顶部羽化区彻底渐隐退出 */
 .wll-line[data-offset="-2"] {
   opacity: 0;
   color: var(--app-subtle, #6e7a90);
   transform: translate3d(0, calc(-50% - 92px), 0) scale(0.87);
 }
 
-/* 队列中即将升起的下一句：在底部微透预热 */
 .wll-line[data-offset="1"] {
   opacity: 0.24;
   color: var(--app-secondary, #98a4b8);
@@ -249,8 +468,11 @@
 }
 
 @media (max-width: 900px) {
-  .workspace-live-lyrics {
-    top: 46%;
+  .wll-top-dock {
+    top: 10px;
+    max-width: calc(100% - 20px);
+  }
+  .wll-center-stage {
     width: calc(100% - 28px);
   }
   .wll-viewport {
@@ -263,7 +485,8 @@
 
 @media (prefers-reduced-motion: reduce) {
   .wll-line,
-  .workspace-live-lyrics {
+  .wll-top-dock,
+  .wll-gear-popover {
     animation: none;
     transition-duration: 160ms;
   }

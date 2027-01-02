@@ -323,12 +323,13 @@ sealed class SkydiveHudForm : Form {
     const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
     const int WM_NCLBUTTONDOWN = 0x00A1;
     const int HTCAPTION = 0x0002;
+    const int CollapsedHeight = 38;
     const int BaseHeight = 92;
-    const int AlertHeight = 134;
-    const int HudWidth = 560;
+    const int AlertOffset = 42;
+    const int HudWidth = 540;
     const int OuterRadius = 16;
 
-    static readonly Rectangle InputSlotRect = new Rectangle(14, 48, 324, 32);
+    static readonly Rectangle InputSlotRect = new Rectangle(14, 48, 250, 32);
 
     [DllImport("user32.dll")]
     static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
@@ -355,6 +356,8 @@ sealed class SkydiveHudForm : Form {
     readonly HudPillControl speakButton;
     readonly HudPillControl pauseButton;
     readonly HudPillControl stopButton;
+    readonly HudPillControl gearButton;
+    readonly HudPillControl topVoiceStopBtn;
     readonly HudPillControl closeButton;
     readonly TextBox steerInput;
     readonly HudPillControl peekButton;
@@ -372,6 +375,7 @@ sealed class SkydiveHudForm : Form {
     bool pulseUp = true;
     int pulseAlpha = 150;
     bool speakEnabled = false;
+    bool gearExpanded = false;
     bool inputFocused = false;
     string lastSpokenStage = "";
     string lastSpokenStatus = "";
@@ -416,50 +420,54 @@ sealed class SkydiveHudForm : Form {
         BackColor = HudTheme.BgBottom;
         ForeColor = HudTheme.TextPrimary;
         Width = HudWidth;
-        Height = BaseHeight;
+        Height = CollapsedHeight;
         Font = new Font("Microsoft YaHei UI", 9f, FontStyle.Regular);
 
         Rectangle area = Screen.PrimaryScreen != null ? Screen.PrimaryScreen.WorkingArea : new Rectangle(0, 0, 1280, 720);
         Left = area.Left + (area.Width - HudWidth) / 2;
-        Top = Math.Max(area.Top + 16, area.Bottom - BaseHeight - 28);
+        Top = area.Top + 10;
 
         stageLabel = new Label {
-            Left = 34,
-            Top = 9,
-            Width = 368,
+            Left = 32,
+            Top = 10,
+            Width = 370,
             Height = 18,
+            TextAlign = ContentAlignment.MiddleLeft,
             AutoEllipsis = true,
             ForeColor = HudTheme.TextPrimary,
             BackColor = Color.Transparent,
-            Font = new Font("Microsoft YaHei UI", 9.2f, FontStyle.Bold),
+            Font = new Font("Microsoft YaHei UI", 9f, FontStyle.Bold),
             Text = "小序实况副驾就绪"
         };
         metaLabel = new Label {
-            Left = 34,
+            Left = 32,
             Top = 27,
-            Width = 368,
+            Width = 370,
             Height = 15,
             AutoEllipsis = true,
             ForeColor = HudTheme.TextMuted,
             BackColor = Color.Transparent,
             Font = new Font("Microsoft YaHei UI", 7.8f, FontStyle.Regular),
-            Text = "看屏提问、插话纠偏，或按 Ctrl+Shift+Space 语音沟通"
+            Visible = false,
+            Text = ""
         };
 
-        modeButton = MakePill(410, 12, 52, 24, "驾驶", HudButtonVariant.Tinted, 6, 8f, false);
+        modeButton = MakePill(270, 48, 46, 32, "驾驶", HudButtonVariant.Tinted, 8, 8.2f, false);
+        modeButton.Visible = false;
         modeButton.Click += delegate {
             string next = SkydiveHud.NextMode(currentState.ExecutionMode);
             if (onSetMode != null) onSetMode(next);
         };
 
-        speakButton = MakePill(468, 12, 48, 24, "静音", HudButtonVariant.Subtle, 6, 8f, false);
+        speakButton = MakePill(320, 48, 44, 32, "静音", HudButtonVariant.Subtle, 8, 8.2f, false);
+        speakButton.Visible = false;
         speakButton.Click += delegate {
             speakEnabled = !speakEnabled;
             speakButton.Text = speakEnabled ? "播报" : "静音";
             speakButton.Variant = speakEnabled ? HudButtonVariant.Tinted : HudButtonVariant.Subtle;
         };
 
-        pauseButton = MakePill(398, 12, 48, 24, "暂停", HudButtonVariant.Subtle, 6, 8f, false);
+        pauseButton = MakePill(346, 7, 46, 24, "暂停", HudButtonVariant.Subtle, 6, 8f, false);
         pauseButton.Visible = false;
         pauseButton.Click += delegate {
             string st = currentState.Status;
@@ -467,13 +475,24 @@ sealed class SkydiveHudForm : Form {
             if (onControl != null) onControl(cmd);
         };
 
-        stopButton = MakePill(452, 12, 64, 24, "退出 Esc", HudButtonVariant.DangerSoft, 6, 8f, false);
+        stopButton = MakePill(396, 7, 56, 24, "退出 Esc", HudButtonVariant.DangerSoft, 6, 8f, false);
         stopButton.Visible = false;
         stopButton.Click += delegate {
             if (onControl != null) onControl("stop");
         };
 
-        closeButton = MakePill(522, 12, 24, 24, "×", HudButtonVariant.Ghost, 6, 10f, false);
+        topVoiceStopBtn = MakePill(412, 7, 56, 24, "结束", HudButtonVariant.DangerSoft, 6, 8f, false);
+        topVoiceStopBtn.Visible = false;
+        topVoiceStopBtn.Click += delegate {
+            if (onVoice != null) onVoice();
+        };
+
+        gearButton = MakePill(472, 7, 26, 24, "⚙", HudButtonVariant.Ghost, 6, 9.5f, false);
+        gearButton.Click += delegate {
+            SetGearExpanded(!gearExpanded);
+        };
+
+        closeButton = MakePill(502, 7, 24, 24, "×", HudButtonVariant.Ghost, 6, 10f, false);
         closeButton.Click += delegate {
             Hide();
         };
@@ -510,20 +529,25 @@ sealed class SkydiveHudForm : Form {
             }
         };
 
-        peekButton = MakePill(346, 48, 62, 32, "看屏问", HudButtonVariant.Subtle, 8, 8.5f, false);
+        peekButton = MakePill(368, 48, 54, 32, "看屏问", HudButtonVariant.Subtle, 8, 8.2f, false);
+        peekButton.Visible = false;
         peekButton.Click += delegate { SubmitPeekAsk(); };
 
-        sendButton = MakePill(414, 48, 54, 32, "纠偏", HudButtonVariant.Subtle, 8, 8.5f, false);
+        sendButton = MakePill(426, 48, 44, 32, "纠偏", HudButtonVariant.Subtle, 8, 8.2f, false);
+        sendButton.Visible = false;
         sendButton.Click += delegate { SubmitSteer(); };
 
-        voiceButton = MakePill(474, 48, 72, 32, "实况语音", HudButtonVariant.Primary, 8, 8.5f, true);
+        voiceButton = MakePill(474, 48, 52, 32, "语音", HudButtonVariant.Primary, 8, 8.2f, true);
+        voiceButton.Visible = false;
         voiceButton.Click += delegate {
             if (onVoice != null) onVoice();
         };
 
+        steerInput.Visible = false;
+
         alertBar = new HudAlertStrip {
             Left = 14,
-            Top = 88,
+            Top = 42,
             Width = HudWidth - 28,
             Height = 34,
             Visible = false
@@ -540,13 +564,13 @@ sealed class SkydiveHudForm : Form {
             Font = new Font("Microsoft YaHei UI", 8.4f, FontStyle.Regular),
             Text = ""
         };
-        alertResumeBtn = MakePill(274, 5, 96, 24, "已处理 · 继续", HudButtonVariant.WarningSoft, 6, 8f, true);
+        alertResumeBtn = MakePill(258, 5, 92, 24, "已处理 · 继续", HudButtonVariant.WarningSoft, 6, 8f, true);
         alertResumeBtn.Click += delegate { if (onControl != null) onControl("resume"); };
-        alertGuideBtn = MakePill(376, 5, 88, 24, "切画圈引导", HudButtonVariant.Subtle, 6, 8f, false);
+        alertGuideBtn = MakePill(356, 5, 86, 24, "切画圈引导", HudButtonVariant.Subtle, 6, 8f, false);
         alertGuideBtn.Click += delegate { if (onSetMode != null) onSetMode("guide"); };
-        alertStopBtn = MakePill(470, 5, 54, 24, "停止", HudButtonVariant.DangerSoft, 6, 8f, false);
+        alertStopBtn = MakePill(448, 5, 54, 24, "停止", HudButtonVariant.DangerSoft, 6, 8f, false);
         alertStopBtn.Click += delegate { if (onControl != null) onControl("stop"); };
-        alertClearBtn = MakePill(462, 5, 62, 24, "清除标注", HudButtonVariant.Ghost, 6, 8f, false);
+        alertClearBtn = MakePill(442, 5, 62, 24, "清除标注", HudButtonVariant.Ghost, 6, 8f, false);
         alertClearBtn.Visible = false;
         alertClearBtn.Click += delegate {
             bool hadAnswer = answerBanner.Length > 0;
@@ -569,6 +593,8 @@ sealed class SkydiveHudForm : Form {
         Controls.Add(speakButton);
         Controls.Add(pauseButton);
         Controls.Add(stopButton);
+        Controls.Add(topVoiceStopBtn);
+        Controls.Add(gearButton);
         Controls.Add(closeButton);
         Controls.Add(steerInput);
         Controls.Add(peekButton);
@@ -626,25 +652,47 @@ sealed class SkydiveHudForm : Form {
         }
     }
 
+    void SetGearExpanded(bool expand) {
+        if (gearExpanded == expand) return;
+        gearExpanded = expand;
+        gearButton.Variant = gearExpanded ? HudButtonVariant.Tinted : HudButtonVariant.Ghost;
+        steerInput.Visible = gearExpanded;
+        modeButton.Visible = gearExpanded;
+        speakButton.Visible = gearExpanded;
+        peekButton.Visible = gearExpanded;
+        sendButton.Visible = gearExpanded;
+        voiceButton.Visible = gearExpanded;
+        metaLabel.Visible = gearExpanded;
+        stageLabel.Top = gearExpanded ? 6 : 10;
+        if (!gearExpanded) ActiveControl = null;
+        RefreshAlertBar();
+        Invalidate();
+    }
+
     void LayoutTopToolbar(bool hasActiveTask) {
+        closeButton.Left = 502;
+        gearButton.Left = 472;
         if (hasActiveTask) {
             pauseButton.Visible = true;
             stopButton.Visible = true;
-            closeButton.Left = 522;
-            stopButton.Left = 452;
-            pauseButton.Left = 398;
-            speakButton.Left = 344;
-            modeButton.Left = 286;
-            stageLabel.Width = 244;
-            metaLabel.Width = 244;
+            topVoiceStopBtn.Visible = false;
+            stopButton.Left = 412;
+            pauseButton.Left = 362;
+            stageLabel.Width = 324;
+            metaLabel.Width = 324;
+        } else if (liveActive) {
+            pauseButton.Visible = false;
+            stopButton.Visible = false;
+            topVoiceStopBtn.Visible = true;
+            topVoiceStopBtn.Left = 412;
+            stageLabel.Width = 374;
+            metaLabel.Width = 374;
         } else {
             pauseButton.Visible = false;
             stopButton.Visible = false;
-            closeButton.Left = 522;
-            speakButton.Left = 468;
-            modeButton.Left = 410;
-            stageLabel.Width = 368;
-            metaLabel.Width = 368;
+            topVoiceStopBtn.Visible = false;
+            stageLabel.Width = 434;
+            metaLabel.Width = 434;
         }
     }
 
@@ -714,6 +762,7 @@ sealed class SkydiveHudForm : Form {
 
     public void FocusSteerInput() {
         try {
+            SetGearExpanded(true);
             if (!Visible) Show();
             Activate();
             steerInput.Focus();
@@ -746,13 +795,15 @@ sealed class SkydiveHudForm : Form {
 
         if (liveActive) {
             bool connecting = String.Equals(livePhase, "connecting", StringComparison.OrdinalIgnoreCase);
-            voiceButton.Text = connecting ? "连接中…" : "结束实况";
+            voiceButton.Text = connecting ? "连接…" : "结束";
             voiceButton.Variant = connecting ? HudButtonVariant.WarningSoft : HudButtonVariant.DangerSoft;
-            if (!Visible) Show();
+            topVoiceStopBtn.Text = connecting ? "连接…" : "结束";
+            topVoiceStopBtn.Variant = connecting ? HudButtonVariant.WarningSoft : HudButtonVariant.DangerSoft;
             if (!pulseTimer.Enabled) pulseTimer.Start();
         } else {
-            voiceButton.Text = "实况语音";
+            voiceButton.Text = "语音";
             voiceButton.Variant = HudButtonVariant.Primary;
+            topVoiceStopBtn.Visible = false;
         }
 
         ApplyState(currentState, false);
@@ -796,7 +847,9 @@ sealed class SkydiveHudForm : Form {
             alertBar.Visible = false;
         }
 
-        int targetH = (needsAlert || hasAnswer) ? AlertHeight : BaseHeight;
+        int bodyH = gearExpanded ? BaseHeight : CollapsedHeight;
+        alertBar.Top = gearExpanded ? 88 : 40;
+        int targetH = (needsAlert || hasAnswer) ? (bodyH + AlertOffset) : bodyH;
         if (Height != targetH) {
             Height = targetH;
             ApplyRoundRegion();
@@ -814,7 +867,7 @@ sealed class SkydiveHudForm : Form {
 
         string stageText = currentState.Stage ?? "";
         if (!active && liveActive) {
-            stageText = SkydiveHud.LiveStageLabel(true, livePhase);
+            stageText = SkydiveHud.LiveStageLabel(true, livePhase) + (!gearExpanded && currentState != null && liveWindowTitle.Length > 0 ? " · " + (liveWindowTitle.Length > 14 ? liveWindowTitle.Substring(0, 14) + "…" : liveWindowTitle) : "");
         } else if (stageText.Length == 0) {
             if (!hasTask) stageText = "小序实况副驾就绪";
             else if (st == "DONE") stageText = "任务已完成";
@@ -871,17 +924,19 @@ sealed class SkydiveHudForm : Form {
             g.FillRectangle(bg, 0, 0, Width, Height);
         }
 
-        // 2. 圆角输入槽表面与聚焦态描边
-        RectangleF inputBox = new RectangleF(InputSlotRect.X + 0.5f, InputSlotRect.Y + 0.5f, InputSlotRect.Width - 1f, InputSlotRect.Height - 1f);
-        using (GraphicsPath inputPath = HudTheme.RoundRect(inputBox, 8f)) {
-            using (var inputFill = new SolidBrush(HudTheme.Surface)) {
-                g.FillPath(inputFill, inputPath);
-            }
-            Color slotBorder = inputFocused
-                ? Color.FromArgb(175, HudTheme.Accent)
-                : HudTheme.HairlineStrong;
-            using (var inputPen = new Pen(slotBorder, 1f)) {
-                g.DrawPath(inputPen, inputPath);
+        // 2. 圆角输入槽表面与聚焦态描边（仅在点击小齿轮展开时绘制）
+        if (gearExpanded) {
+            RectangleF inputBox = new RectangleF(InputSlotRect.X + 0.5f, InputSlotRect.Y + 0.5f, InputSlotRect.Width - 1f, InputSlotRect.Height - 1f);
+            using (GraphicsPath inputPath = HudTheme.RoundRect(inputBox, 8f)) {
+                using (var inputFill = new SolidBrush(HudTheme.Surface)) {
+                    g.FillPath(inputFill, inputPath);
+                }
+                Color slotBorder = inputFocused
+                    ? Color.FromArgb(175, HudTheme.Accent)
+                    : HudTheme.HairlineStrong;
+                using (var inputPen = new Pen(slotBorder, 1f)) {
+                    g.DrawPath(inputPen, inputPath);
+                }
             }
         }
 
@@ -927,11 +982,12 @@ sealed class SkydiveHudForm : Form {
 
         int coreAlpha = pulsing ? pulseAlpha : 220;
         int haloAlpha = pulsing ? Math.Max(18, pulseAlpha / 5) : 24;
+        float dotTop = gearExpanded ? 18f : 15f;
         using (var haloBrush = new SolidBrush(Color.FromArgb(haloAlpha, dotBase))) {
-            g.FillEllipse(haloBrush, 14f, 16f, 16f, 16f);
+            g.FillEllipse(haloBrush, 12f, dotTop - 4f, 16f, 16f);
         }
         using (var dotBrush = new SolidBrush(Color.FromArgb(coreAlpha, dotBase))) {
-            g.FillEllipse(dotBrush, 18f, 20f, 8f, 8f);
+            g.FillEllipse(dotBrush, 16f, dotTop, 8f, 8f);
         }
     }
 

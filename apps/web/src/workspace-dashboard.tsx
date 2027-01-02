@@ -12,7 +12,6 @@ import { AssistantHubContext } from "./assistant-hub-context";
 import { WorkspaceWelcomeCards } from "./workspace-welcome-cards";
 import {
   formatRelativeTimeShort,
-  selectFreshPendingActions,
   stripTaskSpecSuffix,
 } from "./workspace-dashboard-model";
 import { formatDispatchModeLabel } from "./assistant-employee-board-model";
@@ -20,7 +19,6 @@ import { canUsePersonalAssistant } from "../../../packages/contracts/src/persona
 import type {
   WorkspaceDashboardLiveTask,
   WorkspaceDashboardPayload,
-  WorkspaceDashboardPendingItem,
 } from "../../../packages/contracts/src/workspace-dashboard";
 import "./workspace-dashboard.css";
 
@@ -39,16 +37,6 @@ const statusLabels: Record<string, string> = {
   PAUSED: "已暂停",
 };
 
-const pendingKindMeta: Record<
-  WorkspaceDashboardPendingItem["kind"],
-  { label: string; color: string; cta: string }
-> = {
-  task_input: { label: "待补充", color: "warning", cta: "去补充" },
-  task_attention: { label: "待核对", color: "orange", cta: "查看" },
-  goal_review: { label: "待确认", color: "gold", cta: "去确认" },
-  goal_blocked: { label: "已阻塞", color: "error", cta: "查看" },
-};
-
 const liveStatuses = new Set(["QUEUED", "PLANNING", "RUNNING", "REVIEWING"]);
 
 function taskPercent(task: WorkspaceDashboardLiveTask): number {
@@ -65,7 +53,7 @@ function taskPercent(task: WorkspaceDashboardLiveTask): number {
   return 8;
 }
 
-/** 统一星环首页：纯净漂浮 AI 能力星场，仅在存在运行中或近期待处理事项时按需浮出左上角提醒胶囊。 */
+/** 统一星环首页：纯净漂浮 AI 能力星场，仅在存在运行中后台任务时浮出左上角提醒胶囊。 */
 export function WorkspaceDashboard({ hidden = false }: { hidden?: boolean }) {
   const user = useUser();
   const hub = useContext(AssistantHubContext);
@@ -93,10 +81,6 @@ export function WorkspaceDashboard({ hidden = false }: { hidden?: boolean }) {
     () => (data?.liveTasks ?? []).filter((t) => liveStatuses.has(t.status)),
     [data?.liveTasks],
   );
-  const freshPending = useMemo(
-    () => selectFreshPendingActions(data?.pendingActions ?? []),
-    [data?.pendingActions],
-  );
 
   const openTaskTarget = (
     task: Pick<WorkspaceDashboardLiveTask, "id" | "origin" | "employeeId">,
@@ -106,35 +90,6 @@ export function WorkspaceDashboard({ hidden = false }: { hidden?: boolean }) {
     } else {
       hub?.workbench?.openEmployee(task.employeeId || undefined);
     }
-  };
-
-  const handlePendingAction = (item: WorkspaceDashboardPendingItem) => {
-    if (item.kind === "goal_review" || item.kind === "goal_blocked") {
-      hub?.workbench?.openGoal?.(item.targetId);
-      return;
-    }
-    if (item.kind === "task_input" && item.requestId) {
-      hub?.workbench?.stageEmployeeInput?.({
-        mode:
-          item.origin === "direct" && item.employeeId
-            ? "employee"
-            : "group-reply",
-        ...(item.employeeId ? { employeeId: item.employeeId } : {}),
-        ...(item.employeeName ? { employeeName: item.employeeName } : {}),
-        replyTo: {
-          taskId: item.targetId,
-          requestId: item.requestId,
-          title: item.title,
-        },
-        focus: true,
-      });
-      return;
-    }
-    hub?.workbench?.openEmployee(
-      item.origin === "dispatch"
-        ? "group:" + item.targetId
-        : item.employeeId || undefined,
-    );
   };
 
   const handleTaskControl = async (
@@ -165,7 +120,6 @@ export function WorkspaceDashboard({ hidden = false }: { hidden?: boolean }) {
   if (hidden) return null;
 
   const parallelSteps = data?.kpi.parallelSteps ?? 0;
-  const hasTopPulse = runningTasks.length > 0 || freshPending.length > 0;
   // 实况副驾或工作台实时语音通话期间隐藏轮播欢迎标题与漂浮功能卡片，保持舞台纯净不杂乱
   const voiceImmersionActive = Boolean(
     hub?.skydiveLive?.active ||
@@ -174,6 +128,7 @@ export function WorkspaceDashboard({ hidden = false }: { hidden?: boolean }) {
       hub?.voiceVisible ||
       hub?.voiceState,
   );
+  const hasTopPulse = runningTasks.length > 0 && !voiceImmersionActive;
 
   const runningPopoverContent = (
     <div className="wd-pop-list">
@@ -253,37 +208,6 @@ export function WorkspaceDashboard({ hidden = false }: { hidden?: boolean }) {
     </div>
   );
 
-  const pendingPopoverContent = (
-    <div className="wd-pop-list">
-      {freshPending.slice(0, 6).map((item) => {
-        const meta = pendingKindMeta[item.kind];
-        const cleanTitle = stripTaskSpecSuffix(item.title);
-        return (
-          <div key={item.id} className="wd-pop-item is-pending">
-            <div className="wd-pop-item-head">
-              <div className="wd-pop-pending-title">
-                <Tag color={meta.color}>{meta.label}</Tag>
-                <strong title={cleanTitle}>{cleanTitle}</strong>
-              </div>
-              <Button
-                size="small"
-                type="primary"
-                ghost
-                onClick={() => handlePendingAction(item)}
-              >
-                {meta.cta}
-              </Button>
-            </div>
-            <div className="wd-pop-item-foot">
-              <span title={item.detail}>{item.detail}</span>
-              <span>{formatRelativeTimeShort(item.updatedAt)}</span>
-            </div>
-          </div>
-        );
-      })}
-    </div>
-  );
-
   return (
     <>
       <WorkspaceWelcomeCards hidden={hidden || voiceImmersionActive} />
@@ -294,35 +218,20 @@ export function WorkspaceDashboard({ hidden = false }: { hidden?: boolean }) {
         >
           <header className="wd-top-bar">
             <div className="wd-top-left" data-world-ui>
-              {runningTasks.length > 0 && (
-                <Popover
-                  trigger="click"
-                  placement="bottomLeft"
-                  title="正在后台推进的任务"
-                  content={runningPopoverContent}
-                >
-                  <button type="button" className="wd-pill wd-pill-live">
-                    <i className="wd-dot is-busy is-pulse" />
-                    <span>
-                      {runningTasks.length} 项运行中
-                      {parallelSteps > 0 ? ` · ${parallelSteps} 路并行` : ""}
-                    </span>
-                  </button>
-                </Popover>
-              )}
-              {freshPending.length > 0 && (
-                <Popover
-                  trigger="click"
-                  placement="bottomLeft"
-                  title="近期待你处理"
-                  content={pendingPopoverContent}
-                >
-                  <button type="button" className="wd-pill wd-pill-pending">
-                    <i className="wd-dot is-pending" />
-                    <span>{freshPending.length} 项待处理</span>
-                  </button>
-                </Popover>
-              )}
+              <Popover
+                trigger="click"
+                placement="bottomLeft"
+                title="正在后台推进的任务"
+                content={runningPopoverContent}
+              >
+                <button type="button" className="wd-pill wd-pill-live">
+                  <i className="wd-dot is-busy is-pulse" />
+                  <span>
+                    {runningTasks.length} 项运行中
+                    {parallelSteps > 0 ? ` · ${parallelSteps} 路并行` : ""}
+                  </span>
+                </button>
+              </Popover>
             </div>
           </header>
         </div>

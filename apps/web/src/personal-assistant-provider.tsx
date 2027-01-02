@@ -6650,6 +6650,8 @@ export function PersonalAssistantProvider({
         skydiveLive,
         skydiveHudAnswer,
         clearSkydiveHudAnswer,
+        desktopExecutionMode,
+        onChangeDesktopExecutionMode: changeDesktopExecutionMode,
         workbench: allowed
           ? {
               toolsOpen: workspaceToolsOpen,

@@ -80,6 +80,10 @@ export type AssistantHubState = {
   skydiveLive?: SkydiveLiveCopilotController;
   skydiveHudAnswer?: { key: string; text: string } | null;
   clearSkydiveHudAnswer?: () => void;
+  desktopExecutionMode?: "dry_run" | "guide" | "background" | "drive";
+  onChangeDesktopExecutionMode?: (
+    mode: "dry_run" | "guide" | "background" | "drive",
+  ) => void;
   workbench?: {
     toolsOpen: boolean;
     chatOpen: boolean;

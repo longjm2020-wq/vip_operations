@@ -1401,6 +1401,14 @@ sealed class DesktopShell : Form {
         assistant.SkydiveSpeakRequested+=(speakText)=>Reply(navigation,new{channel="xuti-desktop",eventType="copilot-hud-event",kind="speak",text=speakText});
         assistant.SkydiveNewInstructionRequested+=(instr)=>Reply(navigation,new{channel="xuti-desktop",eventType="copilot-hud-event",kind="new-task",text=instr});
         SkydiveHud.AnswerChanged+=(ans)=>Reply(navigation,new{channel="xuti-desktop",eventType="copilot-hud-event",kind="answer",text=ans??""});
+        Resize+=(s,e)=>{
+            if(!SkydiveHud.IsLiveActive())return;
+            if(WindowState==FormWindowState.Minimized) {
+                SkydiveHud.Show(false);
+            } else if(lastHomeCapsuleActive && !hudManuallyPinned && !assistant.HasActiveDesktopTask()) {
+                SkydiveHud.Hide();
+            }
+        };
         assistant.PlanSubmitted+=WakeSubscriptionBridge;
         Shown+=async(s,e)=>{assistant.Show();assistant.StartEngine();StartVoiceCopilotHotKey();await Initialize();};
         Shown+=async(s,e)=>{updateTimer.Start();localSessions.StartKeepaliveScheduler();await CheckForReleaseAsync(false);};
@@ -2230,11 +2238,13 @@ sealed class DesktopShell : Form {
                 return;
             }
             if(action=="copilot-hud-show") {
-                SkydiveHud.Show(true);
+                hudManuallyPinned=true;
+                SkydiveHud.Show(false);
                 Reply(version,new{channel="xuti-desktop",id,ok=true,data=new{shown=true}});
                 return;
             }
             if(action=="copilot-hud-hide") {
+                hudManuallyPinned=false;
                 SkydiveHud.Hide();
                 Reply(version,new{channel="xuti-desktop",id,ok=true,data=new{hidden=true}});
                 return;
@@ -2246,15 +2256,23 @@ sealed class DesktopShell : Form {
                 string liveCaption=data.ContainsKey("caption")?(string)data["caption"]:null;
                 bool minimizeHost=data.ContainsKey("minimizeHost")&&(bool)data["minimizeHost"];
                 bool lyricsOnHome=data.ContainsKey("lyricsOnHome")&&(bool)data["lyricsOnHome"];
+                lastHomeCapsuleActive=lyricsOnHome;
+                if(!liveActive) hudManuallyPinned=false;
+                if(liveActive && minimizeHost && !IsolatedWindows.Child && !IsolatedWindows.Guest && WindowState!=FormWindowState.Minimized) {
+                    WindowState=FormWindowState.Minimized;
+                }
                 bool hostShowingHomeLyrics=lyricsOnHome && Visible && WindowState!=FormWindowState.Minimized;
                 SkydiveHud.SetLiveState(liveActive,livePhase,liveWinTitle,hostShowingHomeLyrics?"":liveCaption);
                 if(liveActive) {
-                    SkydiveHud.Show(false);
-                    if(minimizeHost && !IsolatedWindows.Child && !IsolatedWindows.Guest && WindowState!=FormWindowState.Minimized) {
-                        WindowState=FormWindowState.Minimized;
+                    if(hostShowingHomeLyrics && !hudManuallyPinned && !assistant.HasActiveDesktopTask()) {
+                        SkydiveHud.Hide();
+                    } else {
+                        SkydiveHud.Show(false);
                     }
+                } else if(!assistant.HasActiveDesktopTask()) {
+                    SkydiveHud.Hide();
                 }
-                Reply(version,new{channel="xuti-desktop",id,ok=true,data=new{shown=liveActive,liveActive=liveActive}});
+                Reply(version,new{channel="xuti-desktop",id,ok=true,data=new{shown=SkydiveHud.IsVisible(),liveActive=liveActive}});
                 return;
             }
             if(action=="live-perception-status") {
@@ -2367,6 +2385,8 @@ sealed class DesktopShell : Form {
     }
     Task<object> pendingCopilotContext;
     bool liveStreamFrameBusy;
+    bool hudManuallyPinned;
+    bool lastHomeCapsuleActive;
     bool voiceCopilotPending;
     static object EmptyCopilotContext(WindowChoice win) {
         return new { hasWindow = win!=null, app = win==null?"":win.App??"", title = win==null?"":win.Title??"", elementCount = 0, summary = "" };
