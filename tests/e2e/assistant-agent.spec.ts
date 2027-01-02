@@ -4042,6 +4042,12 @@ test("副驾配额耗尽后按需看屏，文字问答和本机画框不派单",
   await input.fill("圈出保存");
   await input.press("Enter");
   await expect.poll(()=>state.actions.includes("live-guide-highlight")).toBe(true);
+  await input.fill("再指一次");
+  await input.press("Enter");
+  await expect.poll(()=>state.actions.filter(action=>action==="live-guide-highlight").length).toBe(2);
+  await input.fill("任务进度");
+  await input.press("Enter");
+  await expect(page.getByText("本次副驾还没有收到电脑任务进度。",{exact:true})).toBeVisible();
   expect(calls).not.toContain("ask");
   await input.fill("下一步怎么做");
   await input.press("Enter");

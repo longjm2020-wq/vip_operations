@@ -168,6 +168,7 @@ function computePcm16Level(buffer: ArrayBuffer): number {
 export class SkydiveLiveSession {
   private route: CopilotRoute = "live";
   private deviceId?: string;
+  private latestReceipt = "";
   private turns?: TurnSession;
   private notice = "";
   private captionSeq = 0;
@@ -1432,6 +1433,8 @@ export class SkydiveLiveSession {
 
   showTaskReceipt(text: string) {
     if (!this.ready || this.closed) return;
+    this.latestReceipt = text.slice(0, 180);
+    this.turns?.setReceipt(this.latestReceipt);
     this.appendCaption("task-receipt", "model", text.slice(0, 180), true);
   }
 
@@ -1507,6 +1510,9 @@ export class SkydiveLiveSession {
     this.watchingWindow = "";
     this.notice = notice;
     this.turns = new TurnSession({
+      echoCancellation:
+        this.mediaStream?.getAudioTracks()[0]?.getSettings?.()
+          .echoCancellation === true,
       deviceId: this.deviceId,
       phase: (p) => {
         this.phase = p;
@@ -1530,6 +1536,7 @@ export class SkydiveLiveSession {
       },
       stop: () => this.stop(),
     });
+    this.turns.setReceipt(this.latestReceipt);
     this.turns.mute(this.muted);
     this.ready = true;
     this.phase = "listening";

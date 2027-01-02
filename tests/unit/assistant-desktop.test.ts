@@ -3052,6 +3052,52 @@ describe("paired desktop task execution", () => {
     expect(afterRevoke.devices.map((d) => d.name)).toEqual(["WIN-20210729NJX"]);
   });
 
+  it.each(["launch", "switch"] as const)("continues compound desktop work after fast %s, verifies completion and suppresses relaunch", async (scenario) => {
+    const d = await paired();
+    const auth = await setDesktopAuthorization(actor(), d.deviceId, true);
+    const task = await queueDesktopTask(actor(), {
+      deviceId:d.deviceId, requestId:randomUUID(), executionMode:"drive",
+      instruction:"打开记事本，然后输入测试",
+    });
+    const source = {id:randomUUID(),title:"Program Manager",application:"explorer"};
+    const target = {id:randomUUID(),title:"无标题",application:"notepad.exe"};
+    await desktopControl(actor(),task.id,{
+      action:"allow", window:source.title, application:source.application,
+      windowId:source.id, authorizationId:auth.authorizationId!,
+    },d.deviceId);
+    const image = await shot();
+    const frame = (w:typeof source) => ({
+      requestId:randomUUID(), window:w.title, windowId:w.id, application:w.application, windows:[source,target],
+    });
+    const plan = (data:unknown) => planDesktop(actor(),d.deviceId,task.id,data);
+    const run = vi.fn()
+      .mockImplementationOnce(()=>model({kind:"done",description:"软件已打开"}))
+      .mockImplementationOnce(()=>model({kind:"launch_app",app:"notepad",description:"再启动记事本"}))
+      .mockImplementationOnce(()=>model({kind:"type",text:"测试",description:"输入测试"}))
+      .mockImplementationOnce(()=>model({kind:"done",description:"已核对输入内容"}));
+    vi.stubGlobal("fetch",run);
+    const first = await plan({...image,...frame(source),fastPermit:true,windows:scenario==="launch"?[source]:[source,target]});
+    expect(first.command?.action.kind).toBe(scenario==="launch"?"launch_app":"switch_window");
+    const ack = (commandId:string) => acknowledgeDesktop(actor(),d.deviceId,task.id,{commandId,outcome:"ok",note:"已执行"});
+    expect(await ack(first.command!.id)).toMatchObject({status:"RUNNING"});
+    if (scenario==="launch") {
+      const follow = await plan({...frame(source),followWindowId:target.id});
+      expect(follow.command?.action).toMatchObject({kind:"switch_window",windowId:target.id});
+      await permitDesktop(actor(),d.deviceId,task.id,{commandId:follow.command!.id});
+      expect(await ack(follow.command!.id)).toMatchObject({status:"RUNNING"});
+    }
+    expect(run).not.toHaveBeenCalled();
+    expect(await plan({...frame(target),textOnly:true,controls:"文本编辑区",fastPermit:true})).toMatchObject({needVision:true,command:null});
+    for(const kind of ["wait","type"]) {
+      const next=await plan({...image,...frame(target),fastPermit:true});
+      expect(next.command?.action.kind).toBe(kind);
+      expect(await ack(next.command!.id)).toMatchObject({status:"RUNNING"});
+    }
+    expect(await plan({...image,...frame(target)})).toMatchObject({task:{status:"DONE"},command:null});
+    expect(run).toHaveBeenCalledTimes(4);
+    expect(run.mock.calls[1][1].body).toContain("remainingGoal");
+  });
+
   it.each(["double", "launch_app", "wrong-process", "no-permit", "stop"] as const)(
     "continues a verified desktop launch without exposing the previous screen (%s)", async (scenario) => {
       const d = await paired();

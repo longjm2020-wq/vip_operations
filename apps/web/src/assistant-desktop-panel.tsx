@@ -628,7 +628,7 @@ export function AssistantDesktopPanel({
             }}
           >
             {skydiveLive.phase==="connecting" ? "正在核对麦克风权限并等待实况连接确认…" : skydiveLive.active && skydiveLive.channel==="turn"
-              ? "按句听写，提问时看一帧。说“圈出保存”可画框，说“小序执行，打开记事本”可派单，说“结束副驾”退出。"+(skydiveLive.watchingWindow ? "上次查看："+skydiveLive.watchingWindow : "")
+              ? "看屏等待中可插话，支持回声消除时可打断朗读。试试“圈出保存”“再指一次”“任务进度”。说“小序执行，打开记事本”派单，说“结束副驾”退出。"+(skydiveLive.watchingWindow ? "上次查看："+skydiveLive.watchingWindow : "")
               : skydiveLive.active
               ? skydiveLive.watchingWindow
                 ? `正在观看：${skydiveLive.watchingWindow}${skydiveLive.micAvailable ? " · 可直接说“帮我打开记事本”“点一下右上角按钮”" : "（未检测到麦克风，可用下方文字插话）"}`

@@ -253,3 +253,122 @@ it("真实连接错误不偷偷改路由，重复工具回调只执行一次", a
   expect(s.getSnapshot()).toMatchObject({ active: false, phase: "error" });
   s.stop();
 });
+
+function talk(session: TurnSession) {
+  for (let i = 0; i < 18; i++) session.audio(pcm(), 0.23);
+  for (let i = 0; i < 31; i++) session.audio(pcm(), 0);
+}
+it("识屏时持续语音中断旧请求，晚到的画框与回复均作废", async () => {
+  let resolve!: (value: unknown) => void;
+  const pending = new Promise((done) => {
+    resolve = done;
+  });
+  mocks.api
+    .mockReturnValueOnce(pending)
+    .mockResolvedValueOnce({ data: { text: "任务进度" } });
+  const cb = callbacks();
+  const session = new TurnSession(cb);
+  session.setReceipt("运行中，已确认 2 步");
+  session.send("下一步怎么做");
+  await vi.waitFor(() => expect(mocks.api).toHaveBeenCalledOnce());
+  const signal = mocks.api.mock.calls[0][4].signal;
+  for (let i = 0; i < 5; i++) session.audio(pcm(), 0.24);
+  session.audio(pcm(), 0);
+  expect(signal.aborted).toBe(false);
+  talk(session);
+  expect(signal.aborted).toBe(true);
+  await vi.waitFor(() =>
+    expect(cb.caption).toHaveBeenCalledWith("model", "运行中，已确认 2 步"),
+  );
+  resolve({
+    data: { answer: "过时的答复", highlight: { x: 5, y: 8, label: "过时" } },
+  });
+  await pending;
+  expect(cb.caption).not.toHaveBeenCalledWith("model", "过时的答复");
+  expect(mocks.guide).not.toHaveBeenCalled();
+  expect(mocks.capture).toHaveBeenCalledOnce();
+  expect(cb.execute).not.toHaveBeenCalled();
+  session.close();
+});
+
+it.each([true, false])(
+  "朗读仅在已确认回声消除时可打断，重叠的操作口令不会执行 (%s)",
+  async (echoCancellation) => {
+    const synth = {
+      getVoices: () => [{ localService: true, lang: "zh-CN" }],
+      speak: vi.fn(),
+      cancel: vi.fn(),
+    };
+    class Speech {
+      constructor(public text: string) {}
+    }
+    Object.assign(window, {
+      speechSynthesis: synth,
+      SpeechSynthesisUtterance: Speech,
+    });
+    vi.stubGlobal("SpeechSynthesisUtterance", Speech);
+    const cb = callbacks();
+    const session = new TurnSession({ ...cb, echoCancellation });
+    mocks.api
+      .mockResolvedValueOnce({ data: { answer: "请核对这一步" } })
+      .mockResolvedValueOnce({ data: { text: "小序执行打开记事本" } });
+    session.send("怎么操作");
+    await vi.waitFor(() => expect(synth.speak).toHaveBeenCalledOnce());
+    talk(session);
+    if (echoCancellation) {
+      expect(synth.cancel).toHaveBeenCalledOnce();
+      await vi.waitFor(() =>
+        expect(cb.caption).toHaveBeenCalledWith(
+          "model",
+          expect.stringContaining("回声"),
+        ),
+      );
+    } else {
+      expect(synth.cancel).not.toHaveBeenCalled();
+      expect(mocks.api).toHaveBeenCalledOnce();
+    }
+    expect(cb.execute).not.toHaveBeenCalled();
+    session.close();
+  },
+);
+
+it("桥接短暂繁忙后恢复，重新指点只读取同窗口新坐标，不复用旧位置", async () => {
+  const cb = callbacks();
+  const session = new TurnSession(cb);
+  mocks.capture.mockResolvedValueOnce({ hasWindow: false, busy: true });
+  session.send("圈出保存");
+  await vi.waitFor(() => expect(mocks.guide).toHaveBeenCalledOnce());
+  mocks.capture.mockResolvedValue({
+    ...frame,
+    ocrTokens: [{ ...frame.ocrTokens[0], x: 600 }],
+  });
+  session.send("再指一次");
+  await vi.waitFor(() =>
+    expect(mocks.guide.mock.calls[1]?.[0]).toMatchObject({ x: 640 }),
+  );
+  mocks.capture.mockResolvedValue({ ...frame, title: "不同文件" });
+  session.send("再指一次");
+  await vi.waitFor(() =>
+    expect(cb.caption).toHaveBeenCalledWith(
+      "model",
+      expect.stringContaining("同窗口"),
+    ),
+  );
+  expect(mocks.guide).toHaveBeenCalledTimes(2);
+  expect(mocks.api).not.toHaveBeenCalled();
+  session.close();
+});
+it("窗口画面更新后重新匹配视觉模型指定的唯一文字，不在旧坐标画框", async () => {
+  const session = new TurnSession(callbacks());
+  mocks.api.mockResolvedValueOnce({
+    data: { answer: "这里", highlight: { x: 50, y: 50, label: "保存" } },
+  });
+  mocks.capture
+    .mockResolvedValueOnce(frame)
+    .mockResolvedValueOnce({ ...frame, jpegBase64: "bmV3" });
+  session.send("哪个按钮可以保存");
+  await vi.waitFor(() =>
+    expect(mocks.guide.mock.calls[0]?.[0]).toMatchObject({ x: 140, y: 220 }),
+  );
+  session.close();
+});

@@ -13,6 +13,7 @@ import {
 import type { DesktopLiveAskResult } from "../../../packages/contracts/src/assistant-desktop.js";
 
 type Callbacks = {
+  echoCancellation?: boolean;
   deviceId: string;
   phase: (p: "thinking" | "speaking" | "listening") => void;
   caption: (who: "user" | "model", text: string) => void;
@@ -20,6 +21,18 @@ type Callbacks = {
   execute: (instruction: string) => Promise<void | string>;
   stop: () => void;
 };
+
+// A busy native bridge is transient. Never retry an input, an upload or a model call.
+async function readWindow(signal: AbortSignal) {
+  for (const delay of [0, 120, 280]) {
+    if (delay)
+      await new Promise((resolve) => window.setTimeout(resolve, delay));
+    signal.throwIfAborted();
+    const frame = await captureLiveStreamFrame(1152, 96000, signal, true);
+    if (!frame.busy) return frame;
+  }
+  throw Error("窗口仍在采集中，请稍后再问");
+}
 
 export class TurnSession {
   private recorder = new TurnRecorder();
@@ -31,20 +44,36 @@ export class TurnSession {
   private pendingAction = false;
   private muted = false;
   private ignoreUntil = 0;
+  private interruptedSpeech = "";
+  private interruptionFrames: { frame: ArrayBuffer; level: number }[] = [];
+  private receipt = "";
+  private lastGuide?: { app: string; title: string; label: string; at: number };
   private lastCommand = "";
   private lastCommandTime = 0;
 
   constructor(private cb: Callbacks) {}
 
+  setReceipt(text: string) {
+    this.receipt = text;
+  }
+  private resetInput() {
+    this.interruptedSpeech = "";
+    this.interruptionFrames = [];
+    this.recorder.reset();
+  }
   mute(value: boolean) {
     this.muted = value;
+    if (value && this.speaking) {
+      this.cancelAudio();
+      this.cb.phase("listening");
+    }
     if (value && this.recognizing && this.request === this.recognizing) {
       this.recognizing.abort();
       this.request = undefined;
       this.recognizing = undefined;
       if (!this.stopped) this.cb.phase("listening");
     }
-    this.recorder.reset();
+    this.resetInput();
   }
   private cancelAudio() {
     if (this.speechTimer) window.clearTimeout(this.speechTimer);
@@ -58,24 +87,48 @@ export class TurnSession {
     this.stopped = true;
     this.request?.abort();
     this.cancelAudio();
-    this.recorder.reset();
+    this.resetInput();
   }
   audio(frame: ArrayBuffer, level: number) {
     if (
       this.stopped ||
       this.muted ||
-      this.request ||
-      this.speaking ||
+      this.pendingAction ||
+      this.recognizing ||
       Date.now() < this.ignoreUntil
     )
       return;
+    if (this.speaking || this.request) {
+      // A short click or an unverified speaker echo must not cut off a reply.
+      if (this.speaking && !this.cb.echoCancellation) return;
+      const threshold = this.speaking ? 0.15 : 0.085;
+      this.interruptionFrames.push({ frame, level });
+      if (this.interruptionFrames.length > 14) this.interruptionFrames.shift();
+      if (
+        this.interruptionFrames.filter((chunk) => chunk.level >= threshold)
+          .length < 10
+      )
+        return;
+      this.interruptedSpeech = this.speaking?.text ?? "";
+      this.cancelAudio();
+      this.request?.abort();
+      this.request = undefined;
+      this.recorder.reset();
+      for (const chunk of this.interruptionFrames)
+        this.recorder.push(chunk.frame, chunk.level);
+      this.interruptionFrames = [];
+      this.cb.phase("listening");
+      return;
+    }
+    this.interruptionFrames = [];
     const samples = this.recorder.push(frame, level);
     if (!samples) return;
     if (samples === "overflow") {
+      this.interruptedSpeech = "";
       this.cb.caption("model", "这段话超过 24 秒，未发送。请分段说。");
       return;
     }
-    void this.turn(samples);
+    void this.turn(samples, this.interruptedSpeech);
   }
   send(text: string) {
     if (this.stopped || this.pendingAction || !text.trim()) return false;
@@ -102,6 +155,7 @@ export class TurnSession {
       if (this.speaking !== utterance) return;
       this.speaking = undefined;
       window.clearTimeout(this.speechTimer);
+      this.interruptionFrames = [];
       this.ignoreUntil = Date.now() + 280;
       if (!this.stopped) this.cb.phase("listening");
     };
@@ -120,10 +174,10 @@ export class TurnSession {
       finish();
     }
   }
-  private async turn(input: string | ArrayBuffer[]) {
+  private async turn(input: string | ArrayBuffer[], overlapping = "") {
     this.request?.abort();
     this.cancelAudio();
-    this.recorder.reset();
+    this.resetInput();
     const controller = (this.request = new AbortController());
     const signal = AbortSignal.any([
       controller.signal,
@@ -153,10 +207,38 @@ export class TurnSession {
         if (!text) throw Error("没有听清，请重说或输入文字");
       }
       signal.throwIfAborted();
+      if (overlapping) {
+        const clean = (s: string) => s.replace(/[\p{P}\s]/gu, "").toLowerCase();
+        if (!clean(text) || clean(overlapping).includes(clean(text))) return;
+        // An utterance overlapping playback may include text from the screen.
+        if (parseTurn(text).kind === "task") {
+          this.cb.caption(
+            "model",
+            "已停止朗读。为避免回声误操作，请再说一次执行指令。",
+          );
+          return;
+        }
+      }
       this.cb.caption("user", text);
+      if (
+        /^(?:停止朗读|别读了|别说了|先别说了|停一下朗读)[。！!]*$/u.test(text)
+      ) {
+        this.cb.caption("model", "已停止回答，电脑任务不受影响。");
+        return;
+      }
       const request = parseTurn(text);
       if (request.kind === "stop") {
         this.cb.stop();
+        return;
+      }
+      if (
+        /^(?:小序[，, ]*)?(?:任务进度|现在到哪一步了|任务完成了吗|进度怎么样了)[。？?！!]*$/u.test(
+          text,
+        )
+      ) {
+        const receipt = this.receipt || "本次副驾还没有收到电脑任务进度。";
+        this.cb.caption("model", receipt);
+        this.speak(receipt);
         return;
       }
       if (request.kind === "task") {
@@ -171,10 +253,12 @@ export class TurnSession {
         this.lastCommandTime = Date.now();
         this.pendingAction = true;
         try {
+          this.receipt = "";
           const reply =
             (await this.cb.execute(request.instruction)) ||
             "已提交电脑指令，等待执行回执。";
           if (active()) {
+            if (!this.receipt) this.receipt = reply;
             this.cb.caption("model", reply);
             this.speak(reply);
           }
@@ -184,7 +268,7 @@ export class TurnSession {
         return;
       }
       if (text.length > 600) throw Error("看屏提问请控制在 600 字内");
-      const frame = await captureLiveStreamFrame(1152, 96000, signal, true);
+      const frame = await readWindow(signal);
       if (!active()) return;
       if (
         !frame.hasWindow ||
@@ -200,7 +284,23 @@ export class TurnSession {
         );
       }
       this.cb.watching([frame.app, frame.title].filter(Boolean).join(" · "));
-      const match = findLocalGuide(text, frame);
+      const again = /^(?:再指一次|再圈一次|再标一次|重新画框)[。！!]*$/u.test(
+        text,
+      );
+      const last = this.lastGuide;
+      if (
+        last &&
+        (Date.now() - last.at > 60000 ||
+          last.app !== frame.app ||
+          last.title !== frame.title)
+      )
+        this.lastGuide = undefined;
+      if (again && !this.lastGuide)
+        throw Error("没有可复用的同窗口标记，请说出要圈出的文字。");
+      const target = again ? "圈出" + this.lastGuide!.label : text;
+      const match = findLocalGuide(target, frame);
+      if (again && !match)
+        throw Error("当前画面中未找到唯一的原目标，未画框。");
       let answer: DesktopLiveAskResult;
       if (match) {
         answer = { answer: "找到「" + match.label + "」。", highlight: match };
@@ -229,23 +329,36 @@ export class TurnSession {
       let reply = answer.answer;
       if (answer.highlight) {
         // Check again before painting an overlay on a possibly different app.
-        const now = await captureLiveStreamFrame(
-          1152,
-          96000,
-          signal,
-          true,
-        ).catch(() => null);
+        const now = await readWindow(signal).catch(() => null);
         if (!active()) return;
-        const guide =
-          now && sameTarget(frame, now)
-            ? match
-              ? findLocalGuide(text, now)
-              : now.jpegBase64 === frame.jpegBase64
-                ? answer.highlight
-                : undefined
+        this.lastGuide = undefined;
+        const current = now && sameTarget(frame, now) ? now : undefined;
+        const label = match?.label || answer.highlight.label;
+        const local =
+          current && label
+            ? findLocalGuide("圈出" + label, current)
             : undefined;
-        if (guide) await showLiveGuideHighlight(guide, signal);
-        else reply += " 画面已变化或无法复核，未画框。";
+        const guide =
+          current && current.jpegBase64 === frame.jpegBase64 && !match
+            ? answer.highlight
+            : local;
+        if (guide && current) {
+          const result = await showLiveGuideHighlight(guide, signal);
+          if (!active()) return;
+          if (result.shown && current.app && current.title && local) {
+            this.lastGuide = {
+              app: current.app,
+              title: current.title,
+              label: local.label,
+              at: Date.now(),
+            };
+          }
+          if (!result.shown) reply += " 暂时无法画框。";
+          else if (!match && current.jpegBase64 !== frame.jpegBase64)
+            reply = "画面有变化，已重新定位「" + guide.label + "」。";
+        } else {
+          reply = "画面已变化或无法复核，未画框。请在目标窗口重新提问。";
+        }
       }
       if (!active()) return;
       this.cb.caption("model", reply);
@@ -265,6 +378,7 @@ export class TurnSession {
       if (this.recognizing === controller) this.recognizing = undefined;
       if (active()) {
         this.request = undefined;
+        this.interruptionFrames = [];
         if (!this.speaking) this.cb.phase("listening");
       }
     }

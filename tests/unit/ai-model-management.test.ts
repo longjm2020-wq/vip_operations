@@ -610,6 +610,8 @@ describe("AI model administration and real routing", () => {
   it("按需副驾明确听写与电脑识屏的路由边界", async () => {
     const { features } = await aiModelManagement(admin());
     expect(features.find((v) => v.id === "assistant_desktop")?.boundary).toContain("按需副驾");
+    expect(features.find((v) => v.id === "assistant_desktop")?.boundary).toContain("补图核验");
+    expect(features.find((v) => v.id === "browser_dictation")?.boundary).toContain("语音插话");
     expect(features.find((v) => v.id === "browser_dictation")?.boundary).toContain("小序执行");
   });
   it("工作台目标沿用 AI 员工的实际用量和路由，保留两个直达入口", async () => {
