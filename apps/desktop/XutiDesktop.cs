@@ -702,6 +702,42 @@ sealed class AssistantForm : Form {
             throw new ApiFailure(503,"验证本机连接超时，原有连接已保留，请稍后重试。");
         }
     }
+    public void TriggerImmediatePoll() {
+        if (closing || !Connected || !EngineReady || polling || allowing || changingAuthorization) return;
+        if (IsolatedWindows.Child && (!IsolatedWindows.Alive || !Authorized || confirmedChildDevice != DeviceId)) return;
+        if (IsHandleCreated) {
+            BeginInvoke(new Action(async delegate() {
+                if (!closing && !polling && !allowing && !changingAuthorization) await Poll();
+            }));
+        }
+    }
+    public Dictionary<string, object> LiveLaunchWhitelistApp(string appKey) {
+        if (closing || !Connected || !Authorized || !EngineReady) {
+            throw new InvalidOperationException("请先在桌面端允许并记住本机操作授权后再秒开应用。");
+        }
+        if (!Native.IsWhitelistApp(appKey)) {
+            throw new InvalidOperationException("不允许自动启动非白名单应用。");
+        }
+        string label = Native.WhitelistAppLabel(appKey);
+        if (Native.ActivateRunningWhitelistApp(Handle, appKey)) {
+            return new Dictionary<string, object> {
+                { "launched", true },
+                { "switched", true },
+                { "app", appKey },
+                { "label", label }
+            };
+        }
+        string resolvedTarget;
+        if (!Native.TryLaunchWhitelistApp(appKey, out resolvedTarget)) {
+            throw new InvalidOperationException("未在本机找到可启动的「" + label + "」，请先手动打开一次。");
+        }
+        return new Dictionary<string, object> {
+            { "launched", true },
+            { "switched", false },
+            { "app", appKey },
+            { "label", label }
+        };
+    }
     public async Task RequestAuthorization(string expectedDeviceId) {
         if(!Connected || deviceId!=expectedDeviceId) throw new Exception("本机连接已变化，请重新选择电脑。");
         if(changingAuthorization) throw new Exception("本机允许状态正在更新，请稍后再试。");
@@ -1118,7 +1154,7 @@ sealed class AssistantForm : Form {
         if (selected == null) throw new Exception("请先打开要操作的应用，再刷新并选择窗口。");
         Native.ValidateWindow(selected, false);
         Native.RefreshTitle(selected);
-        if(automatic) { status.Text="已收到电脑任务，即将按设备授权开始；"+StopShortcut+" 可停止。"; await Task.Delay(1500); }
+        if(automatic) { status.Text="已收到电脑任务，即将按设备授权开始；"+StopShortcut+" 可停止。"; await Task.Delay(250); }
         CheckStart(id,connectionToken,version,grant);
         if(BoundTask)BoundWindow();
         if(automatic && explorerTask)await Native.CheckDesktopExplorerStart(selected);
@@ -3393,8 +3429,8 @@ static partial class Native {
         if (bounds.IsEmpty) return matched != null ? matched.CenterScreen() : new Point(liveInputBounds.Left + liveInputBounds.Width / 2, liveInputBounds.Top + liveInputBounds.Height / 2);
         return new Point(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2);
     }
-    /// <summary>采集单帧自适应体积 JPEG（供 WebView2 1 FPS 实时视频流推送，默认严格控制在 44KB 内）。</summary>
-    public static string CaptureLiveFrameJpeg(WindowChoice w, int maxWidth, int maxBytes, out int width, out int height, out Rectangle bounds, out List<OcrToken> ocrTokens, out int somCount) {
+    /// <summary>采集单帧自适应体积 JPEG（供 WebView2 1 FPS 实时视频流推送，默认严格控制在 44KB 内；includeOcr=false 时跳过 OCR 显著降低 CPU 占用）。</summary>
+    public static string CaptureLiveFrameJpeg(WindowChoice w, int maxWidth, int maxBytes, out int width, out int height, out Rectangle bounds, out List<OcrToken> ocrTokens, out int somCount, bool includeOcr = true) {
         width = 0;
         height = 0;
         bounds = Rectangle.Empty;
@@ -3422,16 +3458,18 @@ static partial class Native {
                     if (dc != IntPtr.Zero) g.ReleaseHdc(dc);
                 }
             }
-            string ocrSummary;
-            int ocrW = Math.Min(960, bounds.Width);
-            double ocrScale = (double)ocrW / bounds.Width;
-            int ocrH = Math.Max(100, (int)Math.Round(bounds.Height * ocrScale));
-            using (var ocrBmp = new Bitmap(ocrW, ocrH)) {
-                using (var go = Graphics.FromImage(ocrBmp)) {
-                    go.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Bilinear;
-                    go.DrawImage(original, new Rectangle(0, 0, ocrW, ocrH));
+            if (includeOcr) {
+                string ocrSummary;
+                int ocrW = Math.Min(960, bounds.Width);
+                double ocrScale = (double)ocrW / bounds.Width;
+                int ocrH = Math.Max(100, (int)Math.Round(bounds.Height * ocrScale));
+                using (var ocrBmp = new Bitmap(ocrW, ocrH)) {
+                    using (var go = Graphics.FromImage(ocrBmp)) {
+                        go.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Bilinear;
+                        go.DrawImage(original, new Rectangle(0, 0, ocrW, ocrH));
+                    }
+                    DesktopLivePerception.EnrichFromBitmap(ocrBmp, bounds, null, out ocrTokens, out ocrSummary);
                 }
-                DesktopLivePerception.EnrichFromBitmap(ocrBmp, bounds, null, out ocrTokens, out ocrSummary);
             }
             var codec = ImageCodecInfo.GetImageEncoders().First(i => i.MimeType == "image/jpeg");
             int[] widths = new int[] { baseMaxW, Math.Min(baseMaxW, 768), Math.Min(baseMaxW, 640), 480 };
@@ -3494,7 +3532,7 @@ static partial class Native {
     static readonly Dictionary<string,string[]> WhitelistAppSpecs = new Dictionary<string,string[]>(StringComparer.OrdinalIgnoreCase) {
         {"notepad", new[]{"记事本","notepad.exe","notepad"}},
         {"explorer", new[]{"文件资源管理器","explorer.exe","explorer"}},
-        {"calc", new[]{"计算器","calc.exe","calc|calculator"}},
+        {"calc", new[]{"计算器","calc.exe","calc|calculator|calculatorapp|applicationframehost"}},
         {"mspaint", new[]{"画图","mspaint.exe","mspaint"}},
         {"excel", new[]{"Excel","excel.exe","excel"}},
         {"word", new[]{"Word","winword.exe","winword|word"}},
@@ -3508,9 +3546,21 @@ static partial class Native {
         {"cloudmusic", new[]{"网易云音乐","cloudmusic.exe","cloudmusic"}},
         {"qqmusic", new[]{"QQ 音乐","QQMusic.exe","qqmusic"}}
     };
+    public static bool IsWhitelistApp(string appKey) {
+        return !String.IsNullOrEmpty(appKey) && WhitelistAppSpecs.ContainsKey(appKey);
+    }
     public static string WhitelistAppLabel(string appKey) {
         string[] spec;
         return appKey != null && WhitelistAppSpecs.TryGetValue(appKey, out spec) ? spec[0] : (appKey ?? "");
+    }
+    public static bool ActivateRunningWhitelistApp(IntPtr own, string appKey) {
+        if (!IsWhitelistApp(appKey)) return false;
+        var list = Windows(own, true);
+        WindowChoice match = list.FirstOrDefault(w => !IsDesktopWindow(w) && MatchesApp(w, appKey));
+        if (match == null) return false;
+        if (IsIconic(match.Handle)) ShowWindowAsync(match.Handle, 9);
+        SetForegroundWindow(match.Handle);
+        return true;
     }
     public static WindowChoice LaunchCandidate(IEnumerable<WindowChoice> windows,WindowChoice source,string appKey,Func<WindowChoice,bool> foreground) {
         var matching=windows.Where(w=>w.Handle!=source.Handle && !IsDesktopWindow(w) && MatchesApp(w,appKey)).ToList();
@@ -3519,7 +3569,15 @@ static partial class Native {
     static bool MatchesApp(WindowChoice window,string appKey) {
         string[] spec;
         if(window==null || String.IsNullOrEmpty(appKey) || !WhitelistAppSpecs.TryGetValue(appKey,out spec))return false;
-        return spec[2].Split('|').Contains(Regex.Replace(window.App??"", @"\.exe$", "", RegexOptions.IgnoreCase),StringComparer.OrdinalIgnoreCase);
+        string proc = Regex.Replace(window.App??"", @"\.exe$", "", RegexOptions.IgnoreCase);
+        if (!spec[2].Split('|').Contains(proc, StringComparer.OrdinalIgnoreCase)) return false;
+        if (String.Equals(appKey, "calc", StringComparison.OrdinalIgnoreCase) &&
+            String.Equals(proc, "applicationframehost", StringComparison.OrdinalIgnoreCase)) {
+            string title = window.Title ?? "";
+            return title.IndexOf("计算器", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                title.IndexOf("calculator", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+        return true;
     }
     public static WindowChoice FindRunningWhitelistWindow(IEnumerable<WindowChoice> list, string appKey) {
         string[] spec;
@@ -3546,19 +3604,65 @@ static partial class Native {
                 }
             }
         } catch { /* 忽略注册表读取异常 */ }
-        // 常见桌面应用安装目录探测
+        // 常见桌面应用安装目录探测（覆盖 C/D/E 等固定盘符常见目录）
         string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
         string pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
         string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var progRoots = new List<string>();
+        var driveRoots = new List<string>();
+        if (!String.IsNullOrEmpty(pf)) progRoots.Add(pf);
+        if (!String.IsNullOrEmpty(pf86)) progRoots.Add(pf86);
+        try {
+            foreach (DriveInfo drive in DriveInfo.GetDrives()) {
+                if (drive.DriveType != DriveType.Fixed || !drive.IsReady) continue;
+                string root = drive.RootDirectory.FullName;
+                if (!driveRoots.Contains(root, StringComparer.OrdinalIgnoreCase)) driveRoots.Add(root);
+                string dpf = Path.Combine(root, "Program Files");
+                string dpf86 = Path.Combine(root, "Program Files (x86)");
+                if (!progRoots.Contains(dpf, StringComparer.OrdinalIgnoreCase)) progRoots.Add(dpf);
+                if (!progRoots.Contains(dpf86, StringComparer.OrdinalIgnoreCase)) progRoots.Add(dpf86);
+            }
+        } catch { /* 忽略盘符枚举异常 */ }
         var extra = new List<string>();
-        if (appKey == "wechat") { extra.Add(Path.Combine(pf, "Tencent", "WeChat", "WeChat.exe")); extra.Add(Path.Combine(pf86, "Tencent", "WeChat", "WeChat.exe")); extra.Add(Path.Combine(pf, "Tencent", "Weixin", "Weixin.exe")); }
-        if (appKey == "wecom") { extra.Add(Path.Combine(pf86, "WXWork", "WXWork.exe")); extra.Add(Path.Combine(pf, "WXWork", "WXWork.exe")); }
-        if (appKey == "jianying") { extra.Add(Path.Combine(local, "JianyingPro", "Apps", "JianyingPro.exe")); extra.Add(Path.Combine(pf, "JianyingPro", "JianyingPro.exe")); }
-        if (appKey == "qishui") { extra.Add(Path.Combine(local, "SodaMusic", "SodaMusic.exe")); }
-        if (appKey == "cloudmusic") { extra.Add(Path.Combine(pf86, "NetEase", "CloudMusic", "cloudmusic.exe")); extra.Add(Path.Combine(pf, "NetEase", "CloudMusic", "cloudmusic.exe")); }
-        if (appKey == "qqmusic") { extra.Add(Path.Combine(pf86, "Tencent", "QQMusic", "QQMusic.exe")); extra.Add(Path.Combine(pf, "Tencent", "QQMusic", "QQMusic.exe")); }
-        if (appKey == "chrome") { extra.Add(Path.Combine(pf, "Google", "Chrome", "Application", "chrome.exe")); extra.Add(Path.Combine(pf86, "Google", "Chrome", "Application", "chrome.exe")); }
-        if (appKey == "edge") { extra.Add(Path.Combine(pf86, "Microsoft", "Edge", "Application", "msedge.exe")); extra.Add(Path.Combine(pf, "Microsoft", "Edge", "Application", "msedge.exe")); }
+        if (appKey == "wechat") {
+            foreach (string r in progRoots) {
+                extra.Add(Path.Combine(r, "Tencent", "Weixin", "Weixin.exe"));
+                extra.Add(Path.Combine(r, "Tencent", "WeChat", "WeChat.exe"));
+            }
+        } else if (appKey == "wecom") {
+            foreach (string r in progRoots) extra.Add(Path.Combine(r, "WXWork", "WXWork.exe"));
+            foreach (string d in driveRoots) extra.Add(Path.Combine(d, "WXWork", "WXWork.exe"));
+        } else if (appKey == "jianying") {
+            extra.Add(Path.Combine(local, "JianyingPro", "Apps", "JianyingPro.exe"));
+            extra.Add(Path.Combine(local, "JianyingPro", "JianyingPro.exe"));
+            foreach (string r in progRoots) {
+                extra.Add(Path.Combine(r, "JianyingPro", "JianyingPro.exe"));
+                extra.Add(Path.Combine(r, "JianyingPro", "Apps", "JianyingPro.exe"));
+            }
+            foreach (string d in driveRoots) {
+                extra.Add(Path.Combine(d, "JianyingPro", "JianyingPro.exe"));
+                extra.Add(Path.Combine(d, "JianyingPro", "Apps", "JianyingPro.exe"));
+            }
+        } else if (appKey == "qishui") {
+            extra.Add(Path.Combine(local, "SodaMusic", "SodaMusic.exe"));
+            foreach (string r in progRoots) extra.Add(Path.Combine(r, "SodaMusic", "SodaMusic.exe"));
+            foreach (string d in driveRoots) extra.Add(Path.Combine(d, "SodaMusic", "SodaMusic.exe"));
+        } else if (appKey == "cloudmusic") {
+            foreach (string r in progRoots) extra.Add(Path.Combine(r, "NetEase", "CloudMusic", "cloudmusic.exe"));
+            foreach (string d in driveRoots) extra.Add(Path.Combine(d, "CloudMusic", "cloudmusic.exe"));
+        } else if (appKey == "qqmusic") {
+            foreach (string r in progRoots) extra.Add(Path.Combine(r, "Tencent", "QQMusic", "QQMusic.exe"));
+            foreach (string d in driveRoots) extra.Add(Path.Combine(d, "QQMusic", "QQMusic.exe"));
+        } else if (appKey == "chrome") {
+            foreach (string r in progRoots) extra.Add(Path.Combine(r, "Google", "Chrome", "Application", "chrome.exe"));
+        } else if (appKey == "edge") {
+            foreach (string r in progRoots) extra.Add(Path.Combine(r, "Microsoft", "Edge", "Application", "msedge.exe"));
+        } else if (appKey == "excel" || appKey == "word" || appKey == "powerpoint") {
+            foreach (string r in progRoots) {
+                extra.Add(Path.Combine(r, "Microsoft Office", "root", "Office16", exeName));
+                extra.Add(Path.Combine(r, "Microsoft Office", "Office16", exeName));
+            }
+        }
         foreach (var path in extra) {
             if (File.Exists(path)) return path;
         }

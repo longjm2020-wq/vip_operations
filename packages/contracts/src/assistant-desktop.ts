@@ -318,6 +318,63 @@ export const desktopLaunchableAppLabels: Record<DesktopLaunchableApp, string> = 
   qqmusic: "QQ 音乐",
 };
 
+const desktopPureLaunchAppAliases: ReadonlyArray<
+  readonly [DesktopLaunchableApp, readonly string[]]
+> = [
+  ["notepad", ["记事本", "notepad", "系统记事本", "windows记事本"]],
+  ["explorer", ["文件资源管理器", "资源管理器", "我的电脑", "此电脑", "explorer"]],
+  ["calc", ["计算器", "calc", "calculator"]],
+  ["mspaint", ["画图", "画板", "mspaint"]],
+  ["excel", ["excel", "表格", "电子表格"]],
+  ["word", ["word", "文档"]],
+  ["powerpoint", ["powerpoint", "ppt", "演示文稿"]],
+  ["edge", ["edge", "microsoftedge", "微软浏览器"]],
+  ["chrome", ["chrome", "googlechrome", "谷歌浏览器", "谷歌"]],
+  ["wechat", ["微信", "wechat", "weixin"]],
+  ["wecom", ["企业微信", "企微", "wecom", "wxwork"]],
+  ["jianying", ["剪映", "剪映专业版", "jianying", "jianyingpro"]],
+  ["qishui", ["汽水音乐", "汽水", "sodamusic", "qishui"]],
+  ["cloudmusic", ["网易云音乐", "网易云", "cloudmusic"]],
+  ["qqmusic", ["qq音乐", "qqmusic"]],
+];
+
+/** 严格整句识别“仅打开/切换到某个白名单桌面应用”的纯指令（复合或敏感指令一律返回 undefined）。 */
+export function desktopPureLaunchAppIntent(
+  instruction: string,
+): DesktopLaunchableApp | undefined {
+  if (typeof instruction !== "string") return undefined;
+  const raw = instruction.normalize("NFKC").trim();
+  if (!raw || raw.length > 40) return undefined;
+  const command = raw
+    .replace(/^(?:小序[\s,，、:：]*)?(?:请(?:你)?|帮我|麻烦(?:你)?|给我)?\s*/u, "")
+    .replace(
+      /^(?:(?:在|使用|用)\s*)?(?:我的电脑|本机|这台电脑|(?:小序)?桌面端|XUTI\s+DESKTOP)(?:上|中|里)?\s*/iu,
+      "",
+    )
+    .replace(/[。.!！?？]+$/u, "")
+    .trim();
+  if (!command) return undefined;
+  if (
+    /[;；,，\n\r]|然后|并且|接着|再去|顺便|之后|再帮我|再把|搜索|搜一下|播放|放一首|输入|写|新建|创建|复制|粘贴|发送|发给|点击|点一下|关闭|退出|卸载|删除/u.test(
+      command,
+    )
+  ) {
+    return undefined;
+  }
+  const matched =
+    /^(?:打开|启动|调出|切到|切换到|切换至|进入)\s*(?:一下|下)?\s*[「“"《『【\[]?(?<target>.+?)[」”"》』】\]]?(?:\s*(?:软件|应用|程序|客户端|窗口|app|一下|吧|呀))?$/iu.exec(
+      command,
+    );
+  const rawTarget = matched?.groups?.target?.trim();
+  if (!rawTarget) return undefined;
+  const normTarget = rawTarget.replace(/\s+/g, "").toLowerCase();
+  if (!normTarget) return undefined;
+  for (const [app, aliases] of desktopPureLaunchAppAliases) {
+    if (aliases.includes(normTarget)) return app;
+  }
+  return undefined;
+}
+
 const launchAppAction = z
   .object({
     kind: z.literal("launch_app"),

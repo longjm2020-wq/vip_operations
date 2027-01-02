@@ -4,14 +4,21 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import type {
-  DesktopExecutionMode,
-  DesktopLiveStreamModel,
-  DesktopLiveStreamStatus,
-  DesktopTask,
+import {
+  desktopLaunchableAppLabels,
+  type DesktopExecutionMode,
+  type DesktopLaunchableApp,
+  type DesktopLiveStreamModel,
+  type DesktopLiveStreamStatus,
+  type DesktopTask,
 } from "../../../packages/contracts/src/assistant-desktop";
 import { api } from "./api";
-import { canUseLiveStreamBridge } from "./desktop-client";
+import {
+  canUseLiveQuickLaunch,
+  canUseLiveStreamBridge,
+  launchDesktopAppDirect,
+  wakeDesktopTaskPoll,
+} from "./desktop-client";
 import { unwrapLiveStreamEnvelope } from "./desktop-live-stream-helpers";
 import {
   SkydiveLiveSession,
@@ -90,6 +97,45 @@ export function useSkydiveLiveCopilot(params: {
             sessionRef.current = null;
           }
         },
+        onLaunchApp: async (app: DesktopLaunchableApp) => {
+          const latest = latestRef.current;
+          const active = latest.activeTask;
+          const hasBlockingTask = Boolean(
+            active && ["WAITING", "RUNNING"].includes(active.status),
+          );
+          if (
+            !hasBlockingTask &&
+            latest.executionMode !== "dry_run" &&
+            latest.executionMode !== "guide" &&
+            canUseLiveQuickLaunch()
+          ) {
+            const direct = await launchDesktopAppDirect(app);
+            return { label: direct.label, switched: direct.switched };
+          }
+          const label = desktopLaunchableAppLabels[app];
+          if (hasBlockingTask && active) {
+            await api(
+              `/my-workspace/assistant/desktop/tasks/${active.id}/control`,
+              "POST",
+              { action: "steer", note: `打开${label}`, source: "voice" },
+            );
+            wakeDesktopTaskPoll();
+            void latest.onTaskChanged().catch(() => {});
+            return { label };
+          }
+          if (latest.targetDeviceId) {
+            await api("/my-workspace/assistant/desktop/tasks", "POST", {
+              deviceId: latest.targetDeviceId,
+              requestId: crypto.randomUUID(),
+              instruction: `打开${label}`,
+              executionMode: latest.executionMode,
+            });
+            wakeDesktopTaskPoll();
+            void latest.onTaskChanged().catch(() => {});
+            return { label };
+          }
+          throw new Error("未找到已连接且已授权的电脑设备");
+        },
         onProposeAction: async (instruction) => {
           const latest = latestRef.current;
           const active = latest.activeTask;
@@ -112,7 +158,9 @@ export function useSkydiveLiveCopilot(params: {
           } else {
             throw new Error("未找到已连接且已授权的电脑设备");
           }
-          await latest.onTaskChanged();
+          wakeDesktopTaskPoll();
+          // 异步刷新列表，避免阻塞给 Gemini Live 返回 function_result
+          void latest.onTaskChanged().catch(() => {});
         },
       });
       sessionRef.current = session;

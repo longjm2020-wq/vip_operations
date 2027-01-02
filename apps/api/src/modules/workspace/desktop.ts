@@ -32,6 +32,7 @@ import {
   desktopMediaActionLabels,
   desktopMediaControlIntent,
   desktopMediaNativeActions,
+  desktopPureLaunchAppIntent,
   type DesktopLaunchableApp,
   type DesktopMediaNativeAction,
   type DesktopSomElement,
@@ -232,7 +233,7 @@ function notepadAction(instruction: string): DesktopTask["nativeAction"] {
     )
     .replace(/[。.!！]\s*$/u, "")
     .trim();
-  if (/^(?:打开|启动)\s*(?:记事本|Notepad)(?:窗口)?$/iu.test(command))
+  if (/^(?:打开|启动)\s*(?:记事本|Notepad)(?:软件|应用|程序|窗口)?$/iu.test(command))
     return "open_notepad";
   if (
     /^(?:麻烦)?(?:把|将)(?:(?:我的电脑|本机)上?的)?(?:已打开的)?(?:记事本|Notepad)(?:窗口)?(?:调到|切到|切换到)前台$/iu.test(
@@ -3282,17 +3283,45 @@ export async function acknowledgeDesktop(
       if (t.pending.action.kind === "switch_window" && phase === "copied")
         phase = "at_target";
     }
+    const isPureLaunchDone = (() => {
+      if (
+        b.outcome !== "ok" ||
+        t.status !== "RUNNING" ||
+        t.file_copy_flow ||
+        t.wecom_attempt_id ||
+        t.browser_only
+      ) {
+        return false;
+      }
+      const mode = typeof t.execution_mode === "string" ? t.execution_mode : "drive";
+      if (mode !== "drive" && mode !== "background") return false;
+      const pureApp = desktopPureLaunchAppIntent(t.instruction);
+      if (!pureApp || pureApp === "wecom") return false;
+      const act = t.pending.action as DesktopAction;
+      if (act.kind === "launch_app" && act.app === pureApp) return true;
+      if (
+        act.kind === "switch_window" &&
+        t.pending.targetWindow?.application &&
+        matchesLaunchProcess(pureApp, t.pending.targetWindow.application)
+      ) {
+        return true;
+      }
+      return false;
+    })();
     const status =
       t.status !== "RUNNING"
         ? t.status
         : drafted ? (draftOnly ? "DONE" : "NEEDS_USER")
         : b.outcome === "ok"
-          ? phase === "pasted"
+          ? phase === "pasted" || isPureLaunchDone
             ? "DONE"
             : "RUNNING"
           : "NEEDS_USER";
     const confirmedBefore = desktopStepReceipts(t).confirmedSteps;
-    const followApp = status === "RUNNING" && b.outcome === "ok" ? expectedLaunch(t) : undefined;
+    const followApp =
+      status === "RUNNING" && b.outcome === "ok" && !isPureLaunchDone
+        ? expectedLaunch(t)
+        : undefined;
     const history = [
       ...t.history,
       {
@@ -3805,6 +3834,69 @@ async function planDesktopWithUserContext(
         { prePermit: canPrePermit },
       );
     };
+    // 服务端确定性 L0 零模型打开应用直达（旧客户端或对话框纯打开指令无需调用视觉大模型）
+    const pureLaunchApp =
+      Number(old.step || 0) === 0 &&
+      !old.file_copy_flow &&
+      !old.browser_only &&
+      !wecom &&
+      !desktopExplorer &&
+      canSwitchWindow
+        ? desktopPureLaunchAppIntent(old.instruction)
+        : undefined;
+    if (pureLaunchApp && pureLaunchApp !== "wecom") {
+      const pureExecMode: DesktopExecutionMode =
+        typeof old.execution_mode === "string" &&
+        (desktopExecutionModes as readonly string[]).includes(old.execution_mode)
+          ? (old.execution_mode as DesktopExecutionMode)
+          : "drive";
+      if (pureExecMode === "drive" || pureExecMode === "background") {
+        const label = desktopLaunchableAppLabels[pureLaunchApp];
+        const allowPre = "fastPermit" in b ? Boolean(b.fastPermit) : true;
+        if (!isDesktopSurface && matchesLaunchProcess(pureLaunchApp, b.application)) {
+          return await finalizePlannedAction(
+            { kind: "done", description: `已打开${label}` },
+            pureExecMode,
+            [],
+            { modeNote: "服务端零模型秒开直达" },
+            true,
+          );
+        }
+        const existingTarget = (b.windows ?? []).find(
+          (w) =>
+            w.id !== b.windowId &&
+            !(
+              /^explorer(?:\.exe)?$/iu.test(w.application) &&
+              w.title === "Program Manager"
+            ) &&
+            matchesLaunchProcess(pureLaunchApp, w.application),
+        );
+        if (existingTarget) {
+          return await finalizePlannedAction(
+            {
+              kind: "switch_window",
+              windowId: existingTarget.id,
+              description: `切换到已打开的${label}`,
+            },
+            pureExecMode,
+            [],
+            { modeNote: "服务端零模型秒切直达" },
+            allowPre,
+          );
+        }
+        return await finalizePlannedAction(
+          {
+            kind: "launch_app",
+            app: pureLaunchApp,
+            description: `打开${label}`,
+          },
+          pureExecMode,
+          [],
+          { modeNote: "服务端零模型秒开直达" },
+          allowPre,
+        );
+      }
+    }
     if ("localProposal" in b) {
       if (old.file_copy_flow || old.browser_only || wecom || desktopExplorer) {
         fail("FORBIDDEN", "当前受限流程不支持本机直连动作提案", 403);

@@ -9,9 +9,12 @@
  * - 工具闭环：`highlight_screen_area` 直接画透明穿透激光框，`propose_desktop_action` 安全派发或纠偏电脑任务；
  * - 后台常驻：最小化主工作台窗口绝不断开，仅在主动停止、`pagehide` 或连接异常时清理资源并吊销临时令牌。
  */
-import type {
-  DesktopLiveStreamModel,
-  DesktopLiveStreamSession,
+import {
+  desktopLaunchableApps,
+  desktopPureLaunchAppIntent,
+  type DesktopLaunchableApp,
+  type DesktopLiveStreamModel,
+  type DesktopLiveStreamSession,
 } from "../../../packages/contracts/src/assistant-desktop";
 import { api } from "./api";
 import {
@@ -60,6 +63,9 @@ export type SkydiveLiveSnapshot = {
 export interface SkydiveLiveSessionCallbacks {
   onChange: (snapshot: SkydiveLiveSnapshot) => void;
   onProposeAction: (instruction: string) => Promise<void>;
+  onLaunchApp?: (
+    app: DesktopLaunchableApp,
+  ) => Promise<{ label: string; switched?: boolean }>;
 }
 
 export interface SkydiveLiveStartOptions {
@@ -68,7 +74,7 @@ export interface SkydiveLiveStartOptions {
 }
 
 const MAX_CAPTIONS = 3;
-const PCM_MERGE_FRAMES = 5; // 5 * 20ms = 100ms
+const PCM_MERGE_FRAMES = 3; // 3 * 20ms = 60ms，降低语音上行分包延迟
 const HUD_SYNC_THROTTLE_MS = 250;
 const MIC_LEVEL_THROTTLE_MS = 120;
 const RELAY_READY_TIMEOUT_MS = 18_000;
@@ -345,6 +351,63 @@ export class SkydiveLiveSession {
       return;
     }
 
+    if (name === "launch_desktop_app") {
+      const appKey = String(args.app ?? "").trim() as DesktopLaunchableApp;
+      if (!desktopLaunchableApps.includes(appKey)) {
+        this.sendJson({
+          event_type: "function_result",
+          call_id: callId,
+          name,
+          is_error: true,
+          result: { error: "不允许自动启动非白名单应用" },
+        });
+        return;
+      }
+      if (!this.callbacks.onLaunchApp) {
+        this.sendJson({
+          event_type: "function_result",
+          call_id: callId,
+          name,
+          is_error: true,
+          result: { error: "当前环境暂不支持秒开应用" },
+        });
+        return;
+      }
+      try {
+        const res = await this.callbacks.onLaunchApp(appKey);
+        this.appendCaption(
+          `launch-${callId}`,
+          "model",
+          res.switched ? `已切到「${res.label}」` : `已秒开「${res.label}」`,
+          true,
+        );
+        this.pushHudNow(this.getSnapshot(), false);
+        this.sendJson({
+          event_type: "function_result",
+          call_id: callId,
+          name,
+          is_error: false,
+          result: { ok: true, launched: true, switched: Boolean(res.switched), app: appKey },
+        });
+      } catch (err) {
+        this.appendCaption(
+          `launch-err-${callId}`,
+          "model",
+          `暂无法打开该应用：${(err as Error).message}`,
+          true,
+        );
+        this.pushHudNow(this.getSnapshot(), false);
+        this.sendJson({
+          event_type: "function_result",
+          call_id: callId,
+          name,
+          is_error: true,
+          result: { error: (err as Error).message },
+        });
+      }
+      return;
+    }
+
     if (name === "propose_desktop_action") {
       const instruction = String(args.instruction ?? "").trim().slice(0, 400);
       if (!instruction) {
@@ -356,6 +419,30 @@ export class SkydiveLiveSession {
           result: { error: "指令为空" },
         });
         return;
+      }
+      // 兜底加速：若模型仍通过 propose_desktop_action 发出纯“打开某白名单应用”，优先走本机秒开，失败再平滑回退云端队列
+      const pureApp = desktopPureLaunchAppIntent(instruction);
+      if (pureApp && this.callbacks.onLaunchApp) {
+        try {
+          const res = await this.callbacks.onLaunchApp(pureApp);
+          this.appendCaption(
+            `launch-${callId}`,
+            "model",
+            res.switched ? `已切到「${res.label}」` : `已秒开「${res.label}」`,
+            true,
+          );
+          this.pushHudNow(this.getSnapshot(), false);
+          this.sendJson({
+            event_type: "function_result",
+            call_id: callId,
+            name,
+            is_error: false,
+            result: { ok: true, launched: true, switched: Boolean(res.switched), app: pureApp },
+          });
+          return;
+        } catch {
+          // 本机秒开失败时自动回退至常规任务队列
+        }
       }
       try {
         await this.callbacks.onProposeAction(instruction);
@@ -477,7 +564,7 @@ export class SkydiveLiveSession {
     }
     this.frameBusy = true;
     try {
-      const frame = await captureLiveStreamFrame(960, 44000);
+      const frame = await captureLiveStreamFrame(960, 44000, undefined, false);
       if (this.closed || !this.ready || frame.busy || !frame.hasWindow || !frame.jpegBase64) {
         return;
       }

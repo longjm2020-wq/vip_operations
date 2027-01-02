@@ -21,6 +21,7 @@ import {
   hideSkydiveHud,
   isDesktopClient,
   showSkydiveHud,
+  wakeDesktopTaskPoll,
   type DesktopClientState,
 } from "./desktop-client";
 import { desktopReceiverProblem, macCopyExample } from "./desktop-setup";
@@ -336,6 +337,7 @@ export function AssistantDesktopPanel({
           : "";
       if (createdId) setLastSubmittedTaskId(createdId);
       setDirectText("");
+      wakeDesktopTaskPoll();
       await refresh();
       message.success(`已发送到「${readyTargetDevice.name}」执行`);
     } catch (e) {

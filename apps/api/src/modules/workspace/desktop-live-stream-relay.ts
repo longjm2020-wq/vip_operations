@@ -211,6 +211,15 @@ export function buildBidiSetupMessage(params: {
           thinkingLevel: "MINIMAL",
         },
       },
+      // 低延迟 VAD 配置：缩短说完后的静默等待，加速工具触发与首包响应
+      realtimeInputConfig: {
+        automaticActivityDetection: {
+          startOfSpeechSensitivity: "START_SENSITIVITY_HIGH",
+          endOfSpeechSensitivity: "END_SENSITIVITY_HIGH",
+          prefixPaddingMs: 100,
+          silenceDurationMs: 400,
+        },
+      },
       systemInstruction: {
         parts: [{ text: params.systemInstruction || DEFAULT_LIVE_SYSTEM_INSTRUCTION }],
       },

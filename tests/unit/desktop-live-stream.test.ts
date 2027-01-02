@@ -6,7 +6,10 @@ import {
   getDesktopLiveStreamStatus,
   revokeDesktopLiveStreamToken,
 } from "../../apps/api/src/modules/workspace/desktop-live-stream.js";
-import { desktopLiveAskSchema } from "../../packages/contracts/src/assistant-desktop.js";
+import {
+  desktopLiveAskSchema,
+  desktopPureLaunchAppIntent,
+} from "../../packages/contracts/src/assistant-desktop.js";
 import {
   buildBidiSetupMessage,
   claimDesktopLiveRelayTicket,
@@ -121,6 +124,7 @@ describe("Gemini Live v1beta desktop live stream", () => {
     });
     expect(body.tools.map((t: { name: string }) => t.name)).toEqual([
       "highlight_screen_area",
+      "launch_desktop_app",
       "propose_desktop_action",
     ]);
     expect(calls[1].url).toBe(
@@ -524,6 +528,14 @@ describe("Gemini Live v1beta desktop live stream", () => {
           speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: string } } };
           thinkingConfig: { thinkingLevel: string };
         };
+        realtimeInputConfig: {
+          automaticActivityDetection: {
+            startOfSpeechSensitivity: string;
+            endOfSpeechSensitivity: string;
+            prefixPaddingMs: number;
+            silenceDurationMs: number;
+          };
+        };
         systemInstruction: { parts: Array<{ text: string }> };
         inputAudioTranscription: Record<string, unknown>;
         outputAudioTranscription: Record<string, unknown>;
@@ -543,6 +555,12 @@ describe("Gemini Live v1beta desktop live stream", () => {
       msg.setup.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName,
     ).toBe("Fola");
     expect(msg.setup.generationConfig.thinkingConfig.thinkingLevel).toBe("MINIMAL");
+    expect(msg.setup.realtimeInputConfig.automaticActivityDetection).toEqual({
+      startOfSpeechSensitivity: "START_SENSITIVITY_HIGH",
+      endOfSpeechSensitivity: "END_SENSITIVITY_HIGH",
+      prefixPaddingMs: 100,
+      silenceDurationMs: 400,
+    });
     expect(msg.setup.systemInstruction.parts[0]?.text).toBe("测试指令");
     expect(msg.setup.inputAudioTranscription).toEqual({});
     expect(msg.setup.outputAudioTranscription).toEqual({});
@@ -550,11 +568,13 @@ describe("Gemini Live v1beta desktop live stream", () => {
     const decls = msg.setup.tools[0]?.functionDeclarations ?? [];
     expect(decls.map((d) => d.name)).toEqual([
       "highlight_screen_area",
+      "launch_desktop_app",
       "propose_desktop_action",
     ]);
     expect(decls[0]?.parameters.type).toBe("OBJECT");
     expect(decls[0]?.parameters.properties.x?.type).toBe("INTEGER");
-    expect(decls[1]?.parameters.properties.instruction?.type).toBe("STRING");
+    expect(decls[1]?.parameters.properties.app?.type).toBe("STRING");
+    expect(decls[2]?.parameters.properties.instruction?.type).toBe("STRING");
   });
 
   it("decodeWsPayloadToUtf8 正确解码 Buffer、Buffer[]、ArrayBuffer 与 string", () => {
@@ -761,6 +781,23 @@ describe("Gemini Live v1beta desktop live stream", () => {
         },
       },
     ]);
+  });
+
+  it("desktopPureLaunchAppIntent 精准匹配纯打开常用应用指令并拒绝复合与敏感指令", () => {
+    expect(desktopPureLaunchAppIntent("打开记事本")).toBe("notepad");
+    expect(desktopPureLaunchAppIntent("帮我打开记事本应用")).toBe("notepad");
+    expect(desktopPureLaunchAppIntent("小序，打开微信")).toBe("wechat");
+    expect(desktopPureLaunchAppIntent("在我的电脑上打开计算器吧。")).toBe("calc");
+    expect(desktopPureLaunchAppIntent("打开汽水音乐")).toBe("qishui");
+    expect(desktopPureLaunchAppIntent("打开剪映")).toBe("jianying");
+    expect(desktopPureLaunchAppIntent("切换到谷歌浏览器")).toBe("chrome");
+    // 复合指令与非白名单/敏感指令必须返回 undefined
+    expect(desktopPureLaunchAppIntent("打开汽水音乐，播放童话")).toBeUndefined();
+    expect(desktopPureLaunchAppIntent("打开记事本输入hello")).toBeUndefined();
+    expect(desktopPureLaunchAppIntent("打开微信给张三发消息")).toBeUndefined();
+    expect(desktopPureLaunchAppIntent("打开powershell")).toBeUndefined();
+    expect(desktopPureLaunchAppIntent("打开终端")).toBeUndefined();
+    expect(desktopPureLaunchAppIntent("打开记事本然后关闭")).toBeUndefined();
   });
 
   it("desktopLiveAskSchema 允许复杂窗口最长 12000 字符的 controls", () => {

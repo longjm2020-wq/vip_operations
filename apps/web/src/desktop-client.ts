@@ -1,3 +1,7 @@
+import {
+  desktopLaunchableApps,
+  type DesktopLaunchableApp,
+} from "../../../packages/contracts/src/assistant-desktop.js";
 import { assistantWebsiteUrl } from "../../../packages/contracts/src/assistant-web-command.js";
 import { localCollectorUrl } from "../../../packages/contracts/src/competitor-local.js";
 
@@ -54,6 +58,9 @@ declare global {
       skillCache?: true;
       liveOcr?: true;
       liveStreamBridge?: true;
+      liveQuickLaunch?: true;
+      wakeTaskPoll?: true;
+      liveFrameOcrToggle?: true;
       dynamicWindowTracking?: true;
       employeeAgents?: true;
       localSessionHub?: true;
@@ -1716,6 +1723,76 @@ export function canUseLiveStreamBridge() {
   return isDesktopClient() && window.xutiDesktop?.liveStreamBridge === true;
 }
 
+/** 当前桌面端是否支持本机 L0 秒开白名单应用（v1.24.5+）。 */
+export function canUseLiveQuickLaunch() {
+  return isDesktopClient() && window.xutiDesktop?.liveQuickLaunch === true;
+}
+
+/** 当前桌面端是否支持任务创建后零轮询即时唤醒（v1.24.5+）。 */
+export function canWakeDesktopTaskPoll() {
+  return isDesktopClient() && window.xutiDesktop?.wakeTaskPoll === true;
+}
+
+/** 当前桌面端是否支持实况抓帧 includeOcr 开关（v1.24.5+，避免向旧版发送未知键）。 */
+export function canToggleLiveFrameOcr() {
+  return isDesktopClient() && window.xutiDesktop?.liveFrameOcrToggle === true;
+}
+
+export type LiveLaunchAppResult = {
+  launched: boolean;
+  switched?: boolean;
+  app: string;
+  label: string;
+};
+
+/** 通过本机受控白名单桥接直接打开或唤醒桌面应用（跳过云端队列与视觉模型）。 */
+export function launchDesktopAppDirect(
+  app: DesktopLaunchableApp,
+  signal?: AbortSignal,
+) {
+  const bridge =
+    typeof window !== "undefined" ? window.chrome?.webview : undefined;
+  if (!canUseLiveQuickLaunch() || !bridge) {
+    return Promise.reject(new Error("当前桌面端版本不支持本机秒开应用"));
+  }
+  if (!desktopLaunchableApps.includes(app)) {
+    return Promise.reject(new Error("不允许自动启动非白名单应用"));
+  }
+  return requestDesktopBridge<LiveLaunchAppResult>(
+    bridge,
+    { action: "live-launch-app", app },
+    {
+      timeout: 8000,
+      timeoutMessage: "本机秒开应用超时",
+      failureMessage: "未能在本机打开目标应用",
+      valid: (v): v is LiveLaunchAppResult =>
+        typeof v === "object" &&
+        v !== null &&
+        (v as LiveLaunchAppResult).launched === true &&
+        typeof (v as LiveLaunchAppResult).label === "string",
+    },
+    signal,
+  );
+}
+
+/** 新任务入队后即时唤醒本机桌面端轮询（静默容错，旧版客户端直接跳过）。 */
+export function wakeDesktopTaskPoll() {
+  const bridge =
+    typeof window !== "undefined" ? window.chrome?.webview : undefined;
+  if (!canWakeDesktopTaskPoll() || !bridge) return;
+  void requestDesktopBridge<{ woken: boolean }>(
+    bridge,
+    { action: "wake-task-poll" },
+    {
+      timeout: 3000,
+      timeoutMessage: "唤醒本机任务轮询超时",
+      failureMessage: "未能唤醒本机任务轮询",
+      valid: (v): v is { woken: boolean } =>
+        typeof v === "object" && v !== null && (v as { woken: boolean }).woken === true,
+    },
+  ).catch(() => {});
+}
+
 function requireLiveStreamBridge() {
   const bridge =
     typeof window !== "undefined" ? window.chrome?.webview : undefined;
@@ -1744,16 +1821,26 @@ export function getLivePerceptionStatus(signal?: AbortSignal) {
   );
 }
 
-/** 抓取当前活动窗口一帧自适应体积 JPEG + 实时本机 OCR 文字块。 */
+/** 抓取当前活动窗口一帧自适应体积 JPEG + 实时本机 OCR 文字块（includeOcr 仅在新版客户端生效）。 */
 export function captureLiveStreamFrame(
   maxWidth = 960,
   maxBytes = 44000,
   signal?: AbortSignal,
+  includeOcr?: boolean,
 ) {
   const bridge = requireLiveStreamBridge();
+  const payload: Record<string, unknown> = {
+    action: "live-stream-frame",
+    maxWidth,
+    maxBytes,
+  };
+  // 严格向后兼容：仅当桌面端显式声明支持 includeOcr 时才传递，避免旧版 v1.24.3/1.24.4 拒绝未知字段
+  if (canToggleLiveFrameOcr() && typeof includeOcr === "boolean") {
+    payload.includeOcr = includeOcr;
+  }
   return requestDesktopBridge<LiveStreamFrame>(
     bridge,
-    { action: "live-stream-frame", maxWidth, maxBytes },
+    payload,
     {
       timeout: 8000,
       timeoutMessage: "读取实时窗口画面超时",

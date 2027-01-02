@@ -1,10 +1,10 @@
 {
-  "version": "1.24.4",
+  "version": "1.24.5",
   "platform": "win-x64",
-  "sha256": "dfde786f982b73452aef7eabe0de166983012a82ac6e34d5b0eceea680a87441",
-  "setupSha256": "4385c27672cc03733b86410ea0c9d47e9375bea915a46144518d1b7da4dcb12f",
+  "sha256": "bb43b8b4e517286c8c445bcecf5ae2ba1d33d919deb8b35dae1d211df2827f24",
+  "setupSha256": "2b663c93eb5d8047363e2d8126cd6d9ba17e867a9419cc577bba7d38c3523a0a",
   "sources": {
-    "apps/desktop/XutiDesktop.cs": "ad54eb2019c4743f0bcc061e05760fe49eaefc43894dd9e983d8cf29e28616a0",
+    "apps/desktop/XutiDesktop.cs": "a1fad869137369c2a518f7745765e6aed7590af6dbadcb4aba91128796519232",
     "apps/desktop/PortableSkillsSetup.cs": "d8d2152bf8aa492ba47c53fa9c2bc4d9cc1c4481848caa024ce1dfe9f06a9317",
     "apps/desktop/skills/create-xuti-ecommerce-images/SKILL.md": "c37439c35e02375071b05c14c0cc0840bc9af6d481a927285ceaa07ee53fb005",
     "apps/desktop/skills/create-xuti-ecommerce-images/agents/openai.yaml": "6d399296c8af2808212835699c6e391cc6c202185d146d967e05997c45119dda",
@@ -63,12 +63,12 @@
     "apps/desktop/DesktopUpdater.cs": "54f56add948757d459ff9c1802618e1c783ab2f32b2ececd40d992dcc4bf8445",
     "apps/desktop/LocalSessionHub.cs": "84b2d26056bd2d0d62ba718998e71000361c0276c9e80e3a895d85c3196397a9",
     "apps/desktop/ChromeDevToolsBridge.cs": "ed25ecea27d44b168ed1c84711e6eda73a83337baf942945433f1379bffeb2ec",
-    "apps/desktop/DesktopShell.cs": "2209798185cd18233d4ef12f1c3142842a87d167d5ae5c1e51943ffd4873463b",
+    "apps/desktop/DesktopShell.cs": "f1c35f4f579066463fccd234ece9f9a44b5b5deb69714958a6fd123ddc70b925",
     "apps/desktop/xuti-icon.png": "a625b3aafc51428ff8af23a3352ecb859b3ea9ab164915eaf40757a704884fc5",
     "apps/desktop/app.manifest": "c58b06b9ed978a75dddc988e2e2fcde120675c3ac0554cc1e45b20076f3ee68d",
     "apps/desktop/启动小序.cmd": "4ea0d09b231966f86284ea78560ef38fa6ad7eb56d3312ba7f391fe3795e75ef",
-    "apps/desktop/README.txt": "131c759c16d9b8ffe623afec412327276c3d1403d4102875b3dc9bf0a0624f6a",
-    "apps/desktop/version.json": "959c14a2129468be4baf7c75f336570ef1559183d19dd59cc5594a7c4f219eb3",
+    "apps/desktop/README.txt": "bc7c8753ed7629708cdaa07a90763abd668b4e9a852d03e288104b8ecfccf154",
+    "apps/desktop/version.json": "d488924e80e61ecc3b4bf47a971aef45bde93db576dd3f2e55185c61180cebfa",
     "scripts/build-desktop.mjs": "9de6d30994c6ecdb71d6a841e860deb69959dce0906e18c60d5f4cede28f5690",
     "scripts/desktop-artifact.mjs": "15cb758ccb924108c9d81d917a61e70db7ad862a4b6e34bf6e9e00ea0bc5954a"
   }
