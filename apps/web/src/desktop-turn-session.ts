@@ -268,6 +268,41 @@ export class TurnSession {
         return;
       }
       if (text.length > 600) throw Error("看屏提问请控制在 600 字内");
+      if (
+        /(?:联网|上网|网上|从互联网)(?:搜索|查询|查一下|搜一下|找一下|看看)|(?:查一下|搜一下|看看|说说)(?:今天|今日|最新|最近).*(?:新闻|资讯|头条|天气|汇率|股价|热搜)/u.test(
+          text,
+        ) &&
+        !/按钮|圈出|标出|点哪|窗口|屏幕/u.test(text)
+      ) {
+        const searchQuery = text
+          .replace(/^(?:小序[，, ]*)?(?:请|帮我|麻烦)?(?:联网|上网|网上|从互联网)?(?:搜索|查询|查一下|搜一下|看看|说说)/u, "")
+          .trim() || text;
+        const webRes = await api(
+          "/my-workspace/assistant/desktop/live-stream/search",
+          "POST",
+          { query: searchQuery.slice(0, 200) },
+          undefined,
+          { signal },
+        );
+        if (!active()) return;
+        const items: Array<{ title: string; snippet: string }> = Array.isArray(
+          webRes?.data?.items,
+        )
+          ? webRes.data.items
+          : [];
+        const reply =
+          items.length > 0
+            ? items
+                .slice(0, 2)
+                .map((it) =>
+                  `${it.title}${it.snippet ? "：" + it.snippet.slice(0, 68) : ""}`,
+                )
+                .join("。")
+            : `暂未查到关于「${searchQuery.slice(0, 24)}」的最新公开资讯。`;
+        this.cb.caption("model", reply);
+        this.speak(reply);
+        return;
+      }
       const frame = await readWindow(signal);
       if (!active()) return;
       if (

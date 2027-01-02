@@ -308,6 +308,106 @@ export async function searchPublicWebSnippets(
   }
 }
 
+function extractXmlTag(block: string, tag: string): string {
+  const re = new RegExp(
+    `<${tag}[^>]*>(?:<!\\[CDATA\\[([\\s\\S]*?)\\]\\]>|([\\s\\S]*?))</${tag}>`,
+    "i",
+  );
+  const m = re.exec(block);
+  if (!m) return "";
+  return decodeHtmlEntities((m[1] ?? m[2] ?? "").trim());
+}
+
+/** 免密钥公开 Bing Web/News RSS 检索（毫秒级响应、带发布时间、0 额外 API 扣费）。 */
+export async function searchBingRssSnippets(
+  rawQuery: string,
+  signal: AbortSignal,
+): Promise<PublicSearchSnippet[]> {
+  const isNewsLike =
+    /新闻|资讯|头条|最新|今天|今日|热搜|快讯|动态|行情|股价|汇率|天气/u.test(
+      rawQuery,
+    );
+  const endpoints = isNewsLike
+    ? [
+        `https://www.bing.com/news/search?q=${encodeURIComponent(rawQuery)}&setlang=zh-CN&format=rss`,
+        `https://www.bing.com/search?q=${encodeURIComponent(rawQuery)}&setlang=zh-CN&format=rss`,
+      ]
+    : [
+        `https://www.bing.com/search?q=${encodeURIComponent(rawQuery)}&setlang=zh-CN&format=rss`,
+      ];
+
+  const collected: PublicSearchSnippet[] = [];
+  for (const endpoint of endpoints) {
+    if (collected.length >= 6) break;
+    try {
+      const res = await fetch(endpoint, {
+        method: "GET",
+        signal: AbortSignal.any([signal, AbortSignal.timeout(5500)]),
+        headers: {
+          "User-Agent":
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36",
+          Accept: "application/rss+xml,application/xml,text/xml;q=0.9,*/*;q=0.8",
+          "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+        },
+      });
+      if (!res.ok) continue;
+      const xml = (await res.text()).slice(0, 200_000);
+      const itemRegex = /<item\b[^>]*>([\s\S]*?)<\/item>/gi;
+      let match: RegExpExecArray | null;
+      while ((match = itemRegex.exec(xml)) !== null && collected.length < 6) {
+        const block = match[1] ?? "";
+        const title = extractXmlTag(block, "title").slice(0, 160);
+        const link = sanitizePublicUrl(extractXmlTag(block, "link"));
+        const snippet = extractXmlTag(block, "description").slice(0, 240);
+        const pubDate = extractXmlTag(block, "pubDate").slice(0, 40);
+        if (!title || !link) continue;
+        if (!collected.some((item) => item.url === link)) {
+          collected.push({
+            title,
+            url: link,
+            snippet,
+            ...(pubDate ? { meta: pubDate } : {}),
+          });
+        }
+      }
+    } catch {
+      /* 单路 RSS 超时静默回退另一公开源 */
+    }
+  }
+  return collected;
+}
+
+/**
+ * 实况副驾专用低延迟免扣费实时公开检索：
+ * 并发聚合公开搜索摘要（GitHub / Bing RSS / DuckDuckGo HTML），零收费 API 依赖、不阻塞实时语音流。
+ */
+export async function searchLivePublicWeb(
+  rawQuery: string,
+  signal: AbortSignal,
+): Promise<PublicSearchSnippet[]> {
+  const clean = rawQuery.trim().slice(0, 240);
+  if (!clean) return [];
+
+  if (isGitHubRepoQuery(clean)) {
+    const gh = await searchGitHubRepositories(clean, signal);
+    if (gh.length > 0) return gh.slice(0, 6);
+  }
+
+  const [rssList, ddgList] = await Promise.all([
+    searchBingRssSnippets(clean, signal),
+    searchPublicWebSnippets(clean, signal),
+  ]);
+
+  const merged: PublicSearchSnippet[] = [];
+  for (const item of [...rssList, ...ddgList]) {
+    if (merged.length >= 6) break;
+    if (!merged.some((existing) => existing.url === item.url)) {
+      merged.push(item);
+    }
+  }
+  return merged;
+}
+
 function formatFallbackSnippetsReply(
   query: string,
   snippets: PublicSearchSnippet[],

@@ -47,6 +47,7 @@ import {
   exchangeDesktopLiveWebRtcSdp,
   getDesktopLiveStreamStatus,
   revokeDesktopLiveStreamToken,
+  searchDesktopLiveWeb,
 } from "./desktop-live-stream.js";
 
 @Controller("api/v1/my-workspace/assistant/desktop")
@@ -144,6 +145,14 @@ export class AssistantDesktopController {
   ) {
     res.setHeader("Cache-Control", "private, no-store");
     return revokeDesktopLiveStreamToken(context(r), input);
+  }
+  @Post("live-stream/search") async liveStreamSearch(
+    @Req() r: AuthRequest,
+    @Body() input: unknown,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    res.setHeader("Cache-Control", "private, no-store");
+    return searchDesktopLiveWeb(context(r), input);
   }
   @Post("devices/:id/revoke") async revoke(
     @Req() r: AuthRequest,

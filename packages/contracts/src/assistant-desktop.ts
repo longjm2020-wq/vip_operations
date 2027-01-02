@@ -715,6 +715,26 @@ export const desktopLiveStreamRevokeSchema = z
   })
   .strict();
 
+/** 实况副驾免额外扣费实时公开网页/GitHub 联网检索请求契约。 */
+export const desktopLiveSearchRequestSchema = z
+  .object({
+    query: z.string().trim().min(1).max(240),
+  })
+  .strict();
+
+export type DesktopLiveSearchItem = {
+  title: string;
+  url: string;
+  snippet: string;
+  meta?: string;
+};
+
+export type DesktopLiveSearchResult = {
+  query: string;
+  searchedAt: string;
+  items: DesktopLiveSearchItem[];
+};
+
 export type DesktopLiveStreamStatus = {
   configured: boolean;
   source?: "env" | "relay";

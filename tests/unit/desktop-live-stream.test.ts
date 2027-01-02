@@ -7,6 +7,7 @@ import {
   getDesktopLiveStreamStatus,
   LIVE_SAFE_KEYS,
   revokeDesktopLiveStreamToken,
+  searchDesktopLiveWeb,
 } from "../../apps/api/src/modules/workspace/desktop-live-stream.js";
 import {
   desktopLiveAskSchema,
@@ -132,6 +133,7 @@ describe("Gemini Live v1beta desktop live stream", () => {
       "press_shortcut_key",
       "scroll_screen",
       "propose_desktop_action",
+      "search_web",
     ]);
     expect(calls[1].url).toBe(
       "https://generativelanguage.googleapis.com/v1beta/interactions/inter_live_001/auth_tokens",
@@ -580,6 +582,7 @@ describe("Gemini Live v1beta desktop live stream", () => {
       "press_shortcut_key",
       "scroll_screen",
       "propose_desktop_action",
+      "search_web",
     ]);
     expect(decls[0]?.parameters.type).toBe("OBJECT");
     expect(decls[0]?.parameters.properties.x?.type).toBe("INTEGER");
@@ -880,5 +883,36 @@ describe("Gemini Live v1beta desktop live stream", () => {
     expect(DEFAULT_LIVE_SYSTEM_INSTRUCTION).toContain("press_shortcut_key");
     expect(DEFAULT_LIVE_SYSTEM_INSTRUCTION).toContain("scroll_screen");
     expect(DEFAULT_LIVE_SYSTEM_INSTRUCTION).toContain("propose_desktop_action");
+    expect(DEFAULT_LIVE_SYSTEM_INSTRUCTION).toContain("search_web");
+  });
+
+  it("searchDesktopLiveWeb 解析公开 RSS 摘要返回免扣费实时检索结果", async () => {
+    const sampleRss = `<?xml version="1.0" encoding="utf-8"?>
+      <rss version="2.0"><channel>
+        <item>
+          <title>2027 服装供应链智能制造峰会最新动态</title>
+          <link>https://news.example.com/apparel-2027</link>
+          <description>聚焦柔性快反与 AI 企划协同。</description>
+          <pubDate>Sat, 02 Jan 2027 12:00:00 GMT</pubDate>
+        </item>
+      </channel></rss>`;
+    globalThis.fetch = vi.fn(async (url: string | URL | Request) => {
+      const u = String(url);
+      if (u.includes("format=rss")) {
+        return new Response(sampleRss, { status: 200 });
+      }
+      return new Response("<html></html>", { status: 200 });
+    }) as typeof fetch;
+
+    const res = await searchDesktopLiveWeb(mockActorContext, {
+      query: "最新服装行业资讯",
+    });
+    expect(res.query).toBe("最新服装行业资讯");
+    expect(res.items.length).toBe(1);
+    expect(res.items[0]).toMatchObject({
+      title: "2027 服装供应链智能制造峰会最新动态",
+      url: "https://news.example.com/apparel-2027",
+      snippet: "聚焦柔性快反与 AI 企划协同。",
+    });
   });
 });

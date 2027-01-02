@@ -41,11 +41,14 @@ const callbacks = () => ({
   stop: vi.fn(),
 });
 let socket: MockSocket;
+const rememberSocket = (instance: MockSocket) => {
+  socket = instance;
+};
 class MockSocket {
   static OPEN = 1;
   readyState = 1;
   constructor() {
-    socket = this;
+    rememberSocket(this);
   }
   send = vi.fn();
   close = vi.fn();
@@ -438,6 +441,65 @@ it("仅把实际推送的画面编号交给本机，漏传坐标不点窗口中�
       { timeout: 4000 },
     );
     expect(onDirectAction).toHaveBeenCalledTimes(1);
+  } finally {
+    s.stop();
+  }
+});
+it("实况副驾收到 search_web 工具调用时调用免扣费联网接口并回传 function_result", async () => {
+  mocks.api.mockImplementation(async (path: string) => {
+    if (path.endsWith("/live-stream/search")) {
+      return {
+        data: {
+          query: "今日科技头条",
+          searchedAt: "2027-01-02T13:20:00.000Z",
+          items: [
+            {
+              title: "AI 桌面协同架构发布",
+              url: "https://tech.example.org/post/1",
+              snippet: "支持实时语音看屏与零扣费公开网页检索。",
+              meta: "2027-01-02",
+            },
+          ],
+        },
+      };
+    }
+    return {
+      data: {
+        interactionId: "test",
+        authToken: "token",
+        relayWsPath: "/api/v1/my-workspace/assistant/desktop/live-stream/relay",
+        relayTicket: "ticket",
+      },
+    };
+  });
+
+  const s = new SkydiveLiveSession({
+    onChange: vi.fn(),
+    onProposeAction: vi.fn(),
+  });
+  try {
+    await s.start({ route: "live", deviceId: "local" });
+    socket.emit({ event_type: "xuti.relay_ready" });
+    socket.emit({
+      event_type: "function_call",
+      call_id: "web-1",
+      name: "search_web",
+      arguments: { query: "今日科技头条" },
+    });
+    await vi.waitFor(() =>
+      expect(
+        socket.send.mock.calls.some((c) => {
+          const msg = JSON.parse(c[0]);
+          return (
+            msg.event_type === "function_result" &&
+            msg.call_id === "web-1" &&
+            msg.name === "search_web" &&
+            msg.is_error === false &&
+            msg.result?.count === 1
+          );
+        }),
+      ).toBe(true),
+    );
   } finally {
     s.stop();
   }
