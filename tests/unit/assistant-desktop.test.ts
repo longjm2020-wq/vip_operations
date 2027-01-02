@@ -3052,6 +3052,74 @@ describe("paired desktop task execution", () => {
     expect(afterRevoke.devices.map((d) => d.name)).toEqual(["WIN-20210729NJX"]);
   });
 
+  it.each(["changed", "alternative", "steer", "stalled", "sensitive", "loading"] as const)(
+    "recovers on fresh observations without replaying input (%s)", async (scenario) => {
+      const d = await paired();
+      const auth=await setDesktopAuthorization(actor(), d.deviceId, true);
+      const task = await queueDesktopTask(actor(), {
+        deviceId:d.deviceId, requestId:randomUUID(), executionMode:"drive",
+        instruction:"在当前软件搜索样衣并查看结果",
+      });
+      const w={id:randomUUID(),title:"样衣库",application:"editor"};
+      await desktopControl(actor(),task.id,{action:"allow",authorizationId:auth.authorizationId!,windowId:w.id,window:w.title,application:w.application},d.deviceId);
+      const image=await shot();
+      const frame=(frameHash="fedcba9876543210")=>({
+        requestId:randomUUID(),application:w.application,window:w.title,windows:[w],
+        windowId:w.id,fastPermit:true,frameHash,
+      });
+      const plan=(data:unknown)=>planDesktop(actor(),d.deviceId,task.id,data);
+      const ack=(commandId:string)=>acknowledgeDesktop(actor(),d.deviceId,task.id,{commandId,outcome:"ok",note:"已执行"});
+      const type={kind:"type",text:"样衣",description:"输入关键词"};
+      let action:object=type;
+      const run=vi.fn(async (_url:unknown,_init?:RequestInit)=>model(action));
+      vi.stubGlobal("fetch",run);
+      const first=await plan({...image,...frame()});
+      expect(first.command?.action.kind).toBe("type");
+      expect(first.command).not.toHaveProperty("observation");
+      const pending=await plan({...image,...frame()});
+      expect(pending.command?.id).toBe(first.command?.id);
+      expect(pending.command).not.toHaveProperty("observation");
+      expect(await ack(first.command!.id)).toMatchObject({status:"RUNNING"});
+      if(scenario==="sensitive"){
+        action={kind:"handoff",description:"正在加载，请登录后继续"};
+        expect(await plan({...image,...frame()})).toMatchObject({task:{status:"NEEDS_USER"},command:null});
+        return;
+      }
+      action=scenario==="loading"?{kind:"handoff",description:"页面正在加载中"}:{...type,description:"再次键入"};
+      const second=await plan({...image,...frame()});
+      expect(second.command?.action.kind).toBe("wait");
+      expect(await ack(second.command!.id)).toMatchObject({status:"RUNNING"});
+      if(scenario==="loading" || scenario==="stalled"){
+        const maxWaits=scenario==="loading"?3:2;
+        for(let i=1;i<maxWaits;i++){
+          const wait=await plan({...image,...frame()});
+          expect(wait.command?.action.kind).toBe("wait");
+          await ack(wait.command!.id);
+        }
+        expect(await plan({...image,...frame()})).toMatchObject({command:null,task:{status:"NEEDS_USER"}});
+        return;
+      }
+      if(scenario==="steer"){
+        await desktopControl(actor(),task.id,{action:"steer",note:"在第二栏再输入一次",source:"voice"});
+      }
+      if(scenario==="alternative"){
+        const escalation=await plan({...frame(),textOnly:true,controls:"搜索框"});
+        expect(escalation).toMatchObject({command:null,needVision:true});
+        expect(run).toHaveBeenCalledTimes(2);
+        action={kind:"click",button:"left",x:510,y:310,description:"查看匹配的商品"};
+      }
+      const next=await plan({...image,...frame(scenario==="changed"?"0123456789abcdef":undefined)});
+      expect(next.command?.action.kind).toBe(scenario==="alternative"?"click":"type");
+      const body=String(run.mock.calls.at(-1)?.[1]?.body);
+      expect(body).not.toContain("observation");
+      expect(body).not.toContain("fedcba9876543210");
+      if(scenario==="alternative")expect(body).toContain("已拦截重复输入");
+      await ack(next.command!.id);
+      action={kind:"done",description:"已核对结果"};
+      expect(await plan({...image,...frame("1111222233334444")})).toMatchObject({task:{status:"DONE"},command:null});
+    },
+  );
+
   it.each(["launch", "switch"] as const)("continues compound desktop work after fast %s, verifies completion and suppresses relaunch", async (scenario) => {
     const d = await paired();
     const auth = await setDesktopAuthorization(actor(), d.deviceId, true);
