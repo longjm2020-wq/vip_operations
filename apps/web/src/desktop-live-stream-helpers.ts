@@ -197,3 +197,15 @@ export function extractLiveAudioBase64(
   }
   return raw;
 }
+
+// Reject incomplete, fractional and pixel-space guesses instead of defaulting
+// to the center of the window or clipping a bad estimate to an edge.
+export function livePoint(args: Record<string,unknown>) {
+  const parse = (value:unknown) => {
+    const n = typeof value==="string" && /^\d{1,4}$/.test(value.trim()) ? Number(value) : value;
+    if(typeof n!=="number" || !Number.isInteger(n) || n<0 || n>1000)
+      throw Error("请按最新窗口刻度重新定位，x、y 必须同时为 0 至 1000 的整数。");
+    return n;
+  };
+  return {x:parse(args.x),y:parse(args.y)};
+}

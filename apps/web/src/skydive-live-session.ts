@@ -4,7 +4,7 @@
  * 链路：
  * - 音频采集：复用 `/realtime-pcm-capture.js`（16kHz PCM16 20ms），攒够 5 帧（100ms）合并发送，降低开销；
  * - 网络传输：优先通过服务端免代理 WebSocket 中继 `relayWsPath`（单次票据鉴权），国内免代理直连；
- * - 看屏推流：每 1000ms 调用本机 `captureLiveStreamFrame(960, 44000)`，结合智能帧差去重推送活动窗口 JPEG；
+ * - 看屏推流：每 1000ms 调用本机 `captureLiveStreamFrame(1280, 96000)`，结合智能帧差去重推送活动窗口 JPEG；
  * - 音频播放：24kHz PCM16 无间隙排播，支持 `output.interrupted` 毫秒级打断清空队列；
  * - 工具闭环：`highlight_screen_area` 直接画透明穿透激光框，`propose_desktop_action` 安全派发或纠偏电脑任务；
  * - 后台常驻：最小化主工作台窗口绝不断开，仅在主动停止、`pagehide` 或连接异常时清理资源并吊销临时令牌。
@@ -26,6 +26,7 @@ import {
   syncSkydiveHudLiveState,
 } from "./desktop-client.js";
 import {
+  livePoint,
   buildLiveRelayWsUrl,
   buildSilentPcm16kBase64,
   computeLiveFrameFingerprint,
@@ -134,7 +135,7 @@ export interface SkydiveLiveSessionCallbacks {
     app: DesktopLaunchableApp,
   ) => Promise<SkydiveLiveLaunchOutcome>;
   onDirectAction?: (
-    payload: SkydiveLiveDirectActionPayload,
+    payload: SkydiveLiveDirectActionPayload & { frameId?: string },
   ) => Promise<SkydiveLiveDirectActionOutcome>;
 }
 
@@ -207,6 +208,7 @@ export class SkydiveLiveSession {
   private readyTimer: number | null = null;
   private hudSyncTimer: number | null = null;
   private lastHudSyncAt = 0;
+  private sentFrameId?: string;
   private lastFrameFingerprint = "";
   private lastFramePushedAt = 0;
   private frameBusy = false;
@@ -571,7 +573,7 @@ export class SkydiveLiveSession {
     return `已输入：${desc}`;
   }
 
-  private async handleToolCall(msg: Record<string, unknown>) {
+  private async handleToolCall(msg: Record<string, unknown>, frameId?: string) {
     const callId = typeof msg.call_id === "string" ? msg.call_id : "";
     const name = typeof msg.name === "string" ? msg.name : "";
     const args =
@@ -595,8 +597,8 @@ export class SkydiveLiveSession {
         const stepHint = args.stepHint ? String(args.stepHint) : undefined;
         if (canUseLiveStreamBridge()) {
           await showLiveGuideHighlight({
-            x: Number(args.x ?? 500),
-            y: Number(args.y ?? 500),
+            ...livePoint(args),
+            frameId,
             w: args.w !== undefined ? Number(args.w) : 120,
             h: args.h !== undefined ? Number(args.h) : 56,
             label,
@@ -709,82 +711,79 @@ export class SkydiveLiveSession {
         typeof args.targetText === "string" && args.targetText.trim()
           ? args.targetText.trim().slice(0, 80)
           : undefined;
-      let payload: SkydiveLiveDirectActionPayload;
-      if (name === "click_screen_area") {
-        const btnRaw = String(args.button ?? "left");
-        const button =
-          btnRaw === "double" || btnRaw === "right" ? btnRaw : "left";
-        payload = {
-          kind: "click",
-          x: Number(args.x ?? 500),
-          y: Number(args.y ?? 500),
-          button,
-          ...(targetText ? { targetText } : {}),
-          description: desc,
-        };
-      } else if (name === "type_into_screen") {
-        const text = String(args.text ?? "");
-        if (!text) {
-          this.sendJson({
-            event_type: "function_result",
-            call_id: callId,
-            name,
-            is_error: true,
-            result: { ok: false, executed: false, error: "输入文字为空" },
-          });
-          return;
-        }
-        const hasCoords =
-          args.x !== undefined &&
-          args.y !== undefined &&
-          Number.isFinite(Number(args.x)) &&
-          Number.isFinite(Number(args.y));
-        payload = {
-          kind: "type",
-          text,
-          ...(hasCoords ? { x: Number(args.x), y: Number(args.y) } : {}),
-          ...(args.pressEnter !== undefined
-            ? { pressEnter: Boolean(args.pressEnter) }
-            : {}),
-          ...(targetText ? { targetText } : {}),
-          description: desc,
-        };
-      } else if (name === "press_shortcut_key") {
-        const key = String(args.key ?? "")
-          .trim()
-          .toUpperCase();
-        if (!key) {
-          this.sendJson({
-            event_type: "function_result",
-            call_id: callId,
-            name,
-            is_error: true,
-            result: { ok: false, executed: false, error: "快捷键名称为空" },
-          });
-          return;
-        }
-        payload = {
-          kind: "key",
-          key,
-          description: desc,
-        };
-      } else {
-        const dir = String(args.direction ?? "down") === "up" ? "up" : "down";
-        payload = {
-          kind: "scroll",
-          x: Number(args.x ?? 500),
-          y: Number(args.y ?? 500),
-          direction: dir,
-          amount:
-            args.amount !== undefined
-              ? Math.max(1, Math.min(6, Math.round(Number(args.amount))))
-              : 3,
-          description: desc,
-        };
-      }
-
       try {
-        const res = await this.callbacks.onDirectAction(payload);
+        let payload: SkydiveLiveDirectActionPayload;
+        if (name === "click_screen_area") {
+          const btnRaw = String(args.button ?? "left");
+          const button =
+            btnRaw === "double" || btnRaw === "right" ? btnRaw : "left";
+          payload = {
+            kind: "click",
+            ...livePoint(args),
+            button,
+            ...(targetText ? { targetText } : {}),
+            description: desc,
+          };
+        } else if (name === "type_into_screen") {
+          const text = String(args.text ?? "");
+          if (!text) {
+            this.sendJson({
+              event_type: "function_result",
+              call_id: callId,
+              name,
+              is_error: true,
+              result: { ok: false, executed: false, error: "输入文字为空" },
+            });
+            return;
+          }
+          const hasCoords = args.x !== undefined || args.y !== undefined;
+          payload = {
+            kind: "type",
+            text,
+            ...(hasCoords ? livePoint(args) : {}),
+            ...(args.pressEnter !== undefined
+              ? { pressEnter: Boolean(args.pressEnter) }
+              : {}),
+            ...(targetText ? { targetText } : {}),
+            description: desc,
+          };
+        } else if (name === "press_shortcut_key") {
+          const key = String(args.key ?? "")
+            .trim()
+            .toUpperCase();
+          if (!key) {
+            this.sendJson({
+              event_type: "function_result",
+              call_id: callId,
+              name,
+              is_error: true,
+              result: { ok: false, executed: false, error: "快捷键名称为空" },
+            });
+            return;
+          }
+          payload = {
+            kind: "key",
+            key,
+            description: desc,
+          };
+        } else {
+          const dir = String(args.direction ?? "down") === "up" ? "up" : "down";
+          payload = {
+            kind: "scroll",
+            ...livePoint(args),
+            direction: dir,
+            amount:
+              args.amount !== undefined
+                ? Math.max(1, Math.min(6, Math.round(Number(args.amount))))
+                : 3,
+            description: desc,
+          };
+        }
+
+        const res = await this.callbacks.onDirectAction({
+          ...payload,
+          ...(frameId ? { frameId } : {}),
+        });
         if (res.targetNotFound) {
           const frameUpdated = await this.refreshFrameAfterAction(120);
           const label =
@@ -935,6 +934,8 @@ export class SkydiveLiveSession {
         });
       } catch (err) {
         const errMsg = (err as Error).message;
+        if (/画面|坐标|落点|重新定位/.test(errMsg))
+          await this.refreshFrameAfterAction(80);
         this.appendCaption(
           `direct-err-${callId}`,
           "model",
@@ -1106,9 +1107,10 @@ export class SkydiveLiveSession {
       if (evType === "function_call") {
         // 截断模型在发 toolCall 前可能抢跑缓冲的语音，杜绝操作前误报完成
         this.clearPlayback();
+        const frameId = this.sentFrameId;
         this.pendingTools++;
         this.toolQueue = this.toolQueue
-          .then(() => this.handleToolCall(msg))
+          .then(() => this.handleToolCall(msg, frameId))
           .catch(() => {
             if (!this.closed)
               this.appendCaption(
@@ -1169,7 +1171,7 @@ export class SkydiveLiveSession {
     }
     this.frameBusy = true;
     try {
-      const frame = await captureLiveStreamFrame(960, 44000, undefined, false);
+      const frame = await captureLiveStreamFrame(1280, 96000, undefined, false);
       if (
         this.closed ||
         this.turns ||
@@ -1206,6 +1208,7 @@ export class SkydiveLiveSession {
           mime_type: "image/jpeg",
         });
         if (sent) {
+          this.sentFrameId = frame.frameId;
           this.lastFrameFingerprint = fingerprint;
           this.lastFramePushedAt = nowMs;
           return true;
@@ -1256,6 +1259,7 @@ export class SkydiveLiveSession {
     this.captions = [];
     this.watchingWindow = "";
     this.lastFrameFingerprint = "";
+    this.sentFrameId = undefined;
     this.lastFramePushedAt = 0;
     this.phase = "connecting";
     this.emit(true);

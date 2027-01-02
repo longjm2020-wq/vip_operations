@@ -138,6 +138,10 @@ static partial class ShellPolicy {
             if(d.ContainsKey("command") && !new[]{"back","forward","reload","new-tab","close-tab","popout"}.Contains(AssistantForm.S(d,"command"))) throw new Exception("不支持的浏览器指令");
             return d;
         }
+        if((action=="live-desktop-action" || action=="live-guide-highlight") && d.ContainsKey("frameId")) {
+            Guid captured;
+            if(!Guid.TryParse(AssistantForm.S(d,"frameId"),out captured))throw new Exception("画面编号无效");
+        }
         if(action=="theme") {
             if(d.Keys.Any(k=>!new[]{"channel","action","value"}.Contains(k))||!new[]{"light","dark"}.Contains(AssistantForm.S(d,"value"))) throw new Exception("主题无效");
         } else if(action=="live-stream-frame") {
@@ -153,7 +157,7 @@ static partial class ShellPolicy {
             if(!Native.IsWhitelistApp(AssistantForm.S(d,"app"))) throw new Exception("不允许自动启动非白名单应用");
         } else if(action=="live-desktop-action") {
             Guid id;
-            if(!Guid.TryParse(AssistantForm.S(d,"id"),out id)||d.Keys.Any(k=>!new[]{"channel","action","id","kind","x","y","button","text","pressEnter","key","direction","amount","description","targetText"}.Contains(k))) throw new Exception("请求无效");
+            if(!Guid.TryParse(AssistantForm.S(d,"id"),out id)||d.Keys.Any(k=>!new[]{"channel","action","id","kind","x","y","button","text","pressEnter","key","direction","amount","description","targetText","frameId"}.Contains(k))) throw new Exception("请求无效");
             string kind=AssistantForm.S(d,"kind");
             if(d.ContainsKey("description") && (!(d["description"] is string) || ((string)d["description"]).Length>160)) throw new Exception("操作说明无效");
             if(d.ContainsKey("targetText") && (!(d["targetText"] is string) || ((string)d["targetText"]).Length>80)) throw new Exception("目标文字参数无效");
@@ -192,7 +196,7 @@ static partial class ShellPolicy {
             if(!Guid.TryParse(AssistantForm.S(d,"id"),out id)||d.Keys.Any(k=>!new[]{"channel","action","id"}.Contains(k))) throw new Exception("请求无效");
         } else if(action=="live-guide-highlight") {
             Guid id;
-            if(!Guid.TryParse(AssistantForm.S(d,"id"),out id)||d.Keys.Any(k=>!new[]{"channel","action","id","x","y","w","h","label","stepHint"}.Contains(k))) throw new Exception("请求无效");
+            if(!Guid.TryParse(AssistantForm.S(d,"id"),out id)||d.Keys.Any(k=>!new[]{"channel","action","id","x","y","w","h","label","stepHint","frameId"}.Contains(k))) throw new Exception("请求无效");
             foreach(string coord in new[]{"x","y"}) {
                 if(!d.ContainsKey(coord)||!IsFiniteNumber(d[coord])||Convert.ToDouble(d[coord])<0||Convert.ToDouble(d[coord])>1000) throw new Exception("引导坐标无效");
             }
@@ -2098,7 +2102,7 @@ sealed class DesktopShell : Form {
             // No native object, token, filesystem or execution API is injected into any page.
             await core.AddScriptToExecuteOnDocumentCreatedAsync(@"(() => {
                 if (window !== window.top || location.origin !== 'https://vip-web-production.up.railway.app') return;
-                Object.defineProperty(window, 'xutiDesktop', {value: Object.freeze({version:'" + ShellPolicy.Version + @"',localBrowser:true,embeddedBrowser:true,embeddedBrowserChromeless:true,nativeUpdates:true,smoothUpdates:true,independentWork:true,smartApps:true,autoChild:" + (IsolatedWindows.Child||IsolatedWindows.Guest?"false":"true") + @",subscriptionEngines:true,subscriptionStreaming:true,subscriptionOptions:true,subscriptionQuota:true,subscriptionModels:true,subscriptionGlobal:true,antigravityVision:true,antigravitySearch:true,localDesktopVision:true,mediaControls:true,skillCache:true,liveOcr:true,liveStreamBridge:true,liveQuickLaunch:true,wakeTaskPoll:true,liveFrameOcrToggle:true,liveDirectControl:true,livePrecisionAssist:true,dynamicWindowTracking:true,employeeAgents:true,localSessionHub:true,localMediaIndex:true,localDetailStudio:true,localFaceLock:true,localFolderPicker:true,competitorCollector:true,desktopCopilot:true,skydiveHud:true,skydiveLiveHud:true,guideOverlay:true,voiceHotkey:true,mcpBridge:true,chromeDevTools:true,titleBarUpdate:true,fileSystemPermission:true,trayResident:true,portableSkills:true}), writable:false});
+                Object.defineProperty(window, 'xutiDesktop', {value: Object.freeze({version:'" + ShellPolicy.Version + @"',localBrowser:true,embeddedBrowser:true,embeddedBrowserChromeless:true,nativeUpdates:true,smoothUpdates:true,independentWork:true,smartApps:true,autoChild:" + (IsolatedWindows.Child||IsolatedWindows.Guest?"false":"true") + @",subscriptionEngines:true,subscriptionStreaming:true,subscriptionOptions:true,subscriptionQuota:true,subscriptionModels:true,subscriptionGlobal:true,antigravityVision:true,antigravitySearch:true,localDesktopVision:true,mediaControls:true,skillCache:true,liveOcr:true,liveStreamBridge:true,liveQuickLaunch:true,wakeTaskPoll:true,liveFrameOcrToggle:true,liveDirectControl:true,livePrecisionAssist:true,liveFrameBinding:true,dynamicWindowTracking:true,employeeAgents:true,localSessionHub:true,localMediaIndex:true,localDetailStudio:true,localFaceLock:true,localFolderPicker:true,competitorCollector:true,desktopCopilot:true,skydiveHud:true,skydiveLiveHud:true,guideOverlay:true,voiceHotkey:true,mcpBridge:true,chromeDevTools:true,titleBarUpdate:true,fileSystemPermission:true,trayResident:true,portableSkills:true}), writable:false});
                 let lastTheme;
                 const theme = () => {
                     const value=document.documentElement.dataset.theme;
@@ -2289,10 +2293,11 @@ sealed class DesktopShell : Form {
                         int fw, fh, somCount;
                         Rectangle fbounds;
                         List<OcrToken> tokens;
-                        string jpegB64 = Native.CaptureLiveFrameJpeg(targetWin, maxW, maxB, out fw, out fh, out fbounds, out tokens, out somCount, includeOcr, drawGrid);
+                        string jpegB64 = Native.CaptureLiveFrameJpeg(targetWin, maxW, maxB, out fw, out fh, out fbounds, out tokens, out somCount, includeOcr, drawGrid, id);
                         if(String.IsNullOrEmpty(jpegB64)) return (object)new{hasWindow=false,busy=false};
                         return (object)new {
                             hasWindow = true,
+                            frameId = id,
                             busy = false,
                             app = targetWin.App ?? "",
                             title = targetWin.Title ?? "",
@@ -2313,13 +2318,7 @@ sealed class DesktopShell : Form {
             }
             if(action=="live-guide-highlight") {
                 WindowChoice targetWin = Native.LiveTargetWindow(Handle);
-                Rectangle baseBounds = Screen.PrimaryScreen != null ? Screen.PrimaryScreen.WorkingArea : new Rectangle(0, 0, 1280, 720);
-                if(targetWin!=null) {
-                    Native.RECT liveR;
-                    if(Native.GetWindowRect(targetWin.Handle, out liveR) && liveR.Right - liveR.Left >= 100 && liveR.Bottom - liveR.Top >= 100) {
-                        baseBounds = Rectangle.FromLTRB(liveR.Left, liveR.Top, liveR.Right, liveR.Bottom);
-                    }
-                }
+                Rectangle baseBounds = Native.LiveGuideBounds(targetWin, AssistantForm.S(data,"frameId"));
                 int hx = Convert.ToInt32(Math.Round(Convert.ToDouble(data["x"])));
                 int hy = Convert.ToInt32(Math.Round(Convert.ToDouble(data["y"])));
                 int hw = data.ContainsKey("w") ? Convert.ToInt32(Math.Round(Convert.ToDouble(data["w"]))) : 96;

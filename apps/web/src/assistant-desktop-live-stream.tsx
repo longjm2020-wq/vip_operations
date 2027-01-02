@@ -31,6 +31,7 @@ import {
   type LiveStreamOcrToken,
 } from "./desktop-client";
 import {
+  livePoint,
   buildLiveRelayWsUrl,
   buildSilentPcm16kBase64,
   buildWsConnectEvent,
@@ -84,6 +85,7 @@ export function AssistantDesktopLiveStream({
 
   const ocrTimerRef = useRef<number | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const sentFrameId = useRef<string | undefined>(undefined);
   const wsFrameTimerRef = useRef<number | null>(null);
   const wsKeepaliveTimerRef = useRef<number | null>(null);
   const pcRef = useRef<RTCPeerConnection | null>(null);
@@ -146,8 +148,8 @@ export function AssistantDesktopLiveStream({
         try {
           if (canUseLiveStreamBridge()) {
             await showLiveGuideHighlight({
-              x: Number(args.x ?? 500),
-              y: Number(args.y ?? 500),
+              frameId:sentFrameId.current,
+              ...livePoint(args),
               w: args.w !== undefined ? Number(args.w) : 120,
               h: args.h !== undefined ? Number(args.h) : 56,
               label: String(args.label ?? "指点位置"),
@@ -253,8 +255,7 @@ export function AssistantDesktopLiveStream({
             const btn = String(args.button ?? "left");
             payload = {
               kind: "click",
-              x: Number(args.x ?? 500),
-              y: Number(args.y ?? 500),
+              ...livePoint(args),
               button: btn === "double" || btn === "right" ? btn : "left",
               ...(targetText ? { targetText } : {}),
               description: desc,
@@ -262,15 +263,11 @@ export function AssistantDesktopLiveStream({
           } else if (name === "type_into_screen") {
             const text = String(args.text ?? "");
             if (!text) throw new Error("输入文字为空");
-            const hasCoords =
-              args.x !== undefined &&
-              args.y !== undefined &&
-              Number.isFinite(Number(args.x)) &&
-              Number.isFinite(Number(args.y));
+            const hasCoords = args.x !== undefined || args.y !== undefined;
             payload = {
               kind: "type",
               text,
-              ...(hasCoords ? { x: Number(args.x), y: Number(args.y) } : {}),
+              ...(hasCoords ? livePoint(args) : {}),
               ...(args.pressEnter !== undefined
                 ? { pressEnter: Boolean(args.pressEnter) }
                 : {}),
@@ -284,14 +281,13 @@ export function AssistantDesktopLiveStream({
           } else {
             payload = {
               kind: "scroll",
-              x: Number(args.x ?? 500),
-              y: Number(args.y ?? 500),
+              ...livePoint(args),
               direction: String(args.direction ?? "down") === "up" ? "up" : "down",
               amount: args.amount !== undefined ? Number(args.amount) : 3,
               description: desc,
             };
           }
-          const res = await executeLiveDesktopAction(payload);
+          const res = await executeLiveDesktopAction({...payload,frameId:sentFrameId.current});
           const verified = res.executed && res.effectVerified !== false;
           if (!verified) {
             sendLiveEvent({
@@ -450,6 +446,7 @@ export function AssistantDesktopLiveStream({
   );
 
   const stopLiveStream = useCallback(() => {
+    sentFrameId.current=undefined;
     if (wsFrameTimerRef.current !== null) {
       window.clearInterval(wsFrameTimerRef.current);
       wsFrameTimerRef.current = null;
@@ -631,11 +628,11 @@ export function AssistantDesktopLiveStream({
           ws.send(JSON.stringify(buildWsConnectEvent(session.interactionId)));
         }
         setStreamState("connected");
-        // 按 1 FPS 推送 <= 44KB 的自适应 JPEG 帧（不抢焦点、无需选屏弹窗）
+        // 按 1 FPS 推送带坐标网格的自适应 JPEG 帧（不抢焦点、无需选屏弹窗）
         const pushFrame = async () => {
           if (ws.readyState !== WebSocket.OPEN) return;
           try {
-            const frame = await captureLiveStreamFrame(960, 44000);
+            const frame = await captureLiveStreamFrame(1280, 96000, undefined, false);
             if (!frame.busy && frame.hasWindow && frame.jpegBase64) {
               ws.send(
                 JSON.stringify({
@@ -644,6 +641,7 @@ export function AssistantDesktopLiveStream({
                   mime_type: "image/jpeg",
                 }),
               );
+              sentFrameId.current=frame.frameId;
             }
           } catch {
             /* 单帧失败不中断流 */

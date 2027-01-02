@@ -63,6 +63,7 @@ declare global {
       liveFrameOcrToggle?: true;
       liveDirectControl?: true;
       livePrecisionAssist?: true;
+      liveFrameBinding?: true;
       dynamicWindowTracking?: true;
       employeeAgents?: true;
       localSessionHub?: true;
@@ -1708,6 +1709,7 @@ export type LiveStreamOcrToken = {
 };
 
 export type LiveStreamFrame = {
+  frameId?: string;
   hasWindow: boolean;
   busy?: boolean;
   app?: string;
@@ -1856,7 +1858,7 @@ export function launchDesktopAppDirect(
 
 /** 通过本机受控直控桥接执行单步点击/输入/按键/滚动（严格保留安全守卫与聊天禁回车）。 */
 export function executeLiveDesktopAction(
-  payload: LiveDirectActionPayload,
+  payload: LiveDirectActionPayload & {frameId?:string},
   signal?: AbortSignal,
 ) {
   const bridge =
@@ -1865,6 +1867,10 @@ export function executeLiveDesktopAction(
     return Promise.reject(new Error("请更新至小序桌面端 v1.24.6+ 后使用实况直接操控"));
   }
   const description = payload.description.trim().slice(0, 160);
+  const hasPoint = payload.kind === "click" || payload.kind === "scroll" ||
+    (payload.kind === "type" && (payload.x !== undefined || payload.y !== undefined));
+  if (hasPoint && ![payload.x,payload.y].every(n=>typeof n==="number" && Number.isInteger(n) && n>=0 && n<=1000))
+    return Promise.reject(new Error("坐标无效，请按最新画面重新定位。"));
   const precisionReady = canUseLivePrecisionAssist();
   let body: Record<string, unknown>;
   if (payload.kind === "click") {
@@ -1913,6 +1919,10 @@ export function executeLiveDesktopAction(
       amount: Math.max(1, Math.min(6, Math.round(payload.amount ?? 3))),
       description,
     };
+  }
+  if(window.xutiDesktop?.liveFrameBinding && (hasPoint || (payload.kind==="type" && payload.targetText))) {
+    if(!payload.frameId) return Promise.reject(new Error("没有可核对的当前窗口画面，请刷新后重新定位。"));
+    body.frameId = payload.frameId;
   }
   return requestDesktopBridge<LiveDirectActionResult>(
     bridge,
@@ -2013,6 +2023,7 @@ export function captureLiveStreamFrame(
 /** 在当前活动窗口上绘制透明穿透激光指点框（0..1000 归一化坐标，零键鼠操作）。 */
 export function showLiveGuideHighlight(
   payload: {
+    frameId?:string;
     x: number;
     y: number;
     w?: number;
@@ -2027,6 +2038,7 @@ export function showLiveGuideHighlight(
     bridge,
     {
       action: "live-guide-highlight",
+      ...(payload.frameId && window.xutiDesktop?.liveFrameBinding ? {frameId:payload.frameId}:{}),
       x: Math.max(0, Math.min(1000, Math.round(payload.x))),
       y: Math.max(0, Math.min(1000, Math.round(payload.y))),
       ...(payload.w !== undefined

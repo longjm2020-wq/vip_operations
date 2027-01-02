@@ -202,7 +202,7 @@ export function useSkydiveLiveCopilot(params: {
           }
           throw new Error("未找到已连接且已授权的电脑设备");
         },
-        onDirectAction: async (payload: SkydiveLiveDirectActionPayload) => {
+        onDirectAction: async (payload: SkydiveLiveDirectActionPayload & { frameId?: string }) => {
           const latest = latestRef.current;
           if (
             sessionRef.current !== session ||
@@ -222,6 +222,7 @@ export function useSkydiveLiveCopilot(params: {
                 payload.y !== undefined);
             if (hasCoords && canUseLiveStreamBridge()) {
               await showLiveGuideHighlight({
+                frameId: payload.frameId,
                 x: payload.x!,
                 y: payload.y!,
                 w: 120,

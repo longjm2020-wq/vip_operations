@@ -343,7 +343,10 @@ export class TurnSession {
             ? answer.highlight
             : local;
         if (guide && current) {
-          const result = await showLiveGuideHighlight(guide, signal);
+          const result = await showLiveGuideHighlight(
+            { ...guide, frameId: current.frameId },
+            signal,
+          );
           if (!active()) return;
           if (result.shown && current.app && current.title && local) {
             this.lastGuide = {

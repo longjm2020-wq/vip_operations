@@ -6,6 +6,7 @@ import {
   TurnRecorder,
   turnWav,
 } from "../../apps/web/src/desktop-turn-copilot.js";
+import { livePoint } from "../../apps/web/src/desktop-live-stream-helpers.js";
 import { TurnSession } from "../../apps/web/src/desktop-turn-session.js";
 import { SkydiveLiveSession } from "../../apps/web/src/skydive-live-session.js";
 const mocks = vi.hoisted(() => ({
@@ -371,4 +372,73 @@ it("窗口画面更新后重新匹配视觉模型指定的唯一文字，不在�
     expect(mocks.guide.mock.calls[0]?.[0]).toMatchObject({ x: 140, y: 220 }),
   );
   session.close();
+});
+
+it("实况坐标不能缺轴、越界、传小数或用空值冒充零", () => {
+  expect(livePoint({ x: "0", y: 1000 })).toEqual({ x: 0, y: 1000 });
+  for (const bad of [
+    {},
+    { y: 50 },
+    { x: null, y: 0 },
+    { x: "", y: 500 },
+    { x: 0.6, y: 0.9 },
+    { x: -1, y: 700 },
+    { x: 1300, y: 400 },
+    { x: 0, y: NaN },
+  ]) {
+    expect(() => livePoint(bad)).toThrow("定位");
+  }
+});
+it("仅把实际推送的画面编号交给本机，漏传坐标不点窗口中心", async () => {
+  const onDirectAction = vi
+    .fn()
+    .mockResolvedValue({ kind: "click", executed: true, effectVerified: true });
+  const s = new SkydiveLiveSession({
+    onChange: vi.fn(),
+    onProposeAction: vi.fn(),
+    onDirectAction,
+  });
+  mocks.capture.mockResolvedValue({ ...frame, frameId: "local-frame" });
+  try {
+    await s.start({ route: "live", deviceId: "local" });
+    socket.emit({ event_type: "xuti.relay_ready" });
+    await vi.waitFor(() =>
+      expect(
+        socket.send.mock.calls.some(
+          (c) => JSON.parse(c[0]).event_type === "input.video.append",
+        ),
+      ).toBe(true),
+    );
+    expect(JSON.stringify(socket.send.mock.calls)).not.toContain("local-frame");
+    socket.emit({
+      event_type: "function_call",
+      call_id: "good",
+      name: "click_screen_area",
+      arguments: { x: 801, y: 221, targetText: "保存", frameId: "untrusted" },
+    });
+    await vi.waitFor(() =>
+      expect(onDirectAction).toHaveBeenCalledWith(
+        expect.objectContaining({ x: 801, y: 221, frameId: "local-frame" }),
+      ),
+    );
+    socket.emit({
+      event_type: "function_call",
+      call_id: "bad",
+      name: "click_screen_area",
+      arguments: { y: 40 },
+    });
+    await vi.waitFor(
+      () =>
+        expect(
+          socket.send.mock.calls.some(
+            (c) =>
+              JSON.parse(c[0]).call_id === "bad" && JSON.parse(c[0]).is_error,
+          ),
+        ).toBe(true),
+      { timeout: 4000 },
+    );
+    expect(onDirectAction).toHaveBeenCalledTimes(1);
+  } finally {
+    s.stop();
+  }
 });
