@@ -1805,8 +1805,10 @@ export function PersonalAssistantProvider({
   }, [allowed, nativeDesktop]);
   const skydiveLive = useSkydiveLiveCopilot({
     enabled: allowed && nativeDesktop,
-    targetDeviceId: localDesktopId || desktopTargetId,
-    activeTask: activeDesktopTask,
+    targetDeviceId: localClient.data?.authorized && localDevice?.crossWindowAuthorized ? localDesktopId : undefined,
+    activeTask: desktop.data?.tasks.find(t=>t.deviceId===localDesktopId && isActiveDesktopTask(t)),
+    tasks: desktop.data?.tasks,
+    userId: String(user.id),
     executionMode: desktopExecutionMode,
     onTaskChanged: () => desktop.refetch(),
   });
@@ -1929,7 +1931,7 @@ export function PersonalAssistantProvider({
       }
       if (payload.inHud && latest.skydiveLive.canStart && !latest.activeDesktopTask) {
         void latest.skydiveLive.start({ minimizeHost: false });
-        message.info("已开启实况副驾（再按 Ctrl+Shift+Space 结束）");
+        message.info("正在启动副驾（再按 Ctrl+Shift+Space 结束）");
         return;
       }
       const wasListening = latest.voice.listening;

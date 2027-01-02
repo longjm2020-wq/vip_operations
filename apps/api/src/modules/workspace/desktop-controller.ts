@@ -1,3 +1,4 @@
+import { assertUserAiQuota } from "../../ai-user-quota.js";
 import { requireAssistant } from "./assistant-memory.js";
 import { Body, Controller, Get, Param, Post, Query, Req, Res } from "@nestjs/common";
 import { Response } from "express";
@@ -107,6 +108,18 @@ export class AssistantDesktopController {
   ) {
     res.setHeader("Cache-Control", "private, no-store");
     return getDesktopLiveStreamStatus(context(r));
+  }
+  @Post("live-stream/ask") async askLiveFrame(
+    @Req() r: AuthRequest,
+    @Body() input: unknown,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    res.setHeader("Cache-Control", "private, no-store");
+    const c = context(r);
+    requireAssistant(c);
+    const { deviceId, frame } = parse(z.object({deviceId:z.string().uuid(),frame:z.unknown()}).strict(), input);
+    await assertUserAiQuota(c.actor.id);
+    return liveAskDesktop(c,deviceId,frame,true);
   }
   @Post("live-stream/session") async liveStreamSession(
     @Req() r: AuthRequest,

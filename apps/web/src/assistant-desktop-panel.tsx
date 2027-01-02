@@ -562,7 +562,7 @@ export function AssistantDesktopPanel({
                 }}
               />
               <strong style={{ fontSize: 13.5 }}>
-                实况副驾 · 实时语音看屏
+                实况副驾 · {skydiveLive.active && skydiveLive.channel==="turn" ? "按需看屏" : "实时语音看屏"}
               </strong>
               {skydiveLive.active ? (
                 <Tag
@@ -581,14 +581,14 @@ export function AssistantDesktopPanel({
                       ? "小序正在回答"
                       : skydiveLive.phase === "thinking"
                         ? "正在思考…"
-                        : "正在听你说话"}
+                        : skydiveLive.muted ? "已静音" : skydiveLive.micAvailable ? "正在听你说话" : "文字模式"}
                 </Tag>
               ) : (
                 <Tag
                   color={skydiveLive.configured ? "cyan" : "default"}
                   style={{ margin: 0 }}
                 >
-                  {skydiveLive.configured ? "免代理中继就绪" : "待配置密钥"}
+                  {skydiveLive.configured ? "Gemini Live 已配置 · 待连接" : "Gemini Live 未就绪"}
                 </Tag>
               )}
             </Space>
@@ -627,11 +627,13 @@ export function AssistantDesktopPanel({
               color: "var(--app-secondary)",
             }}
           >
-            {skydiveLive.active
+            {skydiveLive.phase==="connecting" ? "正在核对麦克风权限并等待实况连接确认…" : skydiveLive.active && skydiveLive.channel==="turn"
+              ? "按句听写，提问时看一帧。说“圈出保存”可画框，说“小序执行，打开记事本”可派单，说“结束副驾”退出。"+(skydiveLive.watchingWindow ? "上次查看："+skydiveLive.watchingWindow : "")
+              : skydiveLive.active
               ? skydiveLive.watchingWindow
                 ? `正在观看：${skydiveLive.watchingWindow}${skydiveLive.micAvailable ? " · 可直接说“帮我打开记事本”“点一下右上角按钮”" : "（未检测到麦克风，可用下方文字插话）"}`
                 : `已接通实时语音与画面流，可直接开口问或下指令（如“帮我打开记事本”“下一步点哪”）${skydiveLive.micAvailable ? "" : "（未检测到麦克风，可用下方文字插话）"}`
-              : "边听你说话、边实时看当前软件画面，可直接画框指路、秒开应用、点击界面与输入文字；按 Esc 随时急停。"}
+              : "智能接续优先使用 Gemini Live 实时语音与看屏，配额受限时切换按需副驾。按需模式将每句语音交给工作台听写，必要时发送当前窗口单帧给电脑识屏模型，按实际调用计费。"}
           </p>
 
           {skydiveLive.active && (
@@ -682,29 +684,34 @@ export function AssistantDesktopPanel({
 
           {!skydiveLive.active && (
             <Space size={8} wrap>
-              <Button
-                type="primary"
-                icon={<EyeOutlined />}
-                disabled={!skydiveLive.canStart || !!busy}
-                onClick={() => void skydiveLive.start({ minimizeHost: true })}
-              >
-                开启实况副驾
+              <Button type={skydiveLive.configured?"primary":"default"} icon={<EyeOutlined />}
+                disabled={!skydiveLive.canTurn || !skydiveLive.configured || !!busy}
+                onClick={()=>void skydiveLive.start({minimizeHost:true,route:"auto"})}>
+                开启实况副驾 · 智能接续
               </Button>
-              <Button
-                disabled={!skydiveLive.canStart || !!busy}
-                onClick={() => void skydiveLive.start({ minimizeHost: false })}
-              >
+              <Button type={skydiveLive.configured?"default":"primary"}
+                disabled={!skydiveLive.canTurn || !!busy}
+                onClick={()=>void skydiveLive.start({minimizeHost:true,route:"turn"})}>
+                按需副驾
+              </Button>
+              <Button disabled={!skydiveLive.canTurn || !!busy}
+                onClick={()=>void skydiveLive.start({minimizeHost:false,route:skydiveLive.configured?"auto":"turn"})}>
                 开启并留在本页
               </Button>
             </Space>
           )}
 
+          {skydiveLive.hasBridge && !skydiveLive.canTurn && <span>请先连接本机并完成跨窗口授权。</span>}
+          {skydiveLive.notice && <Alert type="warning" showIcon title={skydiveLive.notice}/>}
+          {skydiveLive.task && <div role="status">
+            电脑任务 · {desktopStatusLabels[skydiveLive.task.status]} · 已确认 {skydiveLive.task.confirmedSteps ?? 0} 步 · {skydiveLive.task.stage}
+          </div>}
           {!skydiveLive.hasBridge && native && (
             <span style={{ fontSize: 11.5, color: "var(--app-secondary)" }}>
               请重启并更新至小序 Windows 桌面端 v1.24.0+ 以启用本机实时看屏桥接。
             </span>
           )}
-          {!skydiveLive.configured && skydiveLive.statusHint && (
+          {!skydiveLive.active && !skydiveLive.configured && skydiveLive.statusHint && (
             <span style={{ fontSize: 11.5, color: "var(--app-secondary)" }}>
               {skydiveLive.statusHint}
             </span>
@@ -749,9 +756,9 @@ export function AssistantDesktopPanel({
               <Space.Compact size="small" style={{ width: "100%" }}>
                 <Input
                   aria-label="实况文字插话"
-                  placeholder="文字插话（回车立即打断并发送，如：下一步点哪里？）"
+                  placeholder={skydiveLive.channel==="turn"?"看屏提问，或输入「执行：打开记事本」":"文字插话（回车立即打断并发送，如：下一步点哪里？）"}
                   value={liveInputText}
-                  disabled={skydiveLive.model === "gemini-live-duplex-1"}
+                  disabled={(skydiveLive.channel!=="turn" && skydiveLive.model === "gemini-live-duplex-1")}
                   onChange={(e) => setLiveInputText(e.target.value)}
                   onPressEnter={() => {
                     if (skydiveLive.sendText(liveInputText)) {
@@ -763,7 +770,7 @@ export function AssistantDesktopPanel({
                   type="primary"
                   disabled={
                     !liveInputText.trim() ||
-                    skydiveLive.model === "gemini-live-duplex-1"
+                    (skydiveLive.channel!=="turn" && skydiveLive.model === "gemini-live-duplex-1")
                   }
                   onClick={() => {
                     if (skydiveLive.sendText(liveInputText)) {

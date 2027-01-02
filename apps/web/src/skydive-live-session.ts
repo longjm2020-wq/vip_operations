@@ -15,14 +15,16 @@ import {
   type DesktopLaunchableApp,
   type DesktopLiveStreamModel,
   type DesktopLiveStreamSession,
-} from "../../../packages/contracts/src/assistant-desktop";
-import { api } from "./api";
+} from "../../../packages/contracts/src/assistant-desktop.js";
+import { isLiveQuota, type CopilotRoute } from "./desktop-turn-copilot.js";
+import { TurnSession } from "./desktop-turn-session.js";
+import { api } from "./api.js";
 import {
   canUseLiveStreamBridge,
   captureLiveStreamFrame,
   showLiveGuideHighlight,
   syncSkydiveHudLiveState,
-} from "./desktop-client";
+} from "./desktop-client.js";
 import {
   buildLiveRelayWsUrl,
   buildSilentPcm16kBase64,
@@ -31,16 +33,11 @@ import {
   extractServerLiveEvents,
   shouldPushLiveVideoFrame,
   unwrapLiveStreamEnvelope,
-} from "./desktop-live-stream-helpers";
-import { bytesBase64, pcmBuffer, pcmBytes } from "./voice-pcm";
+} from "./desktop-live-stream-helpers.js";
+import { bytesBase64, pcmBuffer, pcmBytes } from "./voice-pcm.js";
 
 export type SkydiveLivePhase =
-  | "idle"
-  | "connecting"
-  | "listening"
-  | "thinking"
-  | "speaking"
-  | "error";
+  "idle" | "connecting" | "listening" | "thinking" | "speaking" | "error";
 
 export type SkydiveLiveCaption = {
   key: string;
@@ -49,6 +46,8 @@ export type SkydiveLiveCaption = {
 };
 
 export type SkydiveLiveSnapshot = {
+  channel?: "live" | "turn";
+  notice?: string;
   phase: SkydiveLivePhase;
   active: boolean;
   muted: boolean;
@@ -131,7 +130,9 @@ export type SkydiveLiveDirectActionOutcome = {
 export interface SkydiveLiveSessionCallbacks {
   onChange: (snapshot: SkydiveLiveSnapshot) => void;
   onProposeAction: (instruction: string) => Promise<void>;
-  onLaunchApp?: (app: DesktopLaunchableApp) => Promise<SkydiveLiveLaunchOutcome>;
+  onLaunchApp?: (
+    app: DesktopLaunchableApp,
+  ) => Promise<SkydiveLiveLaunchOutcome>;
   onDirectAction?: (
     payload: SkydiveLiveDirectActionPayload,
   ) => Promise<SkydiveLiveDirectActionOutcome>;
@@ -139,6 +140,8 @@ export interface SkydiveLiveSessionCallbacks {
 
 export interface SkydiveLiveStartOptions {
   model?: DesktopLiveStreamModel;
+  route?: CopilotRoute;
+  deviceId?: string;
   minimizeHost?: boolean;
 }
 
@@ -163,6 +166,14 @@ function computePcm16Level(buffer: ArrayBuffer): number {
 }
 
 export class SkydiveLiveSession {
+  private route: CopilotRoute = "live";
+  private deviceId?: string;
+  private turns?: TurnSession;
+  private notice = "";
+  private captionSeq = 0;
+  private toolCalls = new Set<string>();
+  private pendingTools = 0;
+  private toolQueue = Promise.resolve();
   private callbacks: SkydiveLiveSessionCallbacks;
   private phase: SkydiveLivePhase = "idle";
   private model: DesktopLiveStreamModel = "gemini-live-1";
@@ -206,6 +217,8 @@ export class SkydiveLiveSession {
 
   getSnapshot(): SkydiveLiveSnapshot {
     return {
+      channel: this.turns ? "turn" : "live",
+      notice: this.notice,
       phase: this.phase,
       active: this.phase !== "idle" && this.phase !== "error",
       muted: this.muted,
@@ -220,6 +233,7 @@ export class SkydiveLiveSession {
 
   private emit(immediateHud = false) {
     const snap = this.getSnapshot();
+    if (this.closed && snap.active) return;
     this.callbacks.onChange(snap);
     this.scheduleHudSync(snap, immediateHud);
   }
@@ -232,7 +246,7 @@ export class SkydiveLiveSession {
   }
 
   private pushHudNow(snap: SkydiveLiveSnapshot, minimizeHost = false) {
-    if (!canUseLiveStreamBridge()) return;
+    if (!canUseLiveStreamBridge() || (this.closed && snap.active)) return;
     this.lastHudSyncAt = Date.now();
     void syncSkydiveHudLiveState({
       active: snap.active,
@@ -255,7 +269,10 @@ export class SkydiveLiveSession {
       return;
     }
     if (this.hudSyncTimer === null) {
-      const wait = Math.max(40, HUD_SYNC_THROTTLE_MS - (now - this.lastHudSyncAt));
+      const wait = Math.max(
+        40,
+        HUD_SYNC_THROTTLE_MS - (now - this.lastHudSyncAt),
+      );
       this.hudSyncTimer = window.setTimeout(() => {
         this.hudSyncTimer = null;
         this.pushHudNow(this.getSnapshot(), false);
@@ -264,7 +281,12 @@ export class SkydiveLiveSession {
   }
 
   private sendJson(payload: Record<string, unknown>): boolean {
-    if (this.closed || !this.socket || this.socket.readyState !== WebSocket.OPEN) {
+    if (
+      this.closed ||
+      this.turns ||
+      !this.socket ||
+      this.socket.readyState !== WebSocket.OPEN
+    ) {
       return false;
     }
     try {
@@ -291,9 +313,9 @@ export class SkydiveLiveSession {
 
   private playPcmChunk(base64: string) {
     const ctx = this.audioCtx;
-    if (!ctx || this.closed) return;
+    if (!ctx || this.closed || this.turns) return;
     const schedulePlay = () => {
-      if (this.closed || this.audioCtx !== ctx) return;
+      if (this.closed || this.turns || this.audioCtx !== ctx) return;
       try {
         const bytes = pcmBytes(base64);
         if (!bytes.length || bytes.length % 2 !== 0) return;
@@ -357,7 +379,7 @@ export class SkydiveLiveSession {
     text: string,
     replace: boolean,
   ) {
-    if (!text) return;
+    if (this.closed || !text) return;
     const key = `${source}:${transcriptId}`;
     const idx = this.captions.findIndex((item) => item.key === key);
     if (idx >= 0) {
@@ -368,7 +390,9 @@ export class SkydiveLiveSession {
       };
       this.captions = next.slice(-MAX_CAPTIONS);
     } else {
-      this.captions = [...this.captions, { key, source, text }].slice(-MAX_CAPTIONS);
+      this.captions = [...this.captions, { key, source, text }].slice(
+        -MAX_CAPTIONS,
+      );
     }
     this.emit(false);
   }
@@ -412,8 +436,10 @@ export class SkydiveLiveSession {
     appKey: DesktopLaunchableApp,
     res: SkydiveLiveLaunchOutcome,
   ) {
+    if (this.closed || this.turns) return;
     if (res.executed) {
       const frameUpdated = await this.refreshFrameAfterAction(500, 1250);
+      if (this.closed || this.turns) return;
       this.appendCaption(
         `launch-${callId}`,
         "model",
@@ -462,7 +488,8 @@ export class SkydiveLiveSession {
           launched: false,
           guideOnly: true,
           app: appKey,
-          warning: res.note || "当前为引导/预演模式，未打开应用，请提醒用户亲自打开",
+          warning:
+            res.note || "当前为引导/预演模式，未打开应用，请提醒用户亲自打开",
         },
       });
       return;
@@ -518,7 +545,9 @@ export class SkydiveLiveSession {
         launched: false,
         queued: true,
         app: appKey,
-        warning: res.note || "尚未直接打开，已加入后台队列等待执行，请勿向用户汇报已打开",
+        warning:
+          res.note ||
+          "尚未直接打开，已加入后台队列等待执行，请勿向用户汇报已打开",
       },
     });
   }
@@ -548,7 +577,16 @@ export class SkydiveLiveSession {
       msg.arguments && typeof msg.arguments === "object"
         ? (msg.arguments as Record<string, unknown>)
         : {};
-    if (!callId || !name) return;
+    if (
+      !callId ||
+      !name ||
+      !this.ready ||
+      this.closed ||
+      this.turns ||
+      this.toolCalls.has(callId)
+    )
+      return;
+    this.toolCalls.add(callId);
 
     if (name === "highlight_screen_area") {
       try {
@@ -597,7 +635,11 @@ export class SkydiveLiveSession {
           call_id: callId,
           name,
           is_error: true,
-          result: { ok: false, executed: false, error: "不允许自动启动非白名单应用" },
+          result: {
+            ok: false,
+            executed: false,
+            error: "不允许自动启动非白名单应用",
+          },
         });
         return;
       }
@@ -607,7 +649,11 @@ export class SkydiveLiveSession {
           call_id: callId,
           name,
           is_error: true,
-          result: { ok: false, executed: false, error: "当前环境暂不支持秒开应用" },
+          result: {
+            ok: false,
+            executed: false,
+            error: "当前环境暂不支持秒开应用",
+          },
         });
         return;
       }
@@ -646,11 +692,18 @@ export class SkydiveLiveSession {
           call_id: callId,
           name,
           is_error: true,
-          result: { ok: false, executed: false, error: "当前环境暂不支持直接操控电脑" },
+          result: {
+            ok: false,
+            executed: false,
+            error: "当前环境暂不支持直接操控电脑",
+          },
         });
         return;
       }
-      const desc = String(args.description ?? "").trim().slice(0, 120) || "执行界面操作";
+      const desc =
+        String(args.description ?? "")
+          .trim()
+          .slice(0, 120) || "执行界面操作";
       const targetText =
         typeof args.targetText === "string" && args.targetText.trim()
           ? args.targetText.trim().slice(0, 80)
@@ -696,7 +749,9 @@ export class SkydiveLiveSession {
           description: desc,
         };
       } else if (name === "press_shortcut_key") {
-        const key = String(args.key ?? "").trim().toUpperCase();
+        const key = String(args.key ?? "")
+          .trim()
+          .toUpperCase();
         if (!key) {
           this.sendJson({
             event_type: "function_result",
@@ -847,7 +902,9 @@ export class SkydiveLiveSession {
               completed: false,
               guideOnly: true,
               kind: res.kind,
-              warning: res.note || "当前为引导/预演模式，未执行真实点击或输入，请告知用户亲自操作",
+              warning:
+                res.note ||
+                "当前为引导/预演模式，未执行真实点击或输入，请告知用户亲自操作",
             },
           });
           return;
@@ -872,8 +929,7 @@ export class SkydiveLiveSession {
             queued: true,
             kind: res.kind,
             warning:
-              res.note ||
-              "仅提交到后台队列，尚未执行，严禁向用户汇报已完成",
+              res.note || "仅提交到后台队列，尚未执行，严禁向用户汇报已完成",
           },
         });
       } catch (err) {
@@ -897,7 +953,17 @@ export class SkydiveLiveSession {
     }
 
     if (name === "propose_desktop_action") {
-      const instruction = String(args.instruction ?? "").trim().slice(0, 400);
+      const instruction = String(args.instruction ?? "").trim();
+      if (instruction.length > 400) {
+        this.sendJson({
+          event_type: "function_result",
+          call_id: callId,
+          name,
+          is_error: true,
+          result: { error: "指令过长" },
+        });
+        return;
+      }
       if (!instruction) {
         this.sendJson({
           event_type: "function_result",
@@ -908,7 +974,7 @@ export class SkydiveLiveSession {
         });
         return;
       }
-      // 兜底加速：若模型仍通过 propose_desktop_action 发出纯“打开某白名单应用”，优先走本机秒开，失败再平滑回退云端队列
+      // A timed-out launch can already have taken effect. Never submit it a second time.
       const pureApp = desktopPureLaunchAppIntent(instruction);
       if (pureApp && this.callbacks.onLaunchApp) {
         try {
@@ -916,11 +982,22 @@ export class SkydiveLiveSession {
           await this.emitLaunchOutcome(callId, name, pureApp, res);
           return;
         } catch {
-          // 本机秒开失败时自动回退至常规任务队列
+          if (this.closed) return;
+          const warning = "无法确认启动结果，请先核对窗口，未重复派单。";
+          this.appendCaption("launch-" + callId, "model", warning, true);
+          this.sendJson({
+            event_type: "function_result",
+            call_id: callId,
+            name,
+            is_error: true,
+            result: { ok: false, completed: false, error: warning },
+          });
+          return;
         }
       }
       try {
         await this.callbacks.onProposeAction(instruction);
+        if (this.closed || this.turns) return;
         this.appendCaption(
           `action-${callId}`,
           "model",
@@ -943,6 +1020,7 @@ export class SkydiveLiveSession {
           },
         });
       } catch (err) {
+        if (this.closed || this.turns) return;
         const errMsg = (err as Error).message;
         this.appendCaption(
           `action-err-${callId}`,
@@ -965,6 +1043,7 @@ export class SkydiveLiveSession {
   private handleServerMessage(rawText: string) {
     const events = extractServerLiveEvents(rawText);
     for (const msg of events) {
+      if (this.closed || this.turns) return;
       const evType = typeof msg.event_type === "string" ? msg.event_type : "";
       if (evType === "xuti.relay_ready" || evType === "interaction.connected") {
         this.markConnected();
@@ -986,7 +1065,11 @@ export class SkydiveLiveSession {
         const replace =
           evType === "output.transcript.stop" || msg.replace === true;
         this.appendCaption(tid, source, text, replace);
-        if (source === "user" && evType === "output.transcript.stop" && text.trim()) {
+        if (
+          source === "user" &&
+          evType === "output.transcript.stop" &&
+          text.trim()
+        ) {
           this.phase = "thinking";
           this.emit(true);
         }
@@ -1002,10 +1085,18 @@ export class SkydiveLiveSession {
       }
       if (evType === "interaction.status_update") {
         const status = typeof msg.status === "string" ? msg.status : "";
-        if (status === "in_progress" && this.playingSources.size === 0 && this.ready) {
+        if (
+          status === "in_progress" &&
+          this.playingSources.size === 0 &&
+          this.ready
+        ) {
           this.phase = "thinking";
           this.emit(true);
-        } else if (status === "idle" && this.playingSources.size === 0 && this.ready) {
+        } else if (
+          status === "idle" &&
+          this.playingSources.size === 0 &&
+          this.ready
+        ) {
           this.phase = "listening";
           this.emit(true);
         }
@@ -1014,12 +1105,31 @@ export class SkydiveLiveSession {
       if (evType === "function_call") {
         // 截断模型在发 toolCall 前可能抢跑缓冲的语音，杜绝操作前误报完成
         this.clearPlayback();
-        void this.handleToolCall(msg);
+        this.pendingTools++;
+        this.toolQueue = this.toolQueue
+          .then(() => this.handleToolCall(msg))
+          .catch(() => {
+            if (!this.closed)
+              this.appendCaption(
+                "tool-error",
+                "model",
+                "未收到可靠操作回执，请核对当前窗口。",
+                true,
+              );
+          })
+          .finally(() => {
+            this.pendingTools--;
+          });
         continue;
       }
       if (evType === "error") {
-        const errObj = msg.error as { message?: string; code?: string } | undefined;
-        this.fail(errObj?.message || errObj?.code || "实况副驾连接出现异常");
+        const errObj = msg.error as
+          { message?: string; code?: string } | undefined;
+        this.fail(
+          isLiveQuota(String(errObj?.code))
+            ? "RESOURCE_EXHAUSTED"
+            : errObj?.message || errObj?.code || "实况副驾连接出现异常",
+        );
         return;
       }
     }
@@ -1035,7 +1145,8 @@ export class SkydiveLiveSession {
     this.ready = true;
     this.phase = "listening";
     this.captureNode?.port.postMessage({ active: !this.muted });
-    const shouldMinimize = this.minimizeOnReady && !this.hasMinimized;
+    const shouldMinimize =
+      this.minimizeOnReady && !this.hasMinimized && this.micAvailable;
     if (shouldMinimize) this.hasMinimized = true;
     this.pushHudNow(this.getSnapshot(), shouldMinimize);
     this.callbacks.onChange(this.getSnapshot());
@@ -1044,7 +1155,7 @@ export class SkydiveLiveSession {
   }
 
   private async pushOneFrame(force = false): Promise<boolean> {
-    if (this.closed || !this.ready || !canUseLiveStreamBridge()) {
+    if (this.closed || this.turns || !this.ready || !canUseLiveStreamBridge()) {
       return false;
     }
     if (this.frameBusy) {
@@ -1058,10 +1169,18 @@ export class SkydiveLiveSession {
     this.frameBusy = true;
     try {
       const frame = await captureLiveStreamFrame(960, 44000, undefined, false);
-      if (this.closed || !this.ready || frame.busy || !frame.hasWindow || !frame.jpegBase64) {
+      if (
+        this.closed ||
+        this.turns ||
+        !this.ready ||
+        frame.busy ||
+        !frame.hasWindow ||
+        !frame.jpegBase64
+      ) {
         return false;
       }
-      const nextWin = [frame.app, frame.title].filter(Boolean).join(" · ") || "当前窗口";
+      const nextWin =
+        [frame.app, frame.title].filter(Boolean).join(" · ") || "当前窗口";
       if (nextWin !== this.watchingWindow) {
         this.watchingWindow = nextWin;
         this.emit(false);
@@ -1122,6 +1241,8 @@ export class SkydiveLiveSession {
   }
 
   async start(options: SkydiveLiveStartOptions = {}) {
+    this.route = options.route ?? "live";
+    this.deviceId = options.deviceId;
     this.model = options.model || "gemini-live-1";
     this.minimizeOnReady = Boolean(options.minimizeHost);
     this.hasMinimized = false;
@@ -1141,7 +1262,15 @@ export class SkydiveLiveSession {
     try {
       const ctx = new AudioContext({ latencyHint: "interactive" });
       this.audioCtx = ctx;
-      await ctx.resume();
+      await Promise.race([
+        ctx.resume(),
+        new Promise<void>((_, reject) =>
+          window.setTimeout(
+            () => reject(Error("音频初始化超时，请点击页面按钮重试")),
+            4000,
+          ),
+        ),
+      ]);
       if (this.closed) return;
 
       // 在最小化主窗口之前申请麦克风权限，确保授权弹窗不会被遮挡
@@ -1171,7 +1300,10 @@ export class SkydiveLiveSession {
           });
           capture.port.onmessage = (ev: MessageEvent<ArrayBuffer>) => {
             if (this.closed || !this.ready || this.muted) return;
-            if (!(ev.data instanceof ArrayBuffer) || ev.data.byteLength !== 640) {
+            if (
+              !(ev.data instanceof ArrayBuffer) ||
+              ev.data.byteLength !== 640
+            ) {
               return;
             }
             const now = Date.now();
@@ -1179,6 +1311,10 @@ export class SkydiveLiveSession {
               this.lastMicLevelAt = now;
               this.micLevel = computePcm16Level(ev.data);
               this.callbacks.onChange(this.getSnapshot());
+            }
+            if (this.turns) {
+              this.turns.audio(ev.data, computePcm16Level(ev.data));
+              return;
             }
             this.pcmChunks.push(new Uint8Array(ev.data));
             if (this.pcmChunks.length >= PCM_MERGE_FRAMES) {
@@ -1195,6 +1331,8 @@ export class SkydiveLiveSession {
           this.sourceNode = source;
           this.silenceGain = silence;
         } catch {
+          this.mediaStream?.getTracks().forEach((track) => track.stop());
+          this.mediaStream = null;
           // 无麦克风或暂未授权时降级为“仅听 + 看屏 + 文字插话”模式
           this.micAvailable = false;
         }
@@ -1203,13 +1341,23 @@ export class SkydiveLiveSession {
       }
 
       if (this.closed) return;
+      if (this.route === "turn") {
+        this.startTurns("");
+        return;
+      }
       const rawSession = await api(
         "/my-workspace/assistant/desktop/live-stream/session",
         "POST",
         { model: this.model },
       );
-      const session = unwrapLiveStreamEnvelope<DesktopLiveStreamSession>(rawSession);
-      if (!session?.interactionId || !session.authToken || !session.relayWsPath || !session.relayTicket) {
+      const session =
+        unwrapLiveStreamEnvelope<DesktopLiveStreamSession>(rawSession);
+      if (
+        !session?.interactionId ||
+        !session.authToken ||
+        !session.relayWsPath ||
+        !session.relayTicket
+      ) {
         throw new Error("服务端未返回有效的实况副驾中继凭证，请稍后重试。");
       }
       if (this.closed) {
@@ -1221,7 +1369,10 @@ export class SkydiveLiveSession {
       }
       this.sessionInfo = session;
 
-      const relayUrl = buildLiveRelayWsUrl(session.relayWsPath, window.location.href);
+      const relayUrl = buildLiveRelayWsUrl(
+        session.relayWsPath,
+        window.location.href,
+      );
       const socket = new WebSocket(relayUrl);
       this.socket = socket;
       if (this.readyTimer !== null) {
@@ -1279,8 +1430,14 @@ export class SkydiveLiveSession {
     }
   }
 
+  showTaskReceipt(text: string) {
+    if (!this.ready || this.closed) return;
+    this.appendCaption("task-receipt", "model", text.slice(0, 180), true);
+  }
+
   toggleMute() {
     this.muted = !this.muted;
+    this.turns?.mute(this.muted);
     this.captureNode?.port.postMessage({ active: this.ready && !this.muted });
     if (this.muted) {
       this.pcmChunks = [];
@@ -1296,6 +1453,7 @@ export class SkydiveLiveSession {
   sendText(text: string): boolean {
     const clean = text.trim();
     if (!clean || !this.ready || this.closed) return false;
+    if (this.turns) return this.turns.send(clean);
     if (this.model === "gemini-live-duplex-1") return false;
     this.clearPlayback();
     const sent = this.sendJson({
@@ -1311,8 +1469,102 @@ export class SkydiveLiveSession {
     return sent;
   }
 
+  private disconnectRelay() {
+    const sock = this.socket;
+    this.socket = null;
+    if (sock) {
+      sock.onopen = sock.onmessage = sock.onerror = sock.onclose = null;
+      try {
+        if (sock.readyState === WebSocket.OPEN) {
+          sock.send(JSON.stringify({ event_type: "interaction.complete" }));
+        }
+        sock.close(1000);
+      } catch {
+        /* 忽略关闭异常 */
+      }
+    }
+
+    const oldSession = this.sessionInfo;
+    this.sessionInfo = null;
+    if (oldSession) {
+      void api("/my-workspace/assistant/desktop/live-stream/revoke", "POST", {
+        interactionId: oldSession.interactionId,
+        authToken: oldSession.authToken,
+      }).catch(() => {});
+    }
+  }
+
+  private startTurns(notice: string) {
+    if (!this.deviceId) throw Error("请先连接并授权本机电脑");
+    this.ready = false;
+    this.clearPlayback();
+    this.disconnectRelay();
+    if (this.readyTimer !== null) window.clearTimeout(this.readyTimer);
+    if (this.frameTimer !== null) window.clearInterval(this.frameTimer);
+    if (this.keepaliveTimer !== null) window.clearInterval(this.keepaliveTimer);
+    this.readyTimer = this.frameTimer = this.keepaliveTimer = null;
+    this.pcmChunks = [];
+    this.watchingWindow = "";
+    this.notice = notice;
+    this.turns = new TurnSession({
+      deviceId: this.deviceId,
+      phase: (p) => {
+        this.phase = p;
+        this.emit(true);
+      },
+      caption: (source, text) =>
+        this.appendCaption("turn-" + ++this.captionSeq, source, text, true),
+      watching: (title) => {
+        this.watchingWindow = title;
+        this.emit(false);
+      },
+      execute: async (instruction) => {
+        const app = desktopPureLaunchAppIntent(instruction);
+        if (app && this.callbacks.onLaunchApp) {
+          const result = await this.callbacks.onLaunchApp(app);
+          return result.executed && result.verifiedWindow
+            ? (result.switched ? "已切到" : "已打开") + result.label
+            : result.note || "启动请求已受理，窗口尚未核实。";
+        }
+        await this.callbacks.onProposeAction(instruction);
+      },
+      stop: () => this.stop(),
+    });
+    this.turns.mute(this.muted);
+    this.ready = true;
+    this.phase = "listening";
+    this.captureNode?.port.postMessage({ active: !this.muted });
+    this.captions = [
+      {
+        key: "turn",
+        source: "model",
+        text: notice || "按需副驾已开启。可看屏提问，或说“小序执行”再下指令。",
+      },
+    ];
+    this.emit(true);
+    if (this.minimizeOnReady && !this.hasMinimized && this.micAvailable) {
+      this.hasMinimized = true;
+      this.pushHudNow(this.getSnapshot(), true);
+    }
+  }
+
   private fail(message: string) {
     if (this.closed) return;
+    if (isLiveQuota(message)) {
+      if (
+        this.route === "auto" &&
+        this.deviceId &&
+        !this.turns &&
+        this.pendingTools === 0
+      ) {
+        this.startTurns(
+          "Gemini Live 配额受限，已切换按需副驾。请重新说出问题。",
+        );
+        return;
+      }
+      message =
+        "Gemini Live 配额受限，请检查 Google AI Studio 的项目限额。可改用按需副驾。";
+    }
     this.error = message;
     this.cleanupResources();
     this.phase = "error";
@@ -1324,6 +1576,7 @@ export class SkydiveLiveSession {
     this.micLevel = 0;
     this.lastMicLevelAt = 0;
     this.error = "";
+    this.notice = "";
     this.cleanupResources();
     this.phase = "idle";
     this.emit(true);
@@ -1356,19 +1609,9 @@ export class SkydiveLiveSession {
     this.pcmChunks = [];
     this.clearPlayback();
 
-    const sock = this.socket;
-    this.socket = null;
-    if (sock) {
-      try {
-        if (sock.readyState === WebSocket.OPEN) {
-          sock.send(JSON.stringify({ event_type: "interaction.complete" }));
-        }
-        sock.close(1000);
-      } catch {
-        /* 忽略关闭异常 */
-      }
-    }
-
+    this.disconnectRelay();
+    this.turns?.close();
+    this.turns = undefined;
     if (this.captureNode) {
       try {
         this.captureNode.port.postMessage({ active: false });
@@ -1409,15 +1652,6 @@ export class SkydiveLiveSession {
     if (this.audioCtx) {
       void this.audioCtx.close().catch(() => {});
       this.audioCtx = null;
-    }
-
-    const oldSession = this.sessionInfo;
-    this.sessionInfo = null;
-    if (oldSession) {
-      void api("/my-workspace/assistant/desktop/live-stream/revoke", "POST", {
-        interactionId: oldSession.interactionId,
-        authToken: oldSession.authToken,
-      }).catch(() => {});
     }
   }
 }

@@ -4442,14 +4442,19 @@ export async function liveAskDesktop(
   c: Context,
   deviceId: string,
   input: unknown,
+  fromWorkbench = false,
 ): Promise<DesktopLiveAskResult> {
   requireAssistant(c);
   const b = parse(desktopLiveAskSchema, input);
   const device = await one(
     db,
-    "SELECT id FROM assistant_desktop_devices WHERE id=$1::uuid AND user_id=$2::bigint AND token_hash IS NOT NULL AND revoked_at IS NULL AND expires_at>now()",
+    `SELECT id FROM assistant_desktop_devices WHERE id=$1::uuid AND user_id=$2::bigint
+      AND token_hash IS NOT NULL AND revoked_at IS NULL AND expires_at>now()
+      AND (NOT $3::boolean OR (authorization_id IS NOT NULL AND platform='windows'
+        AND last_seen_at>now()-interval '20 seconds'))`,
     deviceId,
     c.actor.id,
+    fromWorkbench,
   );
   if (!device) fail("DEVICE_OFFLINE", "设备授权已失效，请重新连接", 403);
 

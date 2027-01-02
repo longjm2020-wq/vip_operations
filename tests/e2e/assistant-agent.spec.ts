@@ -54,6 +54,11 @@ async function desktopScenario(page: Page, native = true, chatReady = true) {
             return { deviceId: state.childId, authorized: true };
           return { ok: true };
         }
+        if(request.action==="live-stream-frame") return {
+          hasWindow:true,app:"Editor",title:"草稿",width:850,height:620,jpegBase64:"YWJj",
+          ocrTokens:[{id:1,text:"保存",x:20,y:20,w:60,h:20}],
+        };
+        if(request.action==="live-guide-highlight") return {shown:true};
         if (request.action === "status") {
           await state.statusWait;
           state.completedStatus++;
@@ -3994,4 +3999,57 @@ test("多引擎订阅支持实时读取模型列表、联动收敛推理强度�
   });
   expect(updated?.a1?.model).toBe("gemini-4-neon");
   expect(updated?.a1?.effort).toBe("high");
+});
+
+test("副驾配额耗尽后按需看屏，文字问答和本机画框不派单",async({page})=>{
+  await page.route("**/api/v1/my-workspace/dashboard",route=>route.fulfill({json:{data:null}}));
+  const {state}=await desktopScenario(page);
+  state.authorized=true;
+  state.engineReady=true;
+  await page.addInitScript(()=>{
+    Object.defineProperty(navigator,"mediaDevices",{value:undefined});
+    class QuotaSocket{
+      static OPEN=1;
+      readyState=1;
+      onopen?:()=>void;
+      onmessage?:(e:MessageEvent)=>void;
+      constructor(){setTimeout(()=>this.onopen?.(),20)}
+      send(raw:string){
+        if(JSON.parse(raw).type==="authenticate")this.onmessage?.(new MessageEvent("message",{data:JSON.stringify({
+          event_type:"error",error:{code:"RELAY_CLOSED",message:"实况连接握手失败（代码 1011：You exceeded your current quota）"}
+        })}));
+      }
+      close(){this.readyState=3}
+    }
+    Object.defineProperty(window,"WebSocket",{value:QuotaSocket});
+  });
+  const calls:string[]=[];
+  await page.route("**/assistant/desktop/live-stream/**",route=>{
+    const method=route.request().url().split("/").at(-1)!;
+    calls.push(method);
+    return route.fulfill({json:{data:method==="status"?{configured:true}:method==="session"?
+      {authToken:"test",interactionId:"fixture",relayWsPath:"/api/v1/my-workspace/assistant/desktop/live-stream/relay",relayTicket:"mock"}:
+      {answer:"可以先保存草稿"}}});
+  });
+  let actions=0;
+  await page.route("**/assistant/desktop/tasks",route=>{actions++;return route.fulfill({json:{data:{}}})});
+  await page.goto("/my-workspace");
+  await page.evaluate(()=>Object.assign(window.xutiDesktop!,{version:"1.24.7",liveStreamBridge:true}));
+  await selectAssistantPanel(page,"我的电脑");
+  await page.getByRole("button",{name:"开启并留在本页"}).click();
+  await expect(page.getByText("实况副驾 · 按需看屏",{exact:true})).toBeVisible();
+  const input=page.getByLabel("实况文字插话");
+  await input.fill("圈出保存");
+  await input.press("Enter");
+  await expect.poll(()=>state.actions.includes("live-guide-highlight")).toBe(true);
+  expect(calls).not.toContain("ask");
+  await input.fill("下一步怎么做");
+  await input.press("Enter");
+  await expect(page.getByText("可以先保存草稿",{exact:true})).toBeVisible();
+  expect(calls.filter(k=>k==="session")).toHaveLength(1);
+  expect(calls.filter(k=>k==="ask")).toHaveLength(1);
+  expect(calls.filter(k=>k==="revoke")).toHaveLength(1);
+  expect(actions).toBe(0);
+  await page.getByRole("button",{name:"结束实况副驾"}).click();
+  await expect(input).toBeHidden();
 });

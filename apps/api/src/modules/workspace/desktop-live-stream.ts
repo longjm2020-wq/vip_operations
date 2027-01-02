@@ -89,7 +89,7 @@ export async function getDesktopLiveStreamStatus(
     supportedModels: desktopLiveStreamModels,
     apiVersion: "v1beta",
     hint: cred
-      ? "已启用服务端免代理实时音视频中继，本机无需任何代理即可开启 1 FPS 实时看屏、双向语音与屏幕画框指路（主密钥永不离开服务端）。"
+      ? "Gemini Live 密钥已配置。可用额度和实时通道需连接后确认。"
       : "尚未配置官方 Gemini API Key（可在服务端环境变量 GEMINI_API_KEY 或后台官方 Gemini 渠道中启用）。当前仍可直接使用 0 费用的本机实时 OCR + UIA 实况监视。",
   };
 }
