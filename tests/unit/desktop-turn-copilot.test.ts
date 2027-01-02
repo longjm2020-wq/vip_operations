@@ -8,9 +8,11 @@ import {
 } from "../../apps/web/src/desktop-turn-copilot.js";
 import { livePoint } from "../../apps/web/src/desktop-live-stream-helpers.js";
 import { TurnSession } from "../../apps/web/src/desktop-turn-session.js";
+import { registerLocalSubscriptionLiveRegistry } from "../../apps/web/src/subscription-local-live.js";
 import { SkydiveLiveSession } from "../../apps/web/src/skydive-live-session.js";
 const mocks = vi.hoisted(() => ({
   api: vi.fn(),
+  bridge: vi.fn(),
   capture: vi.fn(),
   guide: vi.fn(),
   hud: vi.fn(),
@@ -25,6 +27,7 @@ vi.mock("../../apps/web/src/desktop-client", () => ({
   captureLiveStreamFrame: mocks.capture,
   getLocalOfflineAsrStatus: mocks.offlineAsrStatus,
   hideSkydiveHud: mocks.hud,
+  requestDesktopBridge: mocks.bridge,
   showLiveGuideHighlight: mocks.guide,
   syncSkydiveHudLiveState: mocks.hud,
   transcribeLocalOfflineAsr: mocks.offlineAsrTranscribe,
@@ -482,6 +485,92 @@ it("桌面端启用本机 SenseVoice 离线语音时直接本地转写并注入�
   expect(mocks.api).not.toHaveBeenCalled();
   session.close();
 });
+it("桌面端看屏问答优先走本机已登录订阅账号零中转直连，自动跳过 0% 额度账号且不绕云端数据库租约", async () => {
+  const prevDesktop = (window as unknown as { xutiDesktop?: unknown }).xutiDesktop;
+  const prevChrome = (window as unknown as { chrome?: unknown }).chrome;
+  (window as unknown as { chrome: unknown }).chrome = {
+    webview: { postMessage: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn() },
+  };
+  (window as unknown as { xutiDesktop: unknown }).xutiDesktop = {
+    subscriptionEngines: true,
+    subscriptionModels: true,
+    antigravityVision: true,
+    employeeAgents: true,
+  };
+  const exhaustedProfile = "3d3e237f-6f0b-483e-a8e1-a05ac2c74b1b";
+  const healthyProfile = "4acad77b-bf38-4d53-8a3a-1888b86a0a11";
+  registerLocalSubscriptionLiveRegistry({
+    owner: "1",
+    initialized: true,
+    mode: "auto",
+    getSnapshot: () => ({
+      runtimes: [
+        { engine: "codex", version: "0.178.0", state: "就绪" },
+        { engine: "antigravity", version: "1.6.0", state: "就绪" },
+      ],
+      accounts: [
+        {
+          profile: exhaustedProfile,
+          engine: "codex",
+          label: "exhausted-codex",
+          status: "对话已验证",
+          busy: false,
+        },
+        {
+          profile: healthyProfile,
+          engine: "codex",
+          label: "healthy-codex",
+          status: "对话已验证",
+          busy: false,
+        },
+      ],
+    }),
+    getQuotasByProfile: () => ({
+      [exhaustedProfile]: [{ group: "Codex", window: "5 小时", remaining: 0, reset: 1798904275 }],
+      [healthyProfile]: [{ group: "Codex", window: "5 小时", remaining: 23, reset: 1798905352 }],
+    }),
+    getModelsByProfile: () => ({}),
+    getCooldownsByKey: () => ({}),
+    markCooldown: vi.fn(),
+    refreshQuota: vi.fn(),
+  });
+  mocks.canOfflineAsr.mockReturnValue(true);
+  mocks.offlineAsrTranscribe.mockResolvedValueOnce({
+    text: "这个页面当前是什么内容？",
+    engine: "sense-voice-small-int8",
+  });
+  mocks.bridge.mockResolvedValueOnce({
+    success: true,
+    text: '{"answer":"这是 Word 文档编辑窗口，顶部包含保存按钮。"}',
+  });
+
+  try {
+    const cb = callbacks();
+    const session = new TurnSession(cb);
+    talk(session);
+    await vi.waitFor(() =>
+      expect(cb.caption).toHaveBeenCalledWith(
+        "model",
+        "这是 Word 文档编辑窗口，顶部包含保存按钮。",
+      ),
+    );
+    expect(mocks.bridge).toHaveBeenCalledOnce();
+    const [, sentPayload] = mocks.bridge.mock.calls[0] as [
+      unknown,
+      Record<string, string>,
+    ];
+    expect(sentPayload.action).toBe("engine-chat");
+    expect(sentPayload.profile).toBe(healthyProfile);
+    expect(sentPayload.images).toBe("YWJj");
+    // 全程本机闭环：0 次云端 /dictation、0 次云端 /live-stream/ask
+    expect(mocks.api).not.toHaveBeenCalled();
+    session.close();
+  } finally {
+    registerLocalSubscriptionLiveRegistry(undefined);
+    (window as unknown as { xutiDesktop?: unknown }).xutiDesktop = prevDesktop;
+    (window as unknown as { chrome?: unknown }).chrome = prevChrome;
+  }
+});
 it("实况副驾收到 search_web 工具调用时调用免扣费联网接口并回传 function_result", async () => {
   mocks.api.mockImplementation(async (path: string) => {
     if (path.endsWith("/live-stream/search")) {
@@ -559,4 +648,90 @@ it("桌面端启用本机 SenseVoice 离线语音时直接本地转写并注入�
   // 全程未调用任何云端 /dictation 接口
   expect(mocks.api).not.toHaveBeenCalled();
   session.close();
+});
+it("桌面端看屏问答优先走本机已登录订阅账号零中转直连，自动跳过 0% 额度账号且不绕云端数据库租约", async () => {
+  const prevDesktop = (window as unknown as { xutiDesktop?: unknown }).xutiDesktop;
+  const prevChrome = (window as unknown as { chrome?: unknown }).chrome;
+  (window as unknown as { chrome: unknown }).chrome = {
+    webview: { postMessage: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn() },
+  };
+  (window as unknown as { xutiDesktop: unknown }).xutiDesktop = {
+    subscriptionEngines: true,
+    subscriptionModels: true,
+    antigravityVision: true,
+    employeeAgents: true,
+  };
+  const exhaustedProfile = "3d3e237f-6f0b-483e-a8e1-a05ac2c74b1b";
+  const healthyProfile = "4acad77b-bf38-4d53-8a3a-1888b86a0a11";
+  registerLocalSubscriptionLiveRegistry({
+    owner: "1",
+    initialized: true,
+    mode: "auto",
+    getSnapshot: () => ({
+      runtimes: [
+        { engine: "codex", version: "0.178.0", state: "就绪" },
+        { engine: "antigravity", version: "1.6.0", state: "就绪" },
+      ],
+      accounts: [
+        {
+          profile: exhaustedProfile,
+          engine: "codex",
+          label: "exhausted-codex",
+          status: "对话已验证",
+          busy: false,
+        },
+        {
+          profile: healthyProfile,
+          engine: "codex",
+          label: "healthy-codex",
+          status: "对话已验证",
+          busy: false,
+        },
+      ],
+    }),
+    getQuotasByProfile: () => ({
+      [exhaustedProfile]: [{ group: "Codex", window: "5 小时", remaining: 0, reset: 1798904275 }],
+      [healthyProfile]: [{ group: "Codex", window: "5 小时", remaining: 23, reset: 1798905352 }],
+    }),
+    getModelsByProfile: () => ({}),
+    getCooldownsByKey: () => ({}),
+    markCooldown: vi.fn(),
+    refreshQuota: vi.fn(),
+  });
+  mocks.canOfflineAsr.mockReturnValue(true);
+  mocks.offlineAsrTranscribe.mockResolvedValueOnce({
+    text: "这个页面当前是什么内容？",
+    engine: "sense-voice-small-int8",
+  });
+  mocks.bridge.mockResolvedValueOnce({
+    success: true,
+    text: '{"answer":"这是 Word 文档编辑窗口，顶部包含保存按钮。"}',
+  });
+
+  try {
+    const cb = callbacks();
+    const session = new TurnSession(cb);
+    talk(session);
+    await vi.waitFor(() =>
+      expect(cb.caption).toHaveBeenCalledWith(
+        "model",
+        "这是 Word 文档编辑窗口，顶部包含保存按钮。",
+      ),
+    );
+    expect(mocks.bridge).toHaveBeenCalledOnce();
+    const [, sentPayload] = mocks.bridge.mock.calls[0] as [
+      unknown,
+      Record<string, string>,
+    ];
+    expect(sentPayload.action).toBe("engine-chat");
+    expect(sentPayload.profile).toBe(healthyProfile);
+    expect(sentPayload.images).toBe("YWJj");
+    // 全程本机闭环：0 次云端 /dictation、0 次云端 /live-stream/ask
+    expect(mocks.api).not.toHaveBeenCalled();
+    session.close();
+  } finally {
+    registerLocalSubscriptionLiveRegistry(undefined);
+    (window as unknown as { xutiDesktop?: unknown }).xutiDesktop = prevDesktop;
+    (window as unknown as { chrome?: unknown }).chrome = prevChrome;
+  }
 });

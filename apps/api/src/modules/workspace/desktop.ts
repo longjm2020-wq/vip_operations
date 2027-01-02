@@ -4571,6 +4571,7 @@ export async function liveAskDesktop(
         maxTokens: 420,
         timeoutMs: 45000,
         tier: "simple",
+        parallel: true,
         messages: [
           {
             role: "system",

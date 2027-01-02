@@ -14,6 +14,7 @@ import {
   TurnRecorder,
   turnWav,
 } from "./desktop-turn-copilot.js";
+import { tryLocalSubscriptionLiveAsk } from "./subscription-local-live.js";
 import type { DesktopLiveAskResult } from "../../../packages/contracts/src/assistant-desktop.js";
 
 type Callbacks = {
@@ -392,24 +393,35 @@ export class TurnSession {
       if (match) {
         answer = { answer: "找到「" + match.label + "」。", highlight: match };
       } else {
-        const result = await api(
-          "/my-workspace/assistant/desktop/live-stream/ask",
-          "POST",
-          {
-            deviceId: this.cb.deviceId,
-            frame: {
-              question: text,
-              application: (frame.app || "").slice(0, 80),
-              window: (frame.title || "").slice(0, 200),
-              width: frame.width,
-              height: frame.height,
-              image: frame.jpegBase64,
+        const localAnswer = await tryLocalSubscriptionLiveAsk({
+          question: text,
+          application: (frame.app || "").slice(0, 80),
+          window: (frame.title || "").slice(0, 200),
+          imageBase64: frame.jpegBase64,
+          signal,
+        });
+        if (localAnswer) {
+          answer = localAnswer;
+        } else {
+          const result = await api(
+            "/my-workspace/assistant/desktop/live-stream/ask",
+            "POST",
+            {
+              deviceId: this.cb.deviceId,
+              frame: {
+                question: text,
+                application: (frame.app || "").slice(0, 80),
+                window: (frame.title || "").slice(0, 200),
+                width: frame.width,
+                height: frame.height,
+                image: frame.jpegBase64,
+              },
             },
-          },
-          undefined,
-          { signal },
-        );
-        answer = result.data;
+            undefined,
+            { signal },
+          );
+          answer = result.data;
+        }
       }
       if (!active()) return;
       if (!answer?.answer) throw Error("识屏服务没有返回答复");

@@ -49,6 +49,7 @@ import {
   emitSubscriptionOnline,
   extractSubscriptionStreamPreview,
 } from "./subscription-stream";
+import { registerLocalSubscriptionLiveRegistry } from "./subscription-local-live";
 import "./subscription-engines.css";
 
 type Engine = "codex" | "antigravity";
@@ -547,6 +548,7 @@ export function useSubscriptionPriority(owner: string) {
     let retryTimer = 0;
     let pendingRetries = 0;
     let errorRetries = 0;
+    let hasActivated = false;
     const bootstrap = () => {
       if (cancelled || readStoredMode() === "off") return;
       const current = ++revision.current;
@@ -554,13 +556,16 @@ export function useSubscriptionPriority(owner: string) {
         .then((snap) => {
           if (cancelled || current !== revision.current) return;
           errorRetries = 0;
-          const activated = applySnapshot(snap, current, true);
+          if (!hasActivated) {
+            hasActivated = applySnapshot(snap, current, true);
+          } else {
+            setSnapshot(snap);
+          }
           if (
-            !activated &&
             snap.runtimes.some((r) => pending(r.state)) &&
             pendingRetries < 90
           ) {
-            // 桌面端启动时仍在校验/下载 CLI，持续轮询等待就绪后自动拉起在线租约
+            // 持续轮询直至全部订阅引擎（含较慢完成哈希校验的第二引擎）均完成就绪检测
             pendingRetries += 1;
             retryTimer = window.setTimeout(bootstrap, 2000);
           }
@@ -761,6 +766,54 @@ export function useSubscriptionPriority(owner: string) {
     }
   }, [owner, mode, account?.profile, snapshot, prefsTick, modelsTick]);
 
+  // 同步当前个人订阅路由上下文供实况副驾在本机进程内零中转直连看屏
+  useEffect(() => {
+    if (!owner) {
+      registerLocalSubscriptionLiveRegistry(undefined);
+      return;
+    }
+    registerLocalSubscriptionLiveRegistry({
+      owner,
+      initialized: Boolean(activeSelection),
+      mode,
+      pinnedProfile: account?.profile,
+      getSnapshot: () => snapshotRef.current,
+      getQuotasByProfile: () => {
+        const map: Record<string, readonly LimitWindow[] | undefined> = {};
+        for (const a of snapshotRef.current?.accounts ?? []) {
+          const entry = quotaCache.get(modelCacheKey(owner, a.profile));
+          if (entry) map[a.profile] = entry.limits;
+        }
+        return map;
+      },
+      getModelsByProfile: () => {
+        const map: Record<
+          string,
+          SubscriptionModelOption[] | undefined
+        > = {};
+        for (const a of snapshotRef.current?.accounts ?? []) {
+          const list = modelsCache.get(modelCacheKey(owner, a.profile));
+          if (list) map[a.profile] = list;
+        }
+        return map;
+      },
+      getCooldownsByKey: () => {
+        const map: Record<string, number | undefined> = {};
+        for (const [k, v] of cooldownMap.entries()) map[k] = v;
+        return map;
+      },
+      markCooldown: (k, until) => {
+        cooldownMap.set(k, until);
+      },
+      refreshQuota: (profile) => {
+        void fetchAccountQuota(owner, profile, true);
+      },
+    });
+    return () => {
+      registerLocalSubscriptionLiveRegistry(undefined);
+    };
+  }, [owner, mode, account?.profile]);
+
   // 注册本机在线租约并执行来自服务端的订阅推理任务
   useEffect(() => {
     if (!owner || (mode !== "auto" && mode !== "pinned")) return;
@@ -927,7 +980,7 @@ export function useSubscriptionPriority(owner: string) {
           needsSearch,
           antigravityVision,
           antigravitySearch,
-          preferCodexForVision: Boolean(task.agent && needsVision),
+          preferCodexForVision: Boolean((task.agent || task.parallel) && needsVision),
           allowVisionTextFallback:
             needsVision && !needsSearch && task.feature !== "product_titles",
           supportsModels,
@@ -974,7 +1027,7 @@ export function useSubscriptionPriority(owner: string) {
           needsSearch,
           antigravityVision,
           antigravitySearch,
-          preferCodexForVision: Boolean(task.agent && needsVision),
+          preferCodexForVision: Boolean((task.agent || task.parallel) && needsVision),
           allowVisionTextFallback:
             needsVision && !needsSearch && task.feature !== "product_titles",
           supportsModels,
